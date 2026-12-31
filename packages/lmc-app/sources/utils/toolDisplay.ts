@@ -1,6 +1,7 @@
 import { ToolCall } from '@/sync/typesMessage';
 import { isChineseLanguage, t } from '@/text';
 import { shortToolBaseName, unwrapMcpToolCall } from '@/utils/lmc/orchestrationTools';
+import { commandInput, commandName } from '@/utils/lmc/toolPreview';
 import { stringifyToolCommand } from './toolCommand';
 
 const TERMINAL_TOOL_NAMES = new Set([
@@ -8,6 +9,7 @@ const TERMINAL_TOOL_NAMES = new Set([
     'CodexBash',
     'GeminiBash',
     'shell',
+    'exec',
     'execute',
     'exec_command',
     'run_command',
@@ -350,6 +352,47 @@ function getKnownShortToolLabel(toolName: string, input?: unknown): string | nul
     return getScheduleToolLabel(base, input, isZh);
 }
 
+function formatParsedCommands(parsedCmd: unknown): string | null {
+    if (!Array.isArray(parsedCmd) || parsedCmd.length === 0) return null;
+    const cmds = parsedCmd
+        .map((item) => (typeof item?.cmd === 'string' ? item.cmd.trim() : ''))
+        .filter((cmd) => cmd.length > 0);
+    return cmds.length > 0 ? cmds.join('; ') : null;
+}
+
+/** Whether a call runs a command. Its description may repeat the arguments in words, so collapsed rows never quote it. */
+export function isCommandTool(tool: Pick<ToolCall, 'name' | 'input'>): boolean {
+    const { name, input } = unwrapMcpToolCall(tool.name, tool.input);
+    return isTerminalToolName(tool.name)
+        || isTerminalToolName(shortToolBaseName(name))
+        || commandInput(input) != null
+        || formatParsedCommands(input?.parsed_cmd) != null;
+}
+
+function getCommand(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const direct = getTerminalToolCommand(tool);
+    if (direct) return direct;
+    const unwrapped = unwrapMcpToolCall(tool.name, tool.input).input;
+    return stringifyToolCommand(commandInput(unwrapped)) ?? formatParsedCommands(unwrapped?.parsed_cmd);
+}
+
+/**
+ * The label of a collapsed row. A command may carry a password or a key, so only its program is named and the
+ * details hold the rest. While the user is asked to allow it, the command itself is what they have to see.
+ */
+export function getCollapsedToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'description' | 'permission'>): string {
+    if (!isCommandTool(tool)) return getToolActivityLabel(tool);
+    const action = getToolActivityAction(getToolSummaryCategory(tool.name), tool.name, tool.input);
+    const command = getCommand(tool);
+    if (tool.permission?.status === 'pending') {
+        if (command) return `${action}: ${command}`;
+        const unwrappedBase = shortToolBaseName(unwrapMcpToolCall(tool.name, tool.input).name);
+        return unwrappedBase === 'write_stdin' ? getToolActivityLabel(tool) : action;
+    }
+    const program = commandName(command);
+    return program ? `${action} · ${program}` : action;
+}
+
 /** Timeline titles deliberately exclude raw arguments, paths and output. */
 export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'description'>): string {
     if (tool.name === 'call_mcp_tool') {
@@ -368,8 +411,10 @@ export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
     if (directKnownLabel) {
         return directKnownLabel;
     }
+    const category = getToolSummaryCategory(tool.name);
+    const runsCommand = isCommandTool(tool);
     const detail = getToolSummaryDetail({ ...tool, description: null });
-    for (const description of [tool.input?.description, tool.description]) {
+    for (const description of runsCommand ? [] : [tool.input?.description, tool.description]) {
         if (typeof description !== 'string') continue;
         const label = getProviderActivityDescription({ ...tool, description }, detail);
         // Only short prose supplied by the provider is a trustworthy purpose.
@@ -377,10 +422,9 @@ export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
             && !/^(?:ran|running|executed?|执行了?)\s*\d*\s*(?:commands?|个?命令)[:：]/iu.test(label)
             && !label.includes(' --')) return label;
     }
-    const category = getToolSummaryCategory(tool.name);
     let target: string | null = null;
-    if (category === 'terminal') {
-        target = commandExecutable(getTerminalToolCommand(tool));
+    if (runsCommand) {
+        target = commandName(getCommand(tool)) || null;
     } else if (category === 'read' || category === 'edit') {
         const path = tool.input?.file_path ?? tool.input?.target_file ?? tool.input?.path ?? getPatchFiles(tool.input)[0];
         if (typeof path === 'string') target = path.trim().split(/[\\/]/u).filter(Boolean).pop() ?? null;
@@ -393,33 +437,20 @@ export function getTimelineToolLabel(tool: Pick<ToolCall, 'name' | 'input' | 'de
     return target ? `${action} · ${target}` : action;
 }
 
-function commandExecutable(command: string | null): string | null {
-    if (!command) return null;
-    // Unwrap only an explicit shell -c argument, never interpret shell code.
-    const wrapped = command.match(/^(?:\S*\/)?(?:ba|z|da)?sh\s+-[a-z]*c\s+([\s\S]+)$/u);
-    let source = wrapped ? wrapped[1].trim() : command;
-    if (wrapped && ((source.startsWith("'") && source.endsWith("'")) || (source.startsWith('"') && source.endsWith('"')))) source = source.slice(1, -1);
-    source = source.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*/u, '');
-    const token = source.match(/^\/?(?:[\w.~-]+\/)*([A-Za-z0-9_][A-Za-z0-9_.+-]*)(?=\s|$)/u)?.[1];
-    return token ?? null;
-}
-
 export function getTerminalToolCommand(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
     if (!isTerminalToolName(tool.name)) {
         return null;
     }
 
-    const parsedCmd = tool.input?.parsed_cmd;
-    if (Array.isArray(parsedCmd) && parsedCmd.length > 0) {
-        const cmd = parsedCmd.find((item) => typeof item?.cmd === 'string' && item.cmd.trim().length > 0)?.cmd;
-        if (cmd) {
-            return cmd.trim();
-        }
-    }
-
-    const directCommand = stringifyToolCommand(tool.input?.command ?? tool.input?.cmd);
+    // Prefer the full original command so chained commands are never truncated to the first parsed segment.
+    const directCommand = stringifyToolCommand(commandInput(tool.input));
     if (directCommand) {
         return directCommand;
+    }
+
+    const parsedCommand = formatParsedCommands(tool.input?.parsed_cmd);
+    if (parsedCommand) {
+        return parsedCommand;
     }
 
     const title = tool.input?.toolCall?.title;

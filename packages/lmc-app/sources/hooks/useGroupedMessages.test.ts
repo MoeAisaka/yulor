@@ -626,3 +626,27 @@ describe('user attachments share their prompt bubble', () => {
         expect(shape([prompt('p', 5, '/compact'), file('a', 4)])).toEqual(['p', 'a']);
     });
 });
+
+describe('cards of their own', () => {
+    const answer = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 9, text: 'Done' } as Message;
+    const call = (name: string, tool: Partial<ToolCallMessage['tool']>): ToolCallMessage => {
+        const message = namedToolMessage('card', name, 5);
+        return { ...message, tool: { ...message.tool, ...tool } };
+    };
+    const grouped = (message: Message) => groupMessagesForDisplay([answer, toolMessage('t2', 6), message, toolMessage('t1', 4)], true, { timelineCurrentTurn: true })
+        .flatMap((item) => (item.type === 'agent-work-group' ? item.messages.map(({ id }) => id) : []));
+
+    it('groups around a generated picture without ever reading its result', () => {
+        const read = vi.fn();
+        const picture = call('imagegen', {});
+        Object.defineProperty(picture.tool, 'result', { get: read, enumerable: true });
+        expect(grouped(picture)).not.toContain('card');
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('keeps a dispatch that waits for permission among the tools, where the request is shown', () => {
+        const input = { action: 'dispatch', title: 'Analyze' };
+        expect(grouped(call('team_specialist', { input }))).not.toContain('card');
+        expect(grouped(call('team_specialist', { input, permission: { id: 'p', status: 'pending' } }))).toContain('card');
+    });
+});

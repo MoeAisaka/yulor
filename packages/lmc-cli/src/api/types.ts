@@ -431,6 +431,7 @@ export type OrchestrationBinding = {
   agent?: 'claude' | 'codex' | 'agy',
   model?: string,
   effort?: string,
+  permissionMode?: 'default' | 'read-only' | 'yolo',
 };
 /**
  * One task as the board records it. Maintained by the runner from the

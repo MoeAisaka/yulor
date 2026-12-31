@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ isAdmin: false, gated: false, options: {} as any, saveAdmin: vi.fn(), saveMine: vi.fn(), removeAdmin: vi.fn(), removeMine: vi.fn(), upload: vi.fn(), toast: vi.fn() }));
+const state = vi.hoisted(() => ({ sessions: {} as Record<string, any>, locked: [] as string[], isAdmin: false, gated: false, options: {} as any, saveAdmin: vi.fn(), saveMine: vi.fn(), removeAdmin: vi.fn(), removeMine: vi.fn(), upload: vi.fn(), toast: vi.fn() }));
 function dom(tag: string) {
     return ({ children, testID, onPress, disabled, source }: any) => React.createElement(tag, { 'data-testid': testID, onClick: onPress, disabled, 'data-src': source?.uri }, children);
 }
@@ -20,6 +20,8 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
 vi.mock('@/text', () => ({ t: (key: string) => key.split('.').pop() }));
 vi.mock('@/hooks/usePaneMotion', () => ({ smoothScroll: () => false }));
+vi.mock('@/sync/storage', () => ({ useAllSessions: () => Object.values(state.sessions), useSetting: () => state.locked, storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: state.locked } }) } }));
+vi.mock('@/utils/sessionUtils', () => ({ getSessionName: () => 'Context' }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ accountId: 'me', isAdmin: state.isAdmin }) }));
 vi.mock('@/sync/apiBriefings', () => ({ useBriefingAssetUrl: (url: string | null) => url ?? null }));
 vi.mock('@/sync/apiAccounts', () => ({ accountRequest: vi.fn() }));
@@ -63,7 +65,7 @@ const stored = { id: 'sp_1', name: 'Ana', role: 'QA', duty: 'Checks', descriptio
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    Object.assign(state, { isAdmin: false, gated: false, options: { isAdmin: false, canReviewPublish: false, quota: { used: 1, max: 6 }, ownDepartment: { id: 'd', name: 'D' }, machines: [machine('host', 'cluster', { lockDirectory: true }), machine('pc', 'personal')], members: [], departments: [{ id: 'd', name: 'D' }], marketplaceItems: [], defaultWebhookTemplate: 'T' } });
+    Object.assign(state, { sessions: { business: { id: 'business', metadata: {} } }, locked: [], isAdmin: false, gated: false, options: { isAdmin: false, canReviewPublish: false, quota: { used: 1, max: 6 }, ownDepartment: { id: 'd', name: 'D' }, machines: [machine('host', 'cluster', { lockDirectory: true }), machine('pc', 'personal')], members: [], departments: [{ id: 'd', name: 'D' }], marketplaceItems: [], defaultWebhookTemplate: 'T' } });
     for (const save of [state.saveAdmin, state.saveMine]) save.mockImplementation(async () => ({ specialist: stored }));
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -267,5 +269,79 @@ describe('working without asking', () => {
         expect($('specialist-permission')!.dataset.value).toBe('read-only');
         await press('specialist-save');
         expect(state.saveAdmin.mock.lastCall![1].execution.permissionMode).toBe('read-only');
+    });
+});
+
+it('updates linked business sessions without changing other configuration', async () => {
+    await open(stored);
+    await type('specialist-context', 'business');
+    await press('specialist-save');
+    expect(state.saveMine).toHaveBeenCalledWith('sp_1', { boundContextSessionIds: ['business'] });
+});
+
+describe('linked conversations at the moment of saving', () => {
+    const save = async (specialist: any, ids: string) => {
+        await open(specialist);
+        await type('specialist-context', ids);
+    };
+
+    it.each([
+        ['confidential', { metadata: { confidential: true } }],
+        ['shared by somebody else', { metadata: {}, shared: true }],
+        ['isolated', { metadata: { peerCollaborationIsolated: true } }],
+        ['a specialist\u2019s own', { metadata: {}, identityKind: 'specialist' }],
+        ['a worker', { metadata: { orchestration: { role: 'worker' } } }],
+        ['gone', null],
+    ])('refuses one that became unavailable after it was chosen: %s', async (_why, now) => {
+        await save(stored, 'business');
+        state.sessions = now ? { business: { id: 'business', ...now } } : {};
+        await press('specialist-save');
+        expect(state.saveMine).not.toHaveBeenCalled();
+        expect(host.textContent).toContain('contextUnavailable');
+        await type('specialist-context', '');
+        expect(host.textContent).not.toContain('contextUnavailable');
+    });
+
+    it('refuses one locked meanwhile, for administrators too', async () => {
+        state.isAdmin = true;
+        state.options.isAdmin = true;
+        await save(stored, 'business');
+        state.locked = ['business'];
+        await press('specialist-save');
+        expect([state.saveAdmin.mock.calls.length, host.textContent!.includes('contextUnavailable')]).toEqual([0, true]);
+    });
+
+    it('refuses new links once the specialist is shared', async () => {
+        await save(stored, 'business');
+        await press('specialist-tier-department');
+        await press('specialist-save');
+        expect(state.saveMine).not.toHaveBeenCalled();
+    });
+
+    it('always lets go of links, whatever became of them', async () => {
+        state.sessions = {};
+        await save({ ...stored, boundContextSessionIds: ['old'] }, '');
+        await press('specialist-save');
+        expect(state.saveMine).toHaveBeenCalledWith('sp_1', { boundContextSessionIds: [] });
+    });
+});
+
+describe('choosing the owner', () => {
+    beforeEach(() => { state.isAdmin = true; state.options.isAdmin = true; });
+
+    it('keeps linked conversations when the present owner is chosen again', async () => {
+        await open({ ...stored, boundContextSessionIds: ['business'], approverAccountIds: ['boss'] });
+        await type('specialist-owner', 'me,');
+        // The field is a plain input here, so the same choice has to pass through another text.
+        expect($<HTMLInputElement>('specialist-context')!.value).toBe('business');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ ownerAccountId: 'me', boundContextSessionIds: ['business'], approverAccountIds: ['boss'] });
+    });
+
+    it('drops them when somebody else takes over', async () => {
+        await open({ ...stored, boundContextSessionIds: ['business'] });
+        await type('specialist-owner', 'other');
+        await type('specialist-owner', 'me');
+        expect($<HTMLInputElement>('specialist-context')!.value).toBe('');
     });
 });

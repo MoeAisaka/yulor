@@ -1128,4 +1128,101 @@ describe('await_report and queued report cleanup', () => {
         expect(sendMail).not.toHaveBeenCalled();
         expect(p.metadata()?.delegationLedger?.['no-silent-hang']).toBeUndefined();
     });
+
+    it('lets yolo lead specialists pass yolo/bypassPermissions to spawn_worker while blocking non-yolo leads', async () => {
+        const spawnRemote = vi.fn(async () => ({ success: true as const, sessionId: 'W-child', machineId: 'M1', directory: '/repo' }));
+        const defaultLead = port({} as Metadata, { specialistLead: true, specialistPermissionMode: 'default', spawnRemote });
+        const denied = await spawnWorker(defaultLead, { duty: 'backend', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'yolo' });
+        expect(denied.isError).toBe(true);
+        expect(spawnRemote).not.toHaveBeenCalled();
+
+        const yoloLead = port({} as Metadata, { specialistLead: true, specialistPermissionMode: 'yolo', spawnRemote });
+        const allowed = await spawnWorker(yoloLead, { duty: 'backend', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'yolo' });
+        expect(allowed.isError).toBe(false);
+        expect(spawnRemote).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'yolo' }));
+        const orch = yoloLead.metadata()?.orchestration;
+        const saved = orch?.role === 'hub'
+            ? orch.workers.find((w) => w.sessionId === 'W-child')
+            : undefined;
+        expect(saved?.permissionMode).toBe('yolo');
+    });
+
+    it('only reuses a live specialist child worker when its recorded launch permission matches the requested mode', async () => {
+        let nextId = 0;
+        const spawnRemote = vi.fn(async () => ({ success: true as const, sessionId: `W-new-${++nextId}`, machineId: 'M1', directory: '/repo' }));
+        const baseMeta = {
+            orchestration: {
+                role: 'hub',
+                workers: [
+                    { sessionId: 'W-yolo', boundAt: 1, by: 'auto', duty: 'cr', title: '【cr】repo', directory: '/repo', machine: 'M1', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permissionMode: 'yolo' },
+                    { sessionId: 'W-legacy', boundAt: 1, by: 'auto', duty: 'legacy', title: '【legacy】repo', directory: '/repo', machine: 'M1', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' },
+                    { sessionId: 'W-def', boundAt: 1, by: 'auto', duty: 'def', title: '【def】repo', directory: '/repo', machine: 'M1', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permissionMode: 'default' },
+                ],
+            },
+        } as unknown as Metadata;
+        const livePeers = [
+            { sessionId: 'W-yolo', title: '【cr】repo' },
+            { sessionId: 'W-legacy', title: '【legacy】repo' },
+            { sessionId: 'W-def', title: '【def】repo' },
+        ];
+        const yoloLead = port(baseMeta, { specialistLead: true, specialistPermissionMode: 'yolo', spawnRemote, listPeers: async () => livePeers });
+
+        // Tightening request (read-only or default) on an idle yolo child MUST NOT reuse W-yolo.
+        const roRes = await spawnWorker(yoloLead, { duty: 'cr', name: 'repo', directory: '/repo', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'read-only' });
+        expect(roRes.isError).toBe(false);
+        expect(roRes.text).not.toContain('Reusing live');
+        expect(roRes.text).toContain('W-new-1');
+
+        const defRes = await spawnWorker(yoloLead, { duty: 'cr', name: 'repo', directory: '/repo', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'default' });
+        expect(defRes.isError).toBe(false);
+        expect(defRes.text).not.toContain('Reusing live');
+        expect(defRes.text).toContain('W-new-2');
+
+        // Same mode (omitted -> inherits yolo, or explicit yolo) DOES reuse W-yolo cleanly.
+        const sameRes = await spawnWorker(yoloLead, { duty: 'cr', name: 'repo', directory: '/repo', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high' });
+        expect(sameRes.isError).toBe(false);
+        expect(sameRes.text).toContain('Reusing live');
+        expect(sameRes.text).toContain('W-yolo');
+
+        // Unrecorded legacy binding or a default child is never reused for a yolo request.
+        const legacyRes = await spawnWorker(yoloLead, { duty: 'legacy', name: 'repo', directory: '/repo', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'read-only' });
+        expect(legacyRes.text).not.toContain('Reusing live');
+        const defChildAsYolo = await spawnWorker(yoloLead, { duty: 'def', name: 'repo', directory: '/repo', agent: 'codex', model: 'gpt-6.3-astra', effort: 'high', permission_mode: 'yolo' });
+        expect(defChildAsYolo.text).not.toContain('Reusing live');
+    });
+
+    it('allows rejecting a silent dispatched task after its budget deadline expires while still blocking before deadline', async () => {
+        const { reviewReport } = await import('./tools');
+        const makePort = (nowMs: number) => port(
+            {
+                orchestration: {
+                    role: 'hub',
+                    workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }],
+                    board: [{ id: 'stuck-1', stage: 'build', title: 'ctx', state: 'dispatched', attempt: 1, dispatchId: 'disp-s1', counterpart: 'W1', firstAt: 1000, updatedAt: 1000 }],
+                },
+                delegationLedger: {
+                    'stuck-1': { worker: 'W1', attempt: 1, deadline: 5000, budgetMinutes: 1, dispatch: 'disp-s1', state: 'dispatched' },
+                },
+            } as unknown as Metadata,
+            { specialistLead: true, now: () => nowMs },
+        );
+        // Before deadline: still refuses even with explicit rejected + reasons.
+        const before = await reviewReport(makePort(4999), { id: 'stuck-1', verdict: 'rejected', reasons: 'timed out' });
+        expect(before.isError).toBe(true);
+        expect(before.text).toContain('has no report yet');
+
+        // After deadline: cannot accept without a report or reject without reasons.
+        const acceptNoReport = await reviewReport(makePort(5000), { id: 'stuck-1', verdict: 'accepted' });
+        expect(acceptNoReport.isError).toBe(true);
+        const rejectNoReason = await reviewReport(makePort(5000), { id: 'stuck-1', verdict: 'rejected' });
+        expect(rejectNoReason.isError).toBe(true);
+
+        // After deadline with explicit rejected + reasons: cleanly closes on the board so lead/hub can take over DIRECT.
+        const expiredPort = makePort(5000);
+        const closed = await reviewReport(expiredPort, { id: 'stuck-1', verdict: 'rejected', reasons: 'exceeded 50m budget without reporting' });
+        expect(closed.isError).toBe(false);
+        expect(closed.text).toContain('budget expired without report');
+        expect(closed.text).toContain('take over DIRECT');
+        expect(expiredPort.metadata()?.orchestration?.role === 'hub' && expiredPort.metadata()?.orchestration?.board?.[0]?.state).toBe('rejected');
+    });
 });

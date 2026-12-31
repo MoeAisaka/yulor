@@ -1,3 +1,4 @@
+import { toolPreview } from '@/utils/lmc/toolPreview';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
@@ -20,8 +21,9 @@ import { parseToolUseError } from '@/utils/toolErrorParser';
 import { t } from '@/text';
 import {
     formatMCPTitle,
-    getToolActivityLabel,
+    getCollapsedToolLabel,
     getTerminalToolCommand,
+    isCommandTool,
     shouldRenderToolCardHeader,
     shouldUseCompactToolRow,
 } from '@/utils/toolDisplay';
@@ -198,7 +200,12 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
     const isCompactActivityTool = isAttachment
         ? false
         : (shouldUseCompactToolRow(tool, compactToolCalls) || minimal || isCompactTerminalTool);
-    const activityLabel = getToolActivityLabel(tool);
+    const activityLabel = getCollapsedToolLabel(tool);
+    const runsCommand = isCommandTool(tool);
+    const preview = runsCommand ? '' : toolPreview(tool.name, tool.input);
+    if (!description && preview) description = preview;
+    // Nobody can judge half a command, so one that waits for permission is written out in full.
+    const labelLines = runsCommand && tool.permission?.status === 'pending' ? undefined : 1;
     const isInlineCodexPatch = Platform.OS === 'web' && tool.name === 'CodexPatch';
     const renderCardHeader = isCompactActivityTool || shouldRenderToolCardHeader(tool.name, Platform.OS);
     const renderPermissionFooter = () => (
@@ -214,8 +221,9 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
                     <View style={styles.compactIconContainer}>
                         {icon}
                     </View>
-                    <Text style={styles.compactActivityText} numberOfLines={1}>
+                    <Text style={styles.compactActivityText} numberOfLines={labelLines}>
                         {activityLabel}
+                        {preview && !runsCommand && !activityLabel.includes(preview) ? <Text style={styles.toolDescription}>{'  ·  ' + preview}</Text> : null}
                     </Text>
                     {tool.state === 'running' && (
                         <View style={styles.elapsedContainer}>

@@ -264,16 +264,32 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         expect(badProgress.isError).toBe(true);
     });
 
-    it('maps authorized autonomous specialists across engines without elevating children or incoming overrides', () => {
+    it('maps authorized autonomous specialists and authorized yolo children across engines without elevating default/read-only children', () => {
         const birth = { specialistId: 'sp_abcdef123456', runId: 'sr_1234567890abcdef', permissionMode: 'yolo' as const };
         const restored = readSpecialistBirthFromEnv(buildSpecialistEnvVars(birth))!;
+        const yoloChild = readSpecialistBirthFromEnv(buildSpecialistEnvVars({ ...birth, specialistChildWorker: true }))!;
+        const defaultChild = readSpecialistBirthFromEnv(buildSpecialistEnvVars({ ...birth, permissionMode: 'default', specialistChildWorker: true }))!;
+        const roChild = readSpecialistBirthFromEnv(buildSpecialistEnvVars({ ...birth, permissionMode: 'read-only', specialistChildWorker: true }))!;
+        expect(yoloChild.permissionMode).toBe('yolo');
+        expect(yoloChild.specialistChildWorker).toBe(true);
+        expect(defaultChild.permissionMode).toBe('default');
+        expect(roChild.permissionMode).toBe('read-only');
         for (const engine of ['codex', 'claude', 'agy'] as const) {
             const expected = engine === 'claude' ? 'bypassPermissions' : 'yolo';
+            const expectedRo = engine === 'claude' ? 'plan' : 'read-only';
             const args: string[] = [];
             appendDaemonSpawnModeArgs(args, { directory: '.', specialistContext: restored }, engine);
             expect(args).toEqual(['--permission-mode', expected]);
+            const childArgs: string[] = [];
+            appendDaemonSpawnModeArgs(childArgs, { directory: '.', specialistContext: yoloChild }, engine);
+            expect(childArgs).toEqual(['--permission-mode', expected]);
             expect(clampSpecialistRuntimePermissionMode(engine, undefined, restored)).toBe(expected);
-            expect(clampSpecialistRuntimePermissionMode(engine, 'yolo', { ...birth, specialistChildWorker: true })).toBe('default');
+            expect(clampSpecialistRuntimePermissionMode(engine, undefined, yoloChild)).toBe(expected);
+            expect(clampSpecialistRuntimePermissionMode(engine, 'read-only', yoloChild)).toBe(expectedRo);
+            // Default / read-only children can NEVER be elevated to yolo by incoming overrides.
+            expect(clampSpecialistRuntimePermissionMode(engine, 'yolo', defaultChild)).toBe('default');
+            expect(clampSpecialistRuntimePermissionMode(engine, 'bypassPermissions', defaultChild)).toBe('default');
+            expect(clampSpecialistRuntimePermissionMode(engine, 'yolo', roChild)).toBe(expectedRo);
         }
     });
 

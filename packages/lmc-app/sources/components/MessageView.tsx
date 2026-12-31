@@ -1,9 +1,13 @@
+import { generatedImages } from '@/utils/lmc/generatedImage';
+import { GalleryPlace, useGalleryImage } from '@/utils/lmc/imageGallery';
+import { openImagePreview } from './ImagePreviewModal';
+import { GeneratedImageCard } from './GeneratedImageCard';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { conversationMessagePadding } from '@/constants/PersonalizationStyles';
 import { CHAT_WIDE_WIDTH, useChatMaxWidth, useChatOuterGutter } from './ChatWidthContext';
 import * as React from "react";
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { Image, Platform, View, useWindowDimensions } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
@@ -59,6 +63,8 @@ import { parseTurnErrorNotice } from '@/utils/lmc/parseTurnErrorNotice';
 import { TurnErrorCallout } from './lmc/TurnErrorCallout';
 import { resolvePatrolWakeup, type PatrolWakeup } from '@/utils/lmc/patrolWakeup';
 import { quietPillTones } from './lmc/quietPill';
+import { parseSpecialistReceipt, parseSpecialistDispatch } from '@/utils/lmc/specialistMessage';
+import { InChatSpecialistCard } from './lmc/InChatSpecialistCards';
 import { parseLiaisonToolCall, parseLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
 import { InChatLiaisonCallCard, InChatLiaisonDivider } from './lmc/InChatLiaisonCards';
 
@@ -110,10 +116,11 @@ export const MessageView = React.memo((props: {
     && !isEngineSwitchRequest(props.message.text)
     && !isMailDelivery(props.message.text)
     && isBlankUserText(props.message.text, props.message.displayText)
+    && !parseSpecialistReceipt(props.message)
   ) {
     return null;
   }
-  const isUserText = props.message.kind === 'user-text';
+  const isUserText = props.message.kind === 'user-text' && !parseSpecialistReceipt(props.message);
   return (
     <View
       {...(Platform.OS === 'web' && animateEntry ? { dataSet: { lmcMessage: isUserText ? 'user' : 'true' } } : {})}
@@ -127,18 +134,20 @@ export const MessageView = React.memo((props: {
           isUserText && !props.withinChatColumn ? styles.messageContentVisibleOverflow : null,
         ]}
       >
-        <RenderBlock
-          message={props.message}
-          metadata={props.metadata}
-          sessionId={props.sessionId}
-          getMessageById={props.getMessageById}
-          copyText={props.copyText}
-          attachedFiles={props.attachedFiles}
-          withinChatColumn={props.withinChatColumn}
-          savedFiles={props.savedFiles}
-          sessionShared={props.sessionShared}
-          sessionOwnerAccountId={props.sessionOwnerAccountId}
-        />
+        <GalleryPlace message={props.message}>
+          <RenderBlock
+            message={props.message}
+            metadata={props.metadata}
+            sessionId={props.sessionId}
+            getMessageById={props.getMessageById}
+            copyText={props.copyText}
+            attachedFiles={props.attachedFiles}
+            withinChatColumn={props.withinChatColumn}
+            savedFiles={props.savedFiles}
+            sessionShared={props.sessionShared}
+            sessionOwnerAccountId={props.sessionOwnerAccountId}
+          />
+        </GalleryPlace>
       </View>
     </View>
   );
@@ -323,6 +332,8 @@ function UserTextBlockBody(props: {
   // now, not the one that wrote the messages above the handoff — ask for this
   // message's own.
   const flavor = useMessageFlavor(props.message.id, props.metadata?.flavor);
+  const receipt = parseSpecialistReceipt(props.message);
+  if (receipt) return <InChatSpecialistCard item={receipt} />;
   const isClaudeFlavor = !flavor || flavor === 'claude';
   if (isClaudeFlavor && isUserSlashCommandEcho(props.message.text, props.message.localId != null)) {
     return null;
@@ -748,9 +759,8 @@ function AgentTextBlock(props: {
 
   const turnError = React.useMemo(() => parseTurnErrorNotice(props.message.text), [props.message.text]);
 
-  // Hide thinking messages
   if (props.message.isThinking) {
-    return null;
+    return <ThinkingCard text={props.message.text} />;
   }
 
   // The runner reports a failed turn as agent text. It is a status, not an
@@ -952,6 +962,59 @@ function AgentEventBlock(props: {
   );
 }
 
+function ThinkingCard({ text }: { text: string }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const { theme } = useUnistyles();
+  const body = text.replace(/^\*([\s\S]+)\*$/, '$1').trim();
+  if (!body) return null;
+  return <View testID="thinking-card" style={{ flex: 1, minWidth: 0, borderWidth: 1, borderColor: theme.colors.divider, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 4 }}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
+      style={{ flexDirection: 'row', gap: 8, alignItems: 'center', paddingVertical: 7, borderRadius: 8 }}>
+      <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} color={theme.colors.textSecondary} size={14} />
+      <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{t('lmc.specialists.thoughtStream')}</Text>
+      {!expanded && <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.textSecondary, fontSize: 12 }}>{body.slice(-120).replace(/\s+/g, ' ')}</Text>}
+    </Pressable>
+    {expanded && <Text selectable style={{ color: theme.colors.textSecondary, lineHeight: 20, fontSize: 13 }}>{body}</Text>}
+  </View>;
+}
+
+function GeneratedPicture({ uri, ratio, label, sessionId }: { uri: string | null; ratio: number; label: string; sessionId: string }) {
+  const gallery = useGalleryImage(sessionId, uri, label);
+  return <GeneratedImageCard uri={uri} ratio={ratio}>
+    {uri && <Pressable accessibilityRole="button" accessibilityLabel={label}
+      style={{ width: '100%', height: '100%', borderRadius: 12 }} onPress={() => openImagePreview(uri, label, ...gallery())}>
+      <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }} />
+    </Pressable>}
+  </GeneratedImageCard>;
+}
+
+/** What a call produced, in its own order: pictures in a row stand side by side where there is room, words keep their place between them. */
+function ImageResult({ image, sessionId }: { image: NonNullable<ReturnType<typeof generatedImages>>; sessionId: string }) {
+  const { theme } = useUnistyles();
+  const label = t('lmc.specialists.generatedPicture');
+  const total = image.parts.filter((part) => part.type === 'image').length;
+  const rows: ({ text: string } | { from: number; uris: (string | null)[] })[] = [];
+  let count = 0;
+  for (const part of image.parts.length > 0 ? image.parts : [{ type: 'image' as const, uri: null }]) {
+    if (part.type === 'text') { rows.push({ text: part.text }); continue; }
+    const last = rows[rows.length - 1];
+    if (last && 'uris' in last) last.uris.push(part.uri);
+    else rows.push({ from: count, uris: [part.uri] });
+    count++;
+  }
+  return <View testID="generated-images" style={{ width: '100%', maxWidth: 520, alignSelf: 'flex-start', gap: 8 }}>
+    {rows.map((row, key) => ('text' in row
+      ? <Text key={key} testID="generated-images-text" selectable style={{ color: theme.colors.text, fontSize: 14, lineHeight: 21 }}>{row.text}</Text>
+      : <View key={key} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {row.uris.map((uri, offset) => <View key={offset} style={{ flexGrow: 1, flexBasis: row.uris.length > 1 ? 200 : '100%', minWidth: 0, maxWidth: '100%' }}>
+          <GalleryPlace at={row.from + offset}>
+            <GeneratedPicture uri={uri} ratio={image.ratio} label={total > 1 ? `${label} ${row.from + offset + 1}/${total}` : label} sessionId={sessionId} />
+          </GalleryPlace>
+        </View>)}
+      </View>))}
+  </View>;
+}
+
 function ToolCallBlock(props: {
   message: ToolCallMessage;
   metadata: Metadata | null;
@@ -968,6 +1031,13 @@ function ToolCallBlock(props: {
         <InlineBrowserPreviewCard run={browser.run} live={browser.live} sessionId={props.sessionId} />
       </View>
     );
+  }
+  const image = generatedImages(props.message.tool);
+  if (image) return <ImageResult image={image} sessionId={props.sessionId} />;
+  if (props.message.tool.name === 'CodexReasoning') {
+    const { input, result } = props.message.tool;
+    return <ThinkingCard text={typeof result?.content === 'string' ? result.content
+      : typeof input?.title === 'string' ? input.title : t('lmc.specialists.thoughtStream')} />;
   }
   const orchestration = resolveOrchestrationToolCall(props.message.tool.name, props.message.tool.input);
   // Compact 1-line plumbing rows for spawn_worker and await_report inside a Hub stream.
@@ -997,6 +1067,8 @@ function ToolCallBlock(props: {
   if (structured) {
     return <EnvelopeCard sessionId={props.sessionId} dispatchMessageId={props.message.id} envelope={structured.envelope} direction="out" counterpartId={structured.counterpartId} createdAt={props.message.createdAt} />;
   }
+  const dispatch = parseSpecialistDispatch(props.message.tool);
+  if (dispatch) return <InChatSpecialistCard item={dispatch} />;
   const liaison = parseLiaisonToolCall(props.message.tool);
   if (liaison) {
     return (

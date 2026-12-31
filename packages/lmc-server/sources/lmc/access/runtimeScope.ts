@@ -273,6 +273,10 @@ async function allowsSpecialistServiceRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
     if (method === 'GET' && (pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/revisions')) return true;
     if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+    if (method === 'POST' && pathname === '/v1/lmc/specialists/collab-room') {
+        return !child && !!scope.specialistRunId && !!scope.specialistId && !scope.botMode && !scope.quickAsk
+            && !scope.confidential && (body?.action === 'read' || body?.action === 'send');
+    }
     // The intake handler additionally verifies the live HR designation and bound manual run.
     if (method === 'POST' && pathname === '/v1/lmc/specialists/hr-intake') {
         return !child && !!scope.specialistRunId && !!scope.specialistId && !scope.botMode && !scope.quickAsk && !scope.confidential;
@@ -511,6 +515,11 @@ export async function allowsRuntimeHttp(
     if (method === 'POST' && (pathname === '/v1/lmc/resource-hub/agent/create' || pathname === '/v1/lmc/resource-hub/agent/update')) {
         return body?.sessionId === scope.sessionId;
     }
+    if (method === 'POST' && pathname === '/v1/lmc/specialists/collab-room') {
+        return !scope.confidential && !scope.quickAsk && !scope.botMode && body?.action !== 'send';
+    }
+    if (method === 'POST' && pathname === '/v1/lmc/specialists/context-query')
+        return !scope.confidential && !scope.quickAsk && !scope.botMode;
     // Digital Specialists: read roster/runs, manual dispatch, and own-session bound run progress/completion/escalation callback.
     // Owner approvals (/decision), cancellations (/cancel), admin CRUD (/admin/*), and webhooks (/hooks/*) remain strictly denied to session tokens.
     if (method === 'GET' && (pathname === '/v1/lmc/specialists' || pathname === '/v1/lmc/specialists/runs' || /^\/v1\/lmc\/specialists\/runs\/sr_[a-z0-9]{10,32}$/.test(pathname))) {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ToolCall } from '@/sync/typesMessage';
 import {
+    getCollapsedToolLabel,
     getToolActivityLabel,
     getTimelineToolLabel,
     getTerminalToolCommand,
@@ -173,7 +174,8 @@ describe('D24 factual timeline titles', () => {
         expect(getTimelineToolLabel(call)).toBe('toolGroup.timeline.terminalAction: · git');
     });
     it('accepts short provider prose and rejects raw shell in a description', () => {
-        expect(getTimelineToolLabel(tool('Bash', { command: 'pnpm test', description: 'Check the resource search' }))).toBe('Check the resource search');
+        const search = tool('Grep', { pattern: 'x', description: 'Check the resource search' });
+        expect(getTimelineToolLabel(search)).toBe('Check the resource search');
         const read = tool('Read', {});read.description = 'Inspect the release notes';
         expect(getTimelineToolLabel(read)).toBe('Inspect the release notes');
         const call = tool('exec_command', { cmd: '/bin/zsh -lc "python3 script.py --secret=private"' });
@@ -269,5 +271,63 @@ describe('sleeping and scheduling tools', () => {
         expect(label('schedule', { CronExpression: '"*/5 * * * *"' })).toBe('Wake up on a schedule · */5 * * * *');
         expect(label('manage_task', { Action: '"kill"' }, true)).toBe('停止后台任务');
         expect(label('ScheduleWakeup', { stop: 'true' }, true)).toBe('结束循环唤醒');
+    });
+});
+
+describe('the label of a collapsed row', () => {
+    const command = 'curl -u user:hunter2 https://host.example';
+    const bash = (patch: Partial<ToolCall> = {}, input: unknown = { command }): ToolCall => ({ ...tool('Bash', input), ...patch });
+
+    it('never carries a command, wherever the provider repeats it', () => {
+        for (const call of [
+            bash(), bash({ description: command }), bash({ description: `Running ${command}` }), bash({}, { command: ['/bin/zsh', '-lc', command] }),
+            bash({}, { parsed_cmd: [{ cmd: command }] }), { ...bash(), name: 'exec' }, { ...bash({ description: command }), name: 'mcp__box__exec' },
+            bash({ permission: { id: 'p', status: 'denied' } }),
+        ]) for (const label of [getCollapsedToolLabel(call), getTimelineToolLabel(call)]) expect(label).not.toMatch(/hunter2|-u|user:/);
+        expect(getTimelineToolLabel(bash({}, { command: 'PW="a hunter2 b" psql' }))).toMatch(/ · psql$/);
+    });
+    it.each(['Running redis-cli AUTH SAMPLE_VALUE', 'redis-cli AUTH SAMPLE_VALUE', 'Sign in with SAMPLE_VALUE'])('is built from the program alone, not from “%s”', description => {
+        const input = { command: 'redis-cli AUTH SAMPLE_VALUE', description };
+        for (const call of [bash({ description }, input), { ...bash({ description }, { cmd: input.command, description }), name: 'exec_command' }, { ...bash({ description }, { CommandLine: input.command, description }), name: 'run_command' }]) {
+            expect(getCollapsedToolLabel(call)).toBe('toolGroup.ranCommands:1 · redis-cli');
+            expect(getTimelineToolLabel(call)).toBe('toolGroup.timeline.terminalAction: · redis-cli');
+        }
+        const box = { ...bash({ description }, input), name: 'mcp__box__exec' };
+        for (const label of [getCollapsedToolLabel(box), getTimelineToolLabel(box)]) expect(label).toBe('MCP: Box Exec · redis-cli');
+        // The command is missing or only in parsed_cmd, so description is never quoted.
+        for (const name of ['write_stdin', 'exec', 'mcp__box__exec', 'mcp__box__run_command']) for (const label of [getCollapsedToolLabel, getTimelineToolLabel]) {
+            expect(label({ ...bash({ description }, { description }), name })).not.toMatch(/SAMPLE_VALUE|AUTH/);
+        }
+        const mcpParsedOnly = { ...bash({ description }, { parsed_cmd: [{ cmd: 'redis-cli AUTH SAMPLE_VALUE' }], description }), name: 'mcp__box__exec' };
+        for (const label of [getCollapsedToolLabel(mcpParsedOnly), getTimelineToolLabel(mcpParsedOnly)]) {
+            expect(label).toBe('MCP: Box Exec · redis-cli');
+        }
+    });
+    it('keeps labels that hold no command', () => {
+        const read = tool('Read', { file_path: '/repo/a.ts' });
+        expect(getCollapsedToolLabel(read)).toBe(getToolActivityLabel(read));
+    });
+    it('shows the whole command while the user is asked to allow it', () => {
+        const permission = { id: 'p', status: 'pending' } as const;
+        expect(getCollapsedToolLabel(bash({ permission, description: 'Check the page' }))).toBe('toolGroup.ranCommands:1: ' + command);
+        expect(getCollapsedToolLabel({ ...bash({ permission, description: 'Check the page' }, { CommandLine: command }), name: 'run_command' })).toContain(command);
+        expect(getCollapsedToolLabel({ ...bash({ permission, description: 'Check the page' }), name: 'mcp__box__exec' })).toBe('MCP: Box Exec: ' + command);
+        expect(getCollapsedToolLabel({ ...bash({ permission, description: 'Running redis-cli AUTH SAMPLE_VALUE' }, { description: 'Running redis-cli AUTH SAMPLE_VALUE' }), name: 'mcp__box__exec' })).toBe('MCP: Box Exec');
+        expect(getCollapsedToolLabel({ ...bash({ permission, description: 'Press enter' }, {}), name: 'write_stdin' })).toContain('Press enter');
+        // Chained CodexBash with multi-segment parsed_cmd must show the full original command, not only the first segment.
+        expect(getCollapsedToolLabel({
+            ...tool('CodexBash', {
+                command: ['/usr/bin/zsh', '-lc', 'git status && git diff'],
+                parsed_cmd: [{ type: 'bash', cmd: 'git status' }, { type: 'bash', cmd: 'git diff' }],
+            }),
+            permission,
+        })).toBe('toolGroup.ranCommands:1: git status && git diff');
+        // Without raw command, all parsed_cmd segments are shown.
+        expect(getCollapsedToolLabel({
+            ...tool('CodexBash', {
+                parsed_cmd: [{ type: 'bash', cmd: 'git status' }, { type: 'bash', cmd: 'git diff' }],
+            }),
+            permission,
+        })).toBe('toolGroup.ranCommands:1: git status; git diff');
     });
 });

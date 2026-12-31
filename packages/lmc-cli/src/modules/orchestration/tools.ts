@@ -81,6 +81,7 @@ export interface SpawnRemoteResult {
 export interface OrchestrationPort {
     selfId: string;
     specialistLead?: boolean;
+    specialistPermissionMode?: 'default' | 'read-only' | 'yolo';
     metadata: () => Metadata | null;
     updateMetadata: (update: (metadata: Metadata) => Metadata) => Promise<void>;
     /** Working directory of this session, the default place for workers. */
@@ -194,6 +195,16 @@ function formatRemoteConcurrencyBlocked(errorMessage: string | undefined): strin
         + `and guide them to archive unused sessions to free concurrency slots and host memory (or reuse an existing live worker via assign_task).`;
 }
 
+function effectiveLeadChildPermissionMode(
+    leadMode: 'default' | 'read-only' | 'yolo' | undefined,
+    requested: string | undefined,
+): 'default' | 'read-only' | 'yolo' {
+    if (leadMode === 'read-only' || requested === 'read-only' || requested === 'plan') return 'read-only';
+    if (requested === 'default') return 'default';
+    if (leadMode === 'yolo') return 'yolo';
+    return 'default';
+}
+
 export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs): Promise<ToolResult> {
     if (!args.model || /\s|·/.test(args.model) || args.model === 'default' || !args.effort || /\s|·/.test(args.effort)) return fail('Delegation requires an explicit model and effort; no inherited model.');
     const metadata = port.metadata();
@@ -202,9 +213,17 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
     }
     if (metadata?.orchestration?.role === 'worker') return fail('You are a worker, not a hub; workers do not start workers. Ask your hub.');
 
-    if (port.specialistLead && args.permission_mode && !['default', 'read-only', 'plan'].includes(args.permission_mode)) {
-        return fail('Specialist workers cannot request elevated permissions.');
+    if (port.specialistLead && args.permission_mode) {
+        const allowedLeadPerms = port.specialistPermissionMode === 'yolo'
+            ? ['default', 'read-only', 'plan', 'yolo', 'bypassPermissions']
+            : ['default', 'read-only', 'plan'];
+        if (!allowedLeadPerms.includes(args.permission_mode)) {
+            return fail('Specialist workers cannot request elevated permissions.');
+        }
     }
+    const wantedLeadPerm = port.specialistLead
+        ? effectiveLeadChildPermissionMode(port.specialistPermissionMode, args.permission_mode)
+        : undefined;
     const cleanDuty = normalizeDuty(args.duty);
     const directory = args.directory?.trim() || port.cwd;
     const agent = args.agent ?? 'claude';
@@ -237,7 +256,10 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         // a worker on the requested CLI instead of reusing or being blocked by a different CLI.
         const matchingAgentLive = existingLive.filter((w) => {
             const binding = bindingsById.get(w.sessionId);
-            return !binding?.agent || binding.agent === agent;
+            if (binding?.agent && binding.agent !== agent) return false;
+            // Specialist child permissions are fixed at launch; only reuse when the recorded launch mode matches.
+            if (port.specialistLead && binding?.permissionMode !== wantedLeadPerm) return false;
+            return true;
         });
 
         // 1. Live idle worker of the same duty & CLI on the target machine/directory -> reuse seamlessly.
@@ -250,16 +272,17 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         });
         if (reusableLive) {
             const binding = bindingsById.get(reusableLive.sessionId);
+            const effectivePermissionOverride = port.specialistLead ? undefined : args.permission_mode;
             const configChanged = binding?.model !== args.model
                 || binding?.effort !== args.effort
-                || Boolean(args.permission_mode);
+                || Boolean(effectivePermissionOverride);
             if (configChanged) {
                 await port.sendMail(
                     reusableLive.sessionId,
                     formatConfigMail(reusableLive.sessionId, {
                         model: args.model,
                         effort: args.effort,
-                        permissionMode: args.permission_mode,
+                        permissionMode: effectivePermissionOverride,
                     }),
                 ).catch(() => undefined);
             }
@@ -568,6 +591,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                                     agent,
                                     model: args.model,
                                     effort: args.effort,
+                                    ...(wantedLeadPerm ? { permissionMode: wantedLeadPerm } : {}),
                                 },
                             ],
                         },
@@ -1258,15 +1282,20 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     if (metadata?.orchestration?.role === 'worker') return fail('Workers cannot review reports; only a hub reviews reports.');
     const entry = entryOf(metadata, args.id);
     if (!entry) return fail(`No task ${args.id} on the board. Dispatch it with assign_task first, or check the id.`);
-    if (entry.state === 'dispatched') return fail(`Task ${args.id} has no report yet (attempt ${entry.attempt} is still dispatched). Wait for the worker's [report …].`);
+    const ledgerEntry = metadata?.delegationLedger?.[args.id];
+    const budgetExpired = Boolean(ledgerEntry && (port.now?.() ?? Date.now()) >= ledgerEntry.deadline);
+    const rejectingExpired = entry.state === 'dispatched' && args.verdict === 'rejected' && Boolean(args.reasons?.trim()) && budgetExpired;
+    if (entry.state === 'dispatched' && !rejectingExpired) {
+        return fail(`Task ${args.id} has no report yet (attempt ${entry.attempt} is still dispatched). Wait for the worker's [report …]${ledgerEntry ? ' (or reject with reasons after its budget deadline expires)' : ''}.`);
+    }
     if (args.verdict === 'rejected' && !args.reasons?.trim()) return fail('A rejection needs reasons: the worker has to know what to change.');
     // Delegation grants messaging and verdicts only. Never run local checks or
     // probe a checkout on behalf of a specialist service credential.
     if (port.specialistLead && (!args.verdict || args.run?.length || args.branch || args.base || args.repo || args.scope)) {
         return fail('Specialist reviews require an explicit verdict and cannot run commands or inspect repositories.');
     }
-    const skipFileChecks = port.specialistLead || !args.branch && (entry.stage === 'review' || entry.stage === 'deploy');
-    const verdictOnly = skipFileChecks && !args.run?.length;
+    const skipFileChecks = rejectingExpired || port.specialistLead || !args.branch && (entry.stage === 'review' || entry.stage === 'deploy');
+    const verdictOnly = rejectingExpired || (skipFileChecks && !args.run?.length);
     if (verdictOnly && !args.verdict) return fail('A review or deploy task needs run commands or an explicit verdict when no branch is given');
     const repoDir = args.repo?.trim() || port.cwd;
     const isShared = Boolean(port.confinedRoot || isSharedIsolatedProcess());
@@ -1296,7 +1325,9 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
         : await runReviewChecks(repoDir, args, entry.scope ? entry.scope.split('\n').map((s) => s.trim()).filter(Boolean) : null, previous?.sha ?? null, skipFileChecks, isShared);
     const automatic = checksPass(checks);
     const verdict: ReviewStatus = args.verdict ?? (automatic ? 'accepted' : 'rejected');
-    const assessment = verdictOnly ? "by the hub's judgement; automatic checks skipped"
+    const assessment = rejectingExpired
+        ? 'budget expired without report; closed by hub'
+        : verdictOnly ? "by the hub's judgement; automatic checks skipped"
         : `${automatic ? 'checks passed' : 'checks failed'}${args.verdict ? ', by the hub\'s judgement' : ''}`;
     const lines: string[] = [...checks.notes];
     if (!verdictOnly && entry.stage === 'build' && !args.branch) lines.push("no branch: scanned the working tree, which may include other in-flight tasks' edits");
@@ -1319,7 +1350,9 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     }
     const next = verdict === 'accepted'
         ? 'Closed.'
-        : entry.attempt >= 2
+        : rejectingExpired
+            ? 'Budget expired without a report; task closed as rejected (note: the worker process was not forcefully killed and may still be active). Preserve work and take over DIRECT.'
+            : entry.attempt >= 2
                 ? 'One return exhausted. Preserve work; hub takes over DIRECT. Do not replace the worker or reset the task ID.'
                 : `assign_task attempt ${entry.attempt + 1} with these reasons.`;
     // Unverifiable and no explicit verdict: the headline says so up front,

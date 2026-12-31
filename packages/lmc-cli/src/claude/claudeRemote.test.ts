@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyMarketplaceDeltaToClaudeMessage, claudeRemote } from './claudeRemote';
 import { normalizeClaudeAppPromptForDedupe } from './runClaude';
 import { query } from '@/claude/sdk';
+import * as sharedRuntime from '@/daemon/sharedRuntime';
 import type { EnhancedMode } from './loop';
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
 
@@ -28,6 +29,31 @@ const mode: EnhancedMode = {
 describe('claudeRemote', () => {
     beforeEach(() => {
         vi.mocked(query).mockReset();
+    });
+
+    it('keeps the host user settings, plugins and workspace MCPs out of native-login specialists', async () => {
+        vi.mocked(query).mockReturnValue({ async *[Symbol.asyncIterator]() {} } as any);
+        const runtime = vi.spyOn(sharedRuntime, 'getSharedRuntime').mockReturnValue({ specialistService: true } as any);
+        const native = vi.spyOn(sharedRuntime, 'canUseNativeClaudeKeychain').mockReturnValue(true);
+        vi.stubEnv('CLAUDE_CONFIG_DIR', '/host/native-config');
+        const mcpServers = { scoped: { command: 'fixture' } };
+        let delivered = false;
+        try {
+            await claudeRemote({
+                sessionId: null, path: process.cwd(), allowedTools: [], claudeArgs: [], mcpServers,
+                hookSettingsPath: '/tmp/happy-test-settings.json',
+                nextMessage: async () => { if (delivered) return null; delivered = true; return { message: 'fixture', mode }; },
+                onReady: vi.fn(), canCallTool: async () => ({ behavior: 'deny', message: 'fixture' }),
+                isAborted: () => false, onSessionFound: vi.fn(), onMessage: vi.fn(),
+            });
+            const opts = vi.mocked(query).mock.calls[0][0].options;
+            expect(opts).toMatchObject({ settingSources: [], plugins: [], strictMcpConfig: true, chrome: false });
+            expect(opts?.mcpServers).toEqual(mcpServers);
+        } finally {
+            native.mockRestore();
+            runtime.mockRestore();
+            vi.unstubAllEnvs();
+        }
     });
 
     it.each(['read-only', 'default', 'yolo'])('keeps specialist mode %s across the SDK boundary', async permission => {

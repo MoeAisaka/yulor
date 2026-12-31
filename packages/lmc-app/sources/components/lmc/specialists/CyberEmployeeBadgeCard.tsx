@@ -231,9 +231,9 @@ export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDi
     const availHeight = Math.max(0, height - 28);
     const maxModalHeight = availHeight > 0 ? availHeight : height;
     const palette = useBadgePalette();
-    const poster = useBriefingImage(badge.posterUrl);
+    const poster = useBriefingImage(badge.posterUrl || (badge.flipPortrait ? badge.avatarUrl : null));
     // A poster that cannot be shown leaves the classic print, never an empty card.
-    if (poster.state === 'loading' || poster.state === 'ready') {
+    if (badge.flipPortrait || poster.state === 'loading' || poster.state === 'ready') {
         const posterWidth = posterBadgeWidth(cardWidth, maxModalHeight);
         return (
             <View
@@ -241,7 +241,7 @@ export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDi
                 {...(isWeb ? { role: 'dialog', 'aria-label': t('lmc.staffBadge.title'), dataSet: { lmcDialog: 'true' } } : {})}
                 style={{ width: posterWidth, alignItems: 'center' }}
             >
-                <CyberBadgePoster badge={badge} src={poster.src} width={posterWidth} palette={palette} action={action} onClose={onClose} />
+                <CyberBadgePoster badge={badge} src={poster.src} fallback={badge.flipPortrait && poster.state !== 'loading' ? <DrawnPortrait id={badge.id} size={posterWidth} /> : undefined} width={posterWidth} palette={palette} action={action} onClose={onClose} />
             </View>
         );
     }

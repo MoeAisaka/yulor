@@ -1,3 +1,4 @@
+import { collabRoomTool } from './collabRoom';
 import { z } from 'zod';
 import { AgentPersonaIconSchema } from 'lmc-wire';
 
@@ -40,6 +41,7 @@ export const YULOR_COMMON_TOOL_NAMES = [
     'manage_shop_workshop',
     'team_liaison',
     'team_specialist',
+    'collab_room',
     'executive_intel_search',
     'resource_hub_sync',
 ] as const;
@@ -73,6 +75,7 @@ export const YULOR_ACCOUNT_TOKEN_TOOL_NAMES = [
     'manage_shop_workshop',
     'team_liaison',
     'team_specialist',
+    'collab_room',
     'executive_intel_search',
     'resource_hub_sync',
 ] as const;
@@ -579,7 +582,9 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         title: 'Team Colleague AI Liaison (Open Work Q&A & Owner-Confirmed Coordination)',
         description: 'Connect with colleagues\' Yulor AI sessions across the team: discover colleagues and their non-private open work digests (`action="directory"`), ask a read-only question about open work (`action="ask"` — automatically answered read-only when target allows and has a live session, otherwise routed to owner confirmation with latest open digest fallback), request cross-team coordination or sync (`action="coordinate"` — always confirmed by the target session owner in Yulor Web before answering), check request status (`action="status"`), inspect liaison list/prefs (`action="inbox"` / `"prefs"`), reply to an inbound colleague query (`action="reply"`), or escalate a disguised write/coordination/private request to your own session owner (`action="escalate_to_owner"`). Private/locked sessions are never exposed.',
         inputSchema: {
-            action: z.enum(['directory', 'ask', 'coordinate', 'status', 'inbox', 'reply', 'escalate_to_owner', 'prefs'])
+            specialist_id: z.string().regex(/^sp_[a-z0-9]{8,24}$/).optional()
+                .describe('Use ask_context with specialist_id and question for read-only redacted context from your own explicitly linked sessions. Bind sessions in the specialist editor.'),
+            action: z.enum(['directory', 'ask_context', 'ask', 'coordinate', 'status', 'inbox', 'reply', 'escalate_to_owner', 'prefs'])
                 .describe('Operation: directory (list colleagues & open work digests), ask (read-only query on open work), coordinate (owner-confirmed collaboration/sync), status (inspect one request by request_id), inbox (list own incoming/outgoing requests), reply (submit answer to inbound liaison request), escalate_to_owner (hand an inbound auto-query to your human owner for approval), prefs (read own effective liaison privacy switches).'),
             query: z.string().max(120).optional().describe('Search keyword for action="directory" (colleague name, department, project, or topic).'),
             department: z.string().max(64).optional().describe('Optional department filter for action="directory".'),
@@ -611,6 +616,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             limit: z.number().int().min(1).max(200).optional().describe('Maximum items returned per source (1–100 for admin / 1–20 for executive search) or turns for `session_id` transcript (1–200 for admin / 1–80 for executive).'),
         },
     },
+    collab_room: collabRoomTool,
     team_specialist: {
         title: 'Team Digital Specialists (Roster, Task Dispatch, Run Ledger & Approval Escalation)',
         description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or escalate a decision point / risky operation to the human owner/approver (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web. Only an active Cyber HR specialist (isHrSpecialist=true) may use hr_create_specialist after checking for duplicates. Provide name, role_title, description, system_instructions and duplicate_check_summary (10–500 characters). The server verifies the session and assigns ownership to the human dispatcher.',

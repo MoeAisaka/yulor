@@ -193,6 +193,7 @@ export interface SpecialistPublishReviewRecord {
 }
 
 export interface DigitalSpecialist {
+    boundContextSessionIds?: string[];
     isHrSpecialist?: boolean;
     accentColor?: string;
     id: string;
@@ -323,6 +324,7 @@ export interface ClientSpecialistWebhook {
 }
 
 export interface ClientDigitalSpecialist {
+    boundContextSessionIds?: string[];
     isHrSpecialist?: boolean;
     accentColor?: string;
     id: string;
@@ -491,7 +493,11 @@ export const SpecialistHrIntakeSchema = z.object({
     duplicateCheckSummary: z.string().trim().min(10).max(500),
 }).strict();
 
+const boundContextIds = z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(5)
+    .refine(ids => new Set(ids).size === ids.length).optional();
+
 export const SpecialistCreateInputSchema = z.object({
+    boundContextSessionIds: boundContextIds,
     isHrSpecialist: z.boolean().optional(),
     accentColor: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
     slug: z.string().trim().regex(SPECIALIST_SLUG_RE).optional(),
@@ -539,6 +545,7 @@ export const SpecialistCreateInputSchema = z.object({
 });
 
 export const SpecialistUpdateInputSchema = z.object({
+    boundContextSessionIds: boundContextIds,
     isHrSpecialist: z.boolean().optional(),
     name: z.string().trim().min(2).max(48).optional(),
     role: z.string().trim().min(2).max(48).optional(),
@@ -621,6 +628,7 @@ export const SpecialistMemberExecutionInputSchema = z.object({
 }).strict();
 
 export const SpecialistMemberCreateInputSchema = z.object({
+    boundContextSessionIds: boundContextIds,
     name: z.string().trim().min(2).max(48),
     role: z.string().trim().min(2).max(48),
     duty: z.string().trim().min(2).max(120),
@@ -645,6 +653,7 @@ export const SpecialistMemberCreateInputSchema = z.object({
 }).strict();
 
 export const SpecialistMemberUpdateInputSchema = z.object({
+    boundContextSessionIds: boundContextIds,
     name: z.string().trim().min(2).max(48).optional(),
     role: z.string().trim().min(2).max(48).optional(),
     duty: z.string().trim().min(2).max(120).optional(),

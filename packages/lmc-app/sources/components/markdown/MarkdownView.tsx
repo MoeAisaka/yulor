@@ -1,3 +1,5 @@
+import { GeneratedImageCard } from '@/components/GeneratedImageCard';
+import { GalleryPlace, useGalleryImage } from '@/utils/lmc/imageGallery';
 import {
     conversationCodeFontSize,
     conversationCodeLineHeight,
@@ -342,7 +344,7 @@ export const MarkdownView = React.memo((props: {
                     } else {
                         return null;
                     }
-                })}
+                }).map((block, index) => <GalleryPlace key={index} at={index}>{block}</GalleryPlace>)}
             </View>
             {Platform.OS === 'web' && !props.imageExport ? (
                 <FileLinkContextMenu
@@ -583,11 +585,11 @@ function RenderDetailsBlock({ block, children, forceExpanded, first, last, selec
     );
 }
 
-/** The cards for published files a block names for the first time in its message. */
-function PromotedSavedFiles({ files }: { files: SavedFileMeta[] }) {
+/** The cards for published files a block names for the first time in its message. `row` tells apart rows of one list. */
+function PromotedSavedFiles({ files, row = 0 }: { files: SavedFileMeta[]; row?: number }) {
     const { source } = useTurnSavedFiles();
     if (files.length === 0) return null;
-    return <>{files.map((file) => <SavedFileCard key={file.id} inline id={file.id} name={file.name} size={file.size} {...source} />)}</>;
+    return <>{files.map((file, index) => <GalleryPlace key={file.id} at={[row, 0, index]}><SavedFileCard inline id={file.id} name={file.name} size={file.size} {...source} /></GalleryPlace>)}</>;
 }
 
 function RenderTextBlock(props: { spans: MarkdownSpan[], first: boolean, last: boolean, selectable: boolean, onLinkPress: (url: string) => void }) {
@@ -709,20 +711,21 @@ function RenderListBlock(props: { items: MarkdownListItem[], sessionId?: string,
                                 <RenderSpans spans={item.spans} baseStyle={listStyle} selectable={props.selectable} onLinkPress={props.onLinkPress} />
                             </Text>
                         )}
-                        <PromotedSavedFiles files={plans[index].promoted} />
+                        <PromotedSavedFiles files={plans[index].promoted} row={index} />
                         {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => plans[index].skipImage(img.url) ? null : (
-                            <RenderImageBlock
-                                key={`li-img-${imgIndex}`}
-                                url={img.url}
-                                alt={img.alt}
-                                fromLink={img.fromLink}
-                                selectable={props.selectable}
-                                onLinkPress={props.onLinkPress}
-                                sessionId={props.sessionId}
-                                first={item.spans.length === 0 && imgIndex === 0}
-                                last={imgIndex === item.images!.length - 1}
-                                compact
-                            />
+                            <GalleryPlace key={`li-img-${imgIndex}`} at={[index, 1, imgIndex]}>
+                                <RenderImageBlock
+                                    url={img.url}
+                                    alt={img.alt}
+                                    fromLink={img.fromLink}
+                                    selectable={props.selectable}
+                                    onLinkPress={props.onLinkPress}
+                                    sessionId={props.sessionId}
+                                    first={item.spans.length === 0 && imgIndex === 0}
+                                    last={imgIndex === item.images!.length - 1}
+                                    compact
+                                />
+                            </GalleryPlace>
                         ))}
                     </View>
                 </View>
@@ -767,20 +770,21 @@ function RenderNumberedListBlock(props: { items: MarkdownNumberedListItem[], ses
                                 <RenderSpans spans={item.spans} baseStyle={listStyle} selectable={props.selectable} onLinkPress={props.onLinkPress} />
                             </Text>
                         )}
-                        <PromotedSavedFiles files={plans[index].promoted} />
+                        <PromotedSavedFiles files={plans[index].promoted} row={index} />
                         {item.images && item.images.length > 0 && item.images.map((img, imgIndex) => plans[index].skipImage(img.url) ? null : (
-                            <RenderImageBlock
-                                key={`oli-img-${imgIndex}`}
-                                url={img.url}
-                                alt={img.alt}
-                                fromLink={img.fromLink}
-                                selectable={props.selectable}
-                                onLinkPress={props.onLinkPress}
-                                sessionId={props.sessionId}
-                                first={item.spans.length === 0 && imgIndex === 0}
-                                last={imgIndex === item.images!.length - 1}
-                                compact
-                            />
+                            <GalleryPlace key={`oli-img-${imgIndex}`} at={[index, 1, imgIndex]}>
+                                <RenderImageBlock
+                                    url={img.url}
+                                    alt={img.alt}
+                                    fromLink={img.fromLink}
+                                    selectable={props.selectable}
+                                    onLinkPress={props.onLinkPress}
+                                    sessionId={props.sessionId}
+                                    first={item.spans.length === 0 && imgIndex === 0}
+                                    last={imgIndex === item.images!.length - 1}
+                                    compact
+                                />
+                            </GalleryPlace>
                         ))}
                     </View>
                 </View>
@@ -894,6 +898,7 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
     const accessibleLabel = props.alt || 'Markdown image';
     const image = useMarkdownImage(props.url, props.sessionId);
     const displayUri = useWebCopyableImageUri(image.uri);
+    const gallery = useGalleryImage(props.sessionId, image.uri, accessibleLabel);
     const savedId = React.useMemo(() => currentSavedFileId(props.url), [props.url]);
     const isWebReady = Platform.OS === 'web' && Boolean(image.uri) && image.status === 'ready';
     const showCopyOverlay = isWebReady && canCopyImageToClipboard();
@@ -942,11 +947,12 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
         <View style={[style.imageBlock, props.compact && style.imageBlockCompact, props.first && style.first, props.last && style.last]}>
             <View
                 {...(showCopyOverlay ? { dataSet: { yulorActionHost: 'true' } } : {})}
-                style={[style.image, isWebReady && style.imageWebReady, props.compact && !isWebReady && style.imageCompactPlaceholder]}
+                style={[style.image, { height: 'auto', minHeight: 0 }]}
             >
+                {(image.uri || image.status === 'loading') && <GeneratedImageCard uri={displayUri ?? image.uri} maxHeight={props.compact ? 280 : 420}>
                 {image.uri && <Pressable accessibilityRole="button" accessibilityLabel={accessibleLabel}
-                    onPress={() => openImagePreview(image.uri!, accessibleLabel)}
-                    style={isWebReady ? { borderRadius: 12, maxWidth: '100%' } : { borderRadius: 12, width: '100%', height: '100%' }}>
+                    onPress={() => openImagePreview(image.uri!, accessibleLabel, ...gallery())}
+                    style={{ borderRadius: 12, width: '100%', height: '100%' }}>
                     {Platform.OS === 'web' ? (
                         // Native <img> with a ref-counted blob: URL avoids RNW <Image>'s duplicate
                         // CSS background-image copy and lets right-click "Copy image" paste cleanly
@@ -961,8 +967,8 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
                             style={{
                                 maxWidth: '100%',
                                 maxHeight: props.compact ? 280 : 420,
-                                width: 'auto',
-                                height: 'auto',
+                                width: '100%',
+                                height: '100%',
                                 objectFit: 'contain',
                                 display: 'block',
                                 borderRadius: 11,
@@ -978,6 +984,7 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
                         />
                     )}
                 </Pressable>}
+                </GeneratedImageCard>}
                 {showCopyOverlay && (
                     <View
                         {...{ dataSet: { yulorActionReveal: 'true', imageExportIgnore: 'true', lmcCopyIgnore: 'true' } }}
@@ -995,7 +1002,7 @@ function RenderMarkdownImage(props: RenderImageBlockProps) {
                         </Pressable>
                     </View>
                 )}
-                {image.status === 'loading' && <ActivityIndicator accessibilityLabel={t('common.loading')} />}
+                {image.status === 'loading' && <ActivityIndicator style={{ position: 'absolute' }} accessibilityLabel={t('common.loading')} />}
                 {image.status === 'failed' && <Pressable accessibilityRole="button" onPress={image.retry} style={{ borderRadius: 8, padding: 12 }}>
                     <Text style={style.imageCaption}>{t('common.retry')}</Text>
                 </Pressable>}

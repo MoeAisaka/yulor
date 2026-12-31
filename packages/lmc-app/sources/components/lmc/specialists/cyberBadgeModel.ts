@@ -8,6 +8,7 @@ import { businessLineLabel, memoryScopeLabel, permissionLabel, shareTierLabel, s
 
 export type BadgeTone = 'active' | 'scheduled' | 'attention' | 'idle';
 export interface CyberBadge {
+    flipPortrait?: boolean;
     id: string;
     badgeNumber?: number | null;
     accessScope?: SpecialistAccessScope;

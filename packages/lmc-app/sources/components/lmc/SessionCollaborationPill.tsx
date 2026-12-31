@@ -11,6 +11,7 @@ import { Image, Platform, ScrollView, View, useWindowDimensions, type ViewStyle 
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { ProviderIcon } from '@/components/ProviderIcon';
 import { Text } from '@/components/StyledText';
 import { lmcColors, touchTarget, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
@@ -18,10 +19,11 @@ import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { Modal } from '@/modal';
 import {
-    refreshSessionCollaboration, useSessionCollaboration, type SessionCollaborationColleagueItem, type SessionCollaborationSpecialistItem,
+    refreshSessionCollaboration, useSessionCollaboration, type SessionCollaborationChildWorker, type SessionCollaborationColleagueItem, type SessionCollaborationSpecialistItem,
 } from '@/sync/apiSessionCollaboration';
 import { useSession, useSetting } from '@/sync/storage';
 import { t } from '@/text';
+import { CHILD_WORKER_ENGINE_NAMES, childWorkerTone, describeChildWorker } from '@/utils/lmc/collaborationChildWorker';
 import { hubPodPopoverBox, type HubPodPopoverBox } from '@/utils/lmc/hubOrchestrationNodes';
 import { isSessionLocked, useLockedChatsStore } from '@/utils/lmc/lockedChats';
 import {
@@ -81,6 +83,7 @@ const SPECIALIST_GLYPHS: Record<string, keyof typeof Ionicons.glyphMap> = {
 
 const SPECIALIST_STATUS = { running: 'stRunning', needs_approval: 'stNeedsApproval', queued: 'stQueued', completed: 'stCompleted', failed: 'stFailed', cancelled: 'stCancelled' } as const;
 const COLLEAGUE_STATUS = { needs_approval: 'csNeedsApproval', active: 'csActive', answered: 'csAnswered', declined: 'csDeclined', expired: 'csExpired' } as const;
+const WORKER_STATUS = { attention: 'wkAttention', thinking: 'wkThinking', active: 'wkActive', ended: 'wkEnded' } as const;
 const DIRECTION = { outbound: 'dirOutbound', inbound: 'dirInbound', both: 'dirBoth' } as const;
 
 const labels = (): SessionCollaborationLabels => ({
@@ -407,7 +410,12 @@ function CollaborationRoster({ model, onLeave, roomy = false, headed = false, ma
             </View>
             <ScrollView style={{ flexShrink: 1, ...(maxHeight ? { maxHeight: Math.max(96, maxHeight - 92) } : {}) }} contentContainerStyle={{ paddingHorizontal: roomy ? 14 : 8, paddingBottom: 10 }} keyboardShouldPersistTaps="handled">
                 {model.specialists.length ? <SectionTitle label={t('lmc.collab.specialists')} count={model.specialists.length} /> : null}
-                {model.specialists.map((item) => <SpecialistRow key={item.specialistId} item={item} jump={jump} />)}
+                {model.specialists.map((item) => (
+                    <React.Fragment key={item.specialistId}>
+                        <SpecialistRow item={item} jump={jump} />
+                        {item.childWorkers?.length ? <ChildWorkerBranch item={item} workers={item.childWorkers} onOpen={jump.open} /> : null}
+                    </React.Fragment>
+                ))}
                 {model.colleagues.length ? <SectionTitle label={t('lmc.collab.colleagues')} count={model.colleagues.length} /> : null}
                 {model.colleagues.map((item) => <ColleagueRow key={item.accountId} item={item} onOpen={() => jump.liaison(item.latestRequestId)} />)}
             </ScrollView>
@@ -450,6 +458,53 @@ function SpecialistRow({ item, jump }: { item: SessionCollaborationSpecialistIte
                 </View>
             </View>
         </View>
+    );
+}
+
+/** The execution workers a lead specialist started, hanging under its card. */
+function ChildWorkerBranch({ item, workers, onOpen }: { item: SessionCollaborationSpecialistItem; workers: SessionCollaborationChildWorker[]; onOpen: (sessionId: string) => void }) {
+    return (
+        <View testID={`session-collaboration-workers-${item.specialistId}`} style={{ paddingLeft: 24, paddingRight: 6, paddingBottom: 6, gap: 2 }}>
+            {workers.map((worker, index) => <ChildWorkerRow key={worker.sessionId} worker={worker} number={index + 1} leadSessionId={item.specialistSessionId} onOpen={onOpen} />)}
+        </View>
+    );
+}
+
+/** A session on this device that may be read out. A locked one stays unread, which is not the same as one that has not arrived. */
+function useReadableSession(sessionId: string | null) {
+    const session = useSession(sessionId ?? '');
+    const lockedSessionIds = useSetting('lockedSessionIds');
+    const unlocked = useLockedChatsStore((state) => state.unlocked);
+    const locked = Boolean(sessionId) && !unlocked && isSessionLocked(sessionId!, lockedSessionIds ?? []);
+    return { locked, session: session && sessionId && !locked ? session : null };
+}
+
+function ChildWorkerRow({ worker, number, leadSessionId, onOpen }: { worker: SessionCollaborationChildWorker; number: number; leadSessionId: string | null; onOpen: (sessionId: string) => void }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const own = useReadableSession(worker.sessionId);
+    const lead = useReadableSession(leadSessionId);
+    // The lead's record names its workers, so it is no source for one that is locked.
+    const view = describeChildWorker(worker, own.session, own.locked ? null : lead.session);
+    // A duty alone still says which worker this is; the number is for one nothing is known about.
+    const title = view.title ?? (view.duty ? null : t('lmc.collab.workerName', { count: number }));
+    const status = t(`lmc.collab.${WORKER_STATUS[view.state]}`);
+    const label = [view.duty, title, view.engine ? CHILD_WORKER_ENGINE_NAMES[view.engine] : null, status].filter(Boolean).join(' · ');
+    const canOpen = worker.canOpenSession;
+    return (
+        <Pressable testID={`session-collaboration-worker-${worker.sessionId}`} disabled={!canOpen} accessibilityRole={canOpen ? 'button' : 'text'} accessibilityLabel={canOpen ? `${label} · ${t('lmc.collab.openSession')}` : label} tooltip={canOpen ? t('lmc.collab.openSession') : undefined} onPress={canOpen ? () => onOpen(worker.sessionId) : undefined} {...touchTarget(32, 2)}
+            style={{ minHeight: 32, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name="return-down-forward-outline" size={13} color={theme.colors.textSecondary} />
+            {view.engine ? <ProviderIcon kind={view.engine} size={14} /> : <Ionicons name="hardware-chip-outline" size={14} color={theme.colors.textSecondary} />}
+            {view.duty ? (
+                <View testID={`session-collaboration-worker-duty-${worker.sessionId}`} style={{ flexShrink: title ? 0 : 1, maxWidth: title ? 96 : undefined, height: 18, borderRadius: 9, paddingHorizontal: 6, justifyContent: 'center', backgroundColor: colors.brandSoft }}>
+                    <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 14, color: colors.brandInk, ...Typography.default('semiBold') }}>{view.duty}</Text>
+                </View>
+            ) : null}
+            {title ? <Text testID={`session-collaboration-worker-title-${worker.sessionId}`} numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, color: view.state === 'ended' ? theme.colors.textSecondary : theme.colors.text, ...Typography.default() }}>{title}</Text> : <View style={{ flex: 1 }} />}
+            <Badge testID={`session-collaboration-worker-status-${worker.sessionId}`} label={status} tone={childWorkerTone(view.state)} />
+            {canOpen ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}
+        </Pressable>
     );
 }
 

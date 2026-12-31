@@ -3,9 +3,25 @@ import { z } from 'zod';
 import type { DigitalSpecialist, SpecialistIcon, SpecialistRun, SpecialistRunStatus } from './specialists/types';
 import type { LiaisonRequestKind, LiaisonRequestRecord, LiaisonRequestStatus } from './liaison/store';
 import { SAFE_BRIEFING_ASSET_NAME_RE } from './briefings/assets';
+import { childSlots } from './specialists/leadPolicy';
 import type { AccountRole } from './access/policy';
 
+interface ChildWorkerRow {
+    id: string;
+    accountId: string;
+    tag: string;
+    active: boolean;
+    updatedAt: Date;
+}
+
 export interface SessionCollaborationSpecialistItem {
+    childWorkers?: Array<{
+        sessionId: string;
+        slot: number;
+        active: boolean;
+        updatedAt: number;
+        canOpenSession: boolean;
+    }>;
     specialistId: string;
     name: string;
     role: string;
@@ -138,6 +154,7 @@ export interface BuildSessionCollaborationInput {
     avatarUrlsByAccountId?: ReadonlyMap<string, string | null>;
     displayNamesByAccountId?: ReadonlyMap<string, string>;
     readableSpecialistSessionIds?: ReadonlySet<string>;
+    childWorkersByTag?: ReadonlyMap<string, ChildWorkerRow>;
     nowMs?: number;
 }
 
@@ -173,44 +190,41 @@ export function buildSessionCollaborationView(
         });
         const primary = sorted[0];
         const spec = input.specialistsById.get(specialistId);
+        // Deleted roles remain in the audit ledger only.
+        if (!spec) continue;
         const activeCount = runs.filter((r) => isSpecialistStatusActive(r.status)).length;
-        const canApprove = Boolean(
-            primary.status === 'needs_approval'
-            && (
-                isAdmin
-                || spec?.ownerAccountId === input.viewerAccountId
-                || Boolean(spec?.approverAccountIds?.includes(input.viewerAccountId))
-            ),
-        );
-        // Bind session readability strictly to `primary.sessionId` so another run's grant never leaks `primary`'s details.
+        const managesRole = isAdmin || spec.ownerAccountId === input.viewerAccountId
+            || spec.approverAccountIds.includes(input.viewerAccountId);
+        const canApprove = primary.status === 'needs_approval' && managesRole;
+        const canViewDetails = (run: SpecialistRun) => managesRole || run.triggeredByAccountId === input.viewerAccountId
+            || Boolean(run.sessionId && input.readableSpecialistSessionIds?.has(run.sessionId));
+        // A grant for an older order must not reveal the primary order or its workers.
         const rawSpecSessionId = primary.sessionId ?? null;
-        const canOpenSession = Boolean(
-            rawSpecSessionId
-            && (
-                input.readableSpecialistSessionIds
-                    ? input.readableSpecialistSessionIds.has(rawSpecSessionId)
-                    : (
-                        isAdmin
-                        || spec?.ownerAccountId === input.viewerAccountId
-                        || Boolean(spec?.approverAccountIds?.includes(input.viewerAccountId))
-                        || primary.triggeredByAccountId === input.viewerAccountId
-                    )
-            ),
-        );
-        const canViewRunDetails = Boolean(
-            isAdmin
-            || spec?.ownerAccountId === input.viewerAccountId
-            || Boolean(spec?.approverAccountIds?.includes(input.viewerAccountId))
-            || primary.triggeredByAccountId === input.viewerAccountId
-            || canOpenSession,
-        );
+        const canViewRunDetails = canViewDetails(primary);
+        const canOpenSession = Boolean(rawSpecSessionId
+            && (input.readableSpecialistSessionIds?.has(rawSpecSessionId) ?? canViewRunDetails));
+        const childWorkers: NonNullable<SessionCollaborationSpecialistItem['childWorkers']> = [];
+        if (canViewRunDetails && spec.serviceAccountId && input.childWorkersByTag) {
+            for (const run of sorted) {
+                if (!run.sessionId || !canViewDetails(run)) continue;
+                for (const [slot, tag] of childSlots(run.sessionId).entries()) {
+                    const child = input.childWorkersByTag.get(tag);
+                    if (!child || child.accountId !== spec.serviceAccountId || child.tag !== tag) continue;
+                    childWorkers.push({
+                        sessionId: child.id, slot, active: child.active, updatedAt: child.updatedAt.getTime(),
+                        canOpenSession: input.readableSpecialistSessionIds?.has(child.id) === true,
+                    });
+                }
+            }
+        }
         specialists.push({
             specialistId,
-            name: spec?.name ?? primary.specialistName,
-            role: spec?.role ?? primary.specialistRole,
-            icon: spec?.icon ?? primary.specialistIcon,
+            ...(childWorkers.length ? { childWorkers } : {}),
+            name: spec.name,
+            role: spec.role,
+            icon: spec.icon,
             avatarUrl: resolveSpecialistAvatarUrl(spec, primary),
-            serviceAccountId: spec?.serviceAccountId ?? null,
+            serviceAccountId: spec.serviceAccountId ?? null,
             status: primary.status,
             activeCount,
             totalRuns: runs.length,
@@ -371,6 +385,7 @@ export interface SessionCollaborationRouteDeps {
     listLiaisonRequestsForSession: (sessionId: string) => LiaisonRequestRecord[];
     resolveAccountAvatarUrls?: (accountIds: string[]) => Promise<Map<string, string | null>>;
     resolveAccountDisplayNames?: (accountIds: string[]) => Promise<Map<string, string>>;
+    listChildWorkers?: (bindings: Array<{ accountId: string; tags: string[] }>) => Promise<ChildWorkerRow[]>;
     resolveReadableSessionIds?: (accountId: string, authKind: string, sessionIds: string[]) => Promise<Set<string>>;
 }
 
@@ -403,7 +418,8 @@ export function registerSessionCollaborationRoutes(
         }
 
         const specialistsById = new Map(deps.listSpecialists().map((s) => [s.id, s]));
-        const runsForSession = deps.listSpecialistRunsForSession(sessionId);
+        const runsForSession = deps.listSpecialistRunsForSession(sessionId)
+            .filter(run => run.sourceSessionId === sessionId && specialistsById.has(run.specialistId));
         const liaisonRequestsForSession = deps.listLiaisonRequestsForSession(sessionId);
 
         const colleagueAccountIds = new Set<string>();
@@ -411,9 +427,29 @@ export function registerSessionCollaborationRoutes(
             if (rec.fromAccountId && rec.fromAccountId !== actor.accountId) colleagueAccountIds.add(rec.fromAccountId);
             if (rec.toAccountId && rec.toAccountId !== actor.accountId) colleagueAccountIds.add(rec.toAccountId);
         }
-        const candidateSpecSessionIds = Array.from(new Set(
-            runsForSession.map((r) => r.sessionId).filter((sid): sid is string => typeof sid === 'string' && sid.length > 0),
-        ));
+        // Group the two exact slots for each parent under its service account.
+        // A tag prefix alone is not authoritative across accounts.
+        const candidateIds = new Set<string>();
+        const tagsByAccount = new Map<string, string[]>();
+        for (const run of runsForSession) {
+            if (!run.sessionId || !/^[\w-]{1,191}$/.test(run.sessionId)) continue;
+            candidateIds.add(run.sessionId);
+            const accountId = specialistsById.get(run.specialistId)?.serviceAccountId;
+            if (!accountId) continue;
+            const tags = tagsByAccount.get(accountId) ?? [];
+            tags.push(...childSlots(run.sessionId));
+            tagsByAccount.set(accountId, tags);
+        }
+        const childWorkersByTag = new Map<string, ChildWorkerRow>();
+        if (deps.listChildWorkers && tagsByAccount.size) {
+            const bindings = Array.from(tagsByAccount, ([accountId, tags]) => ({ accountId, tags }));
+            const children = await deps.listChildWorkers(bindings).catch(() => []);
+            for (const child of children) {
+                if (!tagsByAccount.get(child.accountId)?.includes(child.tag)) continue;
+                childWorkersByTag.set(child.tag, child);
+                candidateIds.add(child.id);
+            }
+        }
 
         const [avatarUrlsByAccountId, displayNamesByAccountId, readableSpecialistSessionIds] = await Promise.all([
             deps.resolveAccountAvatarUrls && colleagueAccountIds.size > 0
@@ -422,8 +458,8 @@ export function registerSessionCollaborationRoutes(
             deps.resolveAccountDisplayNames && colleagueAccountIds.size > 0
                 ? deps.resolveAccountDisplayNames(Array.from(colleagueAccountIds)).catch(() => new Map<string, string>())
                 : Promise.resolve(new Map<string, string>()),
-            deps.resolveReadableSessionIds && candidateSpecSessionIds.length > 0
-                ? deps.resolveReadableSessionIds(actor.accountId, actor.kind, candidateSpecSessionIds).catch(() => new Set<string>())
+            deps.resolveReadableSessionIds && candidateIds.size > 0
+                ? deps.resolveReadableSessionIds(actor.accountId, actor.kind, [...candidateIds]).catch(() => new Set<string>())
                 : Promise.resolve(undefined),
         ]);
 
@@ -437,6 +473,7 @@ export function registerSessionCollaborationRoutes(
             avatarUrlsByAccountId,
             displayNamesByAccountId,
             readableSpecialistSessionIds,
+            childWorkersByTag,
         });
         return reply.send(view);
     });

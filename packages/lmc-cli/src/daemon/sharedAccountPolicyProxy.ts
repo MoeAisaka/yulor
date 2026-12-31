@@ -59,7 +59,7 @@ import {
     createMarketplaceInvocationReporter,
     isCommunityMarketplaceItemId,
 } from '@/modules/marketplace/invocationTracker';
-import { getSharedRuntime } from './sharedRuntime';
+import { canUseNativeClaudeKeychain, getSharedRuntime } from './sharedRuntime';
 import {
     combineNmemMultiReplies,
     combineNmemReplies,
@@ -2442,15 +2442,8 @@ export async function startSharedAccountPolicyRuntime(
     opts: StartSharedAccountPolicyRuntimeOptions,
 ): Promise<SharedAccountPolicyRuntime> {
     const safeAccountId = assertSafeSharedAccountId(opts.accountId);
-    const communityInvocationReporter = createMarketplaceInvocationReporter({
-        token: (() => {
-            try {
-                return getSharedRuntime()?.token ?? null;
-            } catch {
-                return null;
-            }
-        })(),
-    });
+    const launch = getSharedRuntime();
+    const communityInvocationReporter = createMarketplaceInvocationReporter({ token: launch?.token ?? null });
     const lmcHomeDir = resolve(opts.lmcHomeDir ?? configuration.lmcHomeDir);
     const hostHomeDir = resolve(opts.hostHomeDir ?? os.homedir());
     const codexHomeDir = resolve(
@@ -2723,13 +2716,15 @@ export async function startSharedAccountPolicyRuntime(
                 }
             }
         }
-        // Isolate Claude Code config & transcripts via dedicated per-account `CLAUDE_CONFIG_DIR`
-        // (keeps per-member `projects/`, `sessions/`, `history.jsonl`, and `CLAUDE.md` strictly separated
-        // from host `~/.claude`; macOS Keychain auth works transparently and Linux/Windows `.credentials.json`
-        // syncs `claudeAiOauth` only via lock+CAS bidirectional sync without leaking host `mcpOAuth`).
-        if (opts.engine === 'claude') {
+        // A different config root selects a different macOS Keychain login.
+        // Leave the native root untouched only for matching, attested launches.
+        const nativeClaudeLogin = specialistServiceOnly && launch?.accountId === safeAccountId
+            && launch.accountUsername === opts.accountUsername && canUseNativeClaudeKeychain(launch);
+        if (opts.engine === 'claude' && !nativeClaudeLogin) {
+            const claudeHomeDir = join(profileSubdir, 'claude-home');
+            // Never fall back to host config if profile preparation fails.
+            env.CLAUDE_CONFIG_DIR = claudeHomeDir;
             try {
-                const claudeHomeDir = join(profileSubdir, 'claude-home');
                 mkdirSync(join(claudeHomeDir, 'projects'), { recursive: true, mode: 0o700 });
                 mkdirSync(join(claudeHomeDir, 'sessions'), { recursive: true, mode: 0o700 });
                 const settingsFile = join(claudeHomeDir, 'settings.json');
@@ -2781,7 +2776,6 @@ export async function startSharedAccountPolicyRuntime(
                         );
                     }
                 }
-                env.CLAUDE_CONFIG_DIR = claudeHomeDir;
                 isolatedSkillDirs = [
                     join(claudeHomeDir, 'skills'),
                     ...(resolve(effectiveUserRoot) !== resolve(hostHomeDir) ? [join(effectiveUserRoot, '.agents', 'skills')] : []),

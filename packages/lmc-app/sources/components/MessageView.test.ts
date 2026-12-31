@@ -14,6 +14,7 @@ const theme = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
     Platform: { OS: 'web', select: (obj: any) => obj.web ?? obj.default },
     View: 'View',
+    Image: 'Image',
     useWindowDimensions: () => ({ width: avatarEnv.width, height: 800 }),
 }));
 vi.mock('react-native-unistyles', () => ({
@@ -33,6 +34,8 @@ vi.mock('./ChatWidthContext', async (importOriginal) => {
         useChatOuterGutter: () => avatarEnv.outerGutter,
     };
 });
+vi.mock('./ImagePreviewModal', () => ({ openImagePreview: avatarEnv.preview }));
+vi.mock('./GeneratedImageCard', () => ({ GeneratedImageCard: 'GeneratedImageCard' }));
 vi.mock('./layout', () => ({ layout: { maxWidth: 800 } }));
 vi.mock('./markdown/MarkdownView', () => ({ MarkdownView: ({ markdown, savedFiles }: any) => React.createElement('MarkdownHost', { savedFiles }, React.createElement('Markdown', null, markdown)) }));
 vi.mock('./tools/ToolView', () => ({ ToolView: 'ToolView' }));
@@ -49,6 +52,7 @@ vi.mock('./MessageImageCopyButton', () => ({ MessageImageCopyButton: () => React
 vi.mock('./MessageEngineContext', () => ({ useMessageFlavor: () => 'agy' }));
 vi.mock('./lmc/EngineSwitchCard', () => ({ EngineSwitchCard: 'EngineSwitchCard' }));
 vi.mock('./lmc/OrchestrationCards', () => ({ EnvelopeCard: 'EnvelopeCard', MailBlock: 'MailBlock', WorkerPlumbingLine: 'WorkerPlumbingLine' }));
+vi.mock('./lmc/InChatSpecialistCards', () => ({ InChatSpecialistCard: 'SpecialistCard' }));
 vi.mock('./lmc/InChatLiaisonCards', () => ({ InChatLiaisonDivider: 'LiaisonDivider', InChatLiaisonCallCard: 'LiaisonCallCard' }));
 vi.mock('./lmc/workspaceBusStore', () => ({ useWorkspaceBus: { getState: () => ({}) } }));
 vi.mock('./lmc/ConcurrencyLimitDialog', () => ({ openConcurrencyLimitDialog: vi.fn() }));
@@ -60,6 +64,7 @@ const avatarEnv = vi.hoisted(() => ({
     outerGutter: null as number | null,
     show: true as boolean | undefined,
     open: vi.fn(),
+    preview: vi.fn(),
     store: null as any,
 }));
 const bubbleEnv = vi.hoisted(() => ({ session: null as any, viewerId: 'me', equipped: {} as Record<string, unknown>, honorsEnabled: true, calls: [] as unknown[][] }));
@@ -163,8 +168,9 @@ describe('MessageView engine turn errors', () => {
         act(() => tree.unmount());
     });
 
-    it('still hides thinking text', () => {
+    it('renders thinking separately from errors', () => {
         const tree = render(ERROR, { isThinking: true });
+        expect(host(tree, 'thinking-card')).toHaveLength(1);
         expect(host(tree, 'turn-error-callout')).toHaveLength(0);
         act(() => tree.unmount());
     });
@@ -172,11 +178,11 @@ describe('MessageView engine turn errors', () => {
 
 describe('user bubble with attachments', () => {
     const files = [{ kind: 'tool-call', id: 'f1' }];
-    const renderPrompt = (text: string, attachedFiles?: unknown[]) => {
+    const renderPrompt = (text: string, attachedFiles?: unknown[], sentFrom?: string) => {
         let tree: any;
         act(() => {
             tree = create(React.createElement(MessageView, {
-                message: { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text } as any,
+                message: { kind: 'user-text', id: 'u1', localId: null, createdAt: 1, text, meta: { sentFrom } } as any,
                 metadata: null,
                 sessionId: 's1',
                 attachedFiles: attachedFiles as any,
@@ -184,6 +190,17 @@ describe('user bubble with attachments', () => {
         });
         return tree;
     };
+
+    it('routes receipts outside user bubbles while leaving typed lookalikes alone', () => {
+        const text = '[from your specialist · Analyst · sr_1234567890 · completed]\nDone';
+        for (const source of ['specialist', undefined, 'web', 'ios', 'android', 'mac']) {
+            const tree = renderPrompt(text, undefined, source);
+            const human = Boolean(source && source !== 'specialist');
+            expect(tree.root.findAllByType('SpecialistCard')).toHaveLength(human ? 0 : 1);
+            expect(host(tree, 'user-bubble')).toHaveLength(human ? 1 : 0);
+            act(() => tree.unmount());
+        }
+    });
 
     it('draws files above the text in one bubble with a single copy button', () => {
         const tree = renderPrompt('look at this', files);
@@ -509,5 +526,59 @@ describe('MessageView colleague liaison', () => {
         const listed = tool({ action: 'directory' });
         expect(listed.root.findAllByType('ToolView')).toHaveLength(1);
         act(() => listed.unmount());
+    });
+});
+
+describe('MessageView tool results', () => {
+    const mount = (tool: Record<string, unknown>) => {
+        let tree: any;
+        act(() => { tree = create(React.createElement(MessageView, { message: { kind: 'tool-call', id: 'c1', localId: null, createdAt: 7, children: [], tool: { createdAt: 1, ...tool } } as any, metadata: null, sessionId: 's1' })); });
+        return tree;
+    };
+    const count = (tree: any, type: string) => tree.root.findAllByType(type).length;
+
+    it('leaves a dispatch that was not allowed to the tool view and its permission buttons', () => {
+        const input = { action: 'dispatch', title: 'Analyze' };
+        for (const [name, args] of [['team_specialist', input], ['mcp__lmc__team_specialist', input], ['call_mcp_tool', { ServerName: 'lmc', ToolName: 'team_specialist', Arguments: input }]] as const) {
+            for (const status of ['pending', 'denied', 'canceled', 'approved', null]) {
+                const tree = mount({ name, input: args, state: 'running', ...(status ? { permission: { id: 'p', status } } : {}) });
+                const sent = status === 'approved' || status === null;
+                expect([count(tree, 'SpecialistCard'), count(tree, 'ToolView')]).toEqual(sent ? [1, 0] : [0, 1]);
+                act(() => tree.unmount());
+            }
+        }
+    });
+
+    it('draws pictures and words in the order they came, and opens the pressed copy', () => {
+        const uri = (data: string) => `data:image/png;base64,${data}`;
+        const image = (data: string) => ({ type: 'image', data });
+        const text = (words: string) => ({ type: 'text', text: words });
+        const tree = mount({ name: 'imagegen', state: 'completed', input: {}, result: { content: [text('Intro'), image('AAAA'), text('First'), image('BBBB'), image('AAAA'), text('Last two')] } });
+        const order = tree.root.findAll((node: any) => node.type === 'Image' || (typeof node.type === 'string' && node.props.testID === 'generated-images-text'))
+            .map((node: any) => (node.type === 'Image' ? node.props.source.uri : node.props.children));
+        expect(order).toEqual(['Intro', uri('AAAA'), 'First', uri('BBBB'), uri('AAAA'), 'Last two']);
+        const pictures = tree.root.findAllByType('Image').map((node: any) => node.parent);
+        expect(pictures.map((node: any) => node.props.accessibilityLabel.split(' ').pop())).toEqual(['1/3', '2/3', '3/3']);
+        pictures.forEach((node: any, at: number) => {
+            act(() => node.props.onPress());
+            const [, , images, index] = avatarEnv.preview.mock.lastCall!;
+            expect([images.map((item: any) => item.uri), index]).toEqual([[uri('AAAA'), uri('BBBB'), uri('AAAA')], at]);
+        });
+        act(() => tree.unmount());
+    });
+
+    it('hands a result with an unknown block to the tool view, even when that block has words', () => {
+        const tree = mount({ name: 'imagegen', state: 'completed', input: {}, result: { content: [{ type: 'image', data: 'AAAA' }, { type: 'resource', text: 'SAMPLE' }] } });
+        expect([count(tree, 'GeneratedImageCard'), count(tree, 'ToolView')]).toEqual([0, 1]);
+        act(() => tree.unmount());
+    });
+
+    it('holds one frame while a picture is drawn, and keeps a result without pictures in the tool view', () => {
+        const running = mount({ name: 'imagegen', state: 'running', input: { size: '1024x1024' } });
+        expect([count(running, 'GeneratedImageCard'), count(running, 'ToolView')]).toEqual([1, 0]);
+        act(() => running.unmount());
+        const words = mount({ name: 'imagegen', state: 'completed', input: {}, result: { content: [{ type: 'text', text: 'Quota used up' }] } });
+        expect([count(words, 'GeneratedImageCard'), count(words, 'ToolView')]).toEqual([0, 1]);
+        act(() => words.unmount());
     });
 });

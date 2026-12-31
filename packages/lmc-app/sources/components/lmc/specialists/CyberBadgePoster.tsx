@@ -53,13 +53,14 @@ export interface CyberBadgePosterProps {
     badge: CyberBadge;
     /** Null while the picture is on its way. */
     src: string | null;
+    fallback?: React.ReactNode;
     width: number;
     palette: ReturnType<typeof useBadgePalette>;
     action?: CyberBadgeAction | null;
     onClose?: () => void;
 }
 
-export const CyberBadgePoster = React.memo(function CyberBadgePoster({ badge, src, width, palette: p, action, onClose }: CyberBadgePosterProps) {
+export const CyberBadgePoster = React.memo(function CyberBadgePoster({ badge, src, fallback, width, palette: p, action, onClose }: CyberBadgePosterProps) {
     const [turned, setTurned] = React.useState(false);
     const [ms, setMs] = React.useState(0);
     const frontTurn = React.useRef<View>(null);
@@ -102,7 +103,7 @@ export const CyberBadgePoster = React.memo(function CyberBadgePoster({ badge, sr
             <Face back={false} turned={turned} ms={ms} palette={p}>
                 {src
                     ? <Image testID="cyber-badge-poster-picture" source={{ uri: src }} accessibilityLabel={`${badge.name} · ${badge.role}`} resizeMode="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} />
-                    : <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={p.sub} /></View>}
+                    : <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>{fallback ?? <ActivityIndicator color={p.sub} />}</View>}
                 <View pointerEvents="box-none" style={{ flex: 1, justifyContent: 'space-between', padding: narrow ? 10 : 12 }}>
                     {top(true)}
                     <View testID="cyber-badge-glass" style={[{ flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 16, paddingVertical: 8, paddingLeft: 12, paddingRight: 8 }, GLASS, webStyle({ backdropFilter: 'blur(16px) saturate(1.3)' })]}>

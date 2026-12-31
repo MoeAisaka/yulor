@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.231` · `Agent 1.2.371`** — Las vistas previas y las tarjetas de perfil muestran el banner completo en formato 15:4. Filtra las sesiones por personas o especialistas digitales y consulta el avatar, el número de identificación y el responsable de cada especialista. Se corrigió la carga de herramientas MCP en Node.js 26.
+> **`v2.10.232` · `Agent 1.2.372`** — Despliega las asignaciones y los acuses de recibo en el chat. Los especialistas pueden usar resúmenes de sesiones autorizadas sin datos sensibles. En las salas de proyecto puedes interrumpir una respuesta o detener todas las tareas activas.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

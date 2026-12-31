@@ -1,5 +1,5 @@
 import { frameUntrustedSpecialistInput } from './inputFrame';
-import type { SpecialistRun } from './types';
+import type { DigitalSpecialist, SpecialistRun } from './types';
 import type { DingtalkBotBackend } from '../access/dingtalk/botBridge';
 
 type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserMessage'> & {
@@ -10,7 +10,8 @@ type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserM
 /** Serialize duplicate callbacks locally. SessionMessage(sessionId, localId) is the durable, cross-replica fence. */
 const pending = new Set<string>();
 
-export async function deliverSpecialistReceipt(port: ReceiptPort, run: SpecialistRun) {
+export async function deliverSpecialistReceipt(port: ReceiptPort, run: SpecialistRun,
+    specialist?: Pick<DigitalSpecialist, 'avatarFile' | 'badgeNumber'> | null) {
     const { sourceSessionId: sessionId, triggeredByAccountId: accountId, status } = run;
     if (!accountId || !sessionId || sessionId === run.sessionId || !port.attachOrResumeSession
         || !['completed', 'failed', 'cancelled', 'needs_approval'].includes(status)) return false;
@@ -23,10 +24,25 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
         if (!await port.ownsSession(accountId, sessionId) || await port.alreadyDelivered(sessionId, localKey)) return false;
         // Only the first line is a routing header. Do not let a display name add a second header.
         const name = run.specialistName.replace(/[\[\]\p{C}\p{Z}·]+/gu, ' ').trim() || 'Specialist';
+        const summary = approval ? [approval.reason, approval.proposedAction].join('\n')
+            : run.error || run.summary || run.progressNote || '';
+        const meta = {
+            sentFrom: 'specialist',
+            displayText: [name, run.inputTitle, summary].filter(Boolean).join('\n'),
+            specialistReceipt: {
+                specialistId: run.specialistId, specialistName: name,
+                avatarUrl: specialist?.avatarFile ? '/v1/lmc/specialists/assets/' + encodeURIComponent(specialist.avatarFile)
+                    : run.specialistAvatarUrl ?? null,
+                badgeNumber: specialist?.badgeNumber ?? null,
+                runId: run.id, sessionId: run.sessionId, status, title: run.inputTitle, summary,
+                deliverables: run.deliverables,
+                ...(approval ? { approvalId: approval.id } : {}),
+            },
+        };
         const payload = [
             '任务：' + run.inputTitle,
             '状态：' + status,
-            approval ? [approval.reason, approval.proposedAction].join('\n') : run.error || run.summary || run.progressNote,
+            summary,
             ...run.deliverables.map(d => d.label + ' ' + d.url),
         ].filter(Boolean).join('\n');
         const text = [
@@ -38,7 +54,7 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
         await port.attachOrResumeSession({ accountId, sessionId, enqueueWhileBusy: true });
         await port.postUserMessage({ accountId, sessionId, record: {
             role: 'user', localKey, content: { type: 'text', text },
-            meta: { sentFrom: 'specialist', displayText: text },
+            meta,
         } });
         return true;
     } finally {

@@ -14,7 +14,7 @@ import { specialistWorkspace, supportsSpecialistIsolation } from './specialistWo
 import { retireUnconfirmedSpecialist, SpecialistIsolationJournal } from './specialistIsolationJournal';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { killProcessTreeAsync, reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
-import { getActiveSharedAccountIds, getInFlightSharedSessionCount, unregisterActiveSharedSession } from './sharedRuntime';
+import { getActiveSharedAccountIds, getInFlightSharedSessionCount, specialistRuntimeSchema, unregisterActiveSharedSession } from './sharedRuntime';
 import { formatConcurrencyLimitError, readConcurrencyLimits, writeConcurrencyLimits } from './concurrencyLimits';
 import { startModelDiscovery } from '@/runtime/modelDiscovery';
 import { UpgradeManager } from '@/runtime/upgradeManager';
@@ -58,7 +58,6 @@ import type { PersistedSession } from '@/persistence';
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledLmcVersion, stopDaemon } from './controlClient';
 import { SUPERVISED_FLAG } from './supervision';
 import { startDaemonControlServer } from './controlServer';
-import { SharedRuntimeSchema } from 'lmc-wire';
 import { z } from 'zod';
 import { statSync, mkdirSync, writeFileSync, existsSync } from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -720,7 +719,7 @@ export async function startDaemon(): Promise<void> {
             specialistChildWorker: options.specialistContext.specialistChildWorker,
             specialistId: options.specialistContext.specialistId,
             runId: options.specialistContext.runId,
-            permissionMode: normalizeSpecialistPermissionMode(options.specialistContext.permissionMode, !options.specialistContext.specialistChildWorker),
+            permissionMode: normalizeSpecialistPermissionMode(options.specialistContext.permissionMode, options.specialistContext.permissionMode === 'yolo'),
             allowedMarketplaceItemIds: options.specialistContext.allowedMarketplaceItemIds,
           }));
           delete extraEnv.HAPPY_FORK_CLAUDE_SESSION_ID;
@@ -1802,13 +1801,6 @@ export async function startDaemon(): Promise<void> {
       return { ok: true, sessionId, directory: targetDir };
     });
 
-    const specialistRuntimeSchema = SharedRuntimeSchema.extend({
-      managedDirectory: z.string().min(1).max(2048).optional(),
-      isHrSpecialist: z.literal(true).optional(),
-      allowChildWorkers: z.literal(true).optional(),
-      specialistChildWorker: z.literal(true).optional(),
-      parentSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
-    });
     const isolationAvailable = supportsSpecialistIsolation();
     const recordIsolatedLaunch = (runtime: z.infer<typeof specialistRuntimeSchema>, cwd: string) => {
       const tracked = findLiveSession(runtime.sessionId);
@@ -1865,7 +1857,7 @@ export async function startDaemon(): Promise<void> {
       }
       const agent = req.agent === 'claude' || req.agent === 'codex' || req.agent === 'agy' ? req.agent : 'agy';
       // Only the matching server-issued runtime may authorize autonomous execution.
-      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode, parsedRuntime?.permissionMode === 'yolo' && !parsedRuntime.specialistChildWorker);
+      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode, parsedRuntime?.permissionMode === 'yolo');
       if (isolated !== Boolean(parsedRuntime?.project) || (isolated && (req.useWorktree || agent !== parsedRuntime?.engine))) {
         return { ok: false, error: 'Invalid isolated specialist dispatch.' };
       }
@@ -1952,6 +1944,7 @@ export async function startDaemon(): Promise<void> {
         }
       }
     };
+    apiMachine.registerDeviceHandler('specialist-collab-room', async () => ({ version: 1 }));
     apiMachine.registerDeviceHandler('specialist-dispatch', params => dispatchSpecialist(params, false));
     apiMachine.registerDeviceHandler('specialist-worker-dispatch', params => dispatchSpecialist(params, true));
 

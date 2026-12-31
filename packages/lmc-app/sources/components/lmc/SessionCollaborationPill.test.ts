@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
     tablet: true,
     motion: 'full' as 'full' | 'gentle' | 'off',
     session: { id: 's1', thinking: false } as any,
+    /** Sessions this device holds besides the chat itself. */
+    others: {} as Record<string, any>,
     locked: [] as string[],
     unlocked: false,
     answer: null as any,
@@ -45,6 +47,7 @@ vi.mock('react-native-unistyles', () => ({
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: ({ name }: any) => React.createElement('i', { 'data-icon': name }) }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
+vi.mock('@/components/ProviderIcon', () => ({ ProviderIcon: ({ kind }: any) => React.createElement('i', { 'data-engine': kind }) }));
 vi.mock('@/components/StyledText', () => ({ Text: dom('span') }));
 vi.mock('@/components/ui/tokens', () => {
     const mode = (theme: any) => (theme.dark ? 'dark' : 'light');
@@ -62,7 +65,7 @@ vi.mock('@/sync/apiSessionCollaboration', () => ({
     useSessionCollaboration: (sessionId: string, enabled: boolean, options: any) => { state.use(sessionId, enabled, options); return enabled ? state.answer : null; },
     refreshSessionCollaboration: state.refresh,
 }));
-vi.mock('@/sync/storage', () => ({ useSession: () => state.session, useSetting: () => state.locked }));
+vi.mock('@/sync/storage', () => ({ useSession: (id: string) => (id === 's1' ? state.session : state.others[id] ?? null), useSetting: () => state.locked }));
 vi.mock('@/text', () => ({ t: (key: string, values?: { count: number }) => (values ? `${key.split('.').pop()}(${values.count})` : key.split('.').pop()) }));
 vi.mock('@/utils/lmc/hubOrchestrationNodes', () => ({ hubPodPopoverBox: () => ({ top: 52, right: 16, maxHeight: 480 }) }));
 vi.mock('@/utils/lmc/lockedChats', () => ({ isSessionLocked: (id: string, list: string[]) => list.includes(id), useLockedChatsStore: (pick: any) => pick({ unlocked: state.unlocked }) }));
@@ -100,7 +103,7 @@ const mixed = () => answer(
 
 beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-    Object.assign(state, { dark: false, tablet: true, motion: 'full', session: { id: 's1', thinking: false }, locked: [], unlocked: false, answer: null, width: 1280 });
+    Object.assign(state, { dark: false, tablet: true, motion: 'full', session: { id: 's1', thinking: false }, others: {}, locked: [], unlocked: false, answer: null, width: 1280 });
     for (const mock of [state.use, state.refresh, state.navigate, state.split, state.focusTab, state.show, state.liaison, state.ledger]) mock.mockClear();
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -258,6 +261,101 @@ describe('the capsule on a wide desktop', () => {
         state.session = { id: 's1', thinking: false };
         draw();
         expect(state.refresh.mock.calls.slice(before)).toEqual([['s1'], ['s1']]);
+    });
+});
+
+describe('execution workers under a lead specialist', () => {
+    const child = (sessionId: string, patch: object = {}) => ({ sessionId, slot: 0, active: true, updatedAt: 5, canOpenSession: true, ...patch });
+    const local = (id: string, patch: any = {}) => ({ id, active: true, presence: 'online', thinking: false, agentState: null, ...patch, metadata: { ...patch.metadata } });
+    const lead = (childWorkers: any[] | undefined, patch: object = {}) => { state.answer = answer([specialist('lead', { specialistSessionId: 'lead-s', childWorkers, ...patch }), specialist('solo', { childWorkers: [] })], []); };
+    const open = async () => { draw(); await press('session-collaboration-pill'); };
+    const status = (id: string) => { const node = get(`session-collaboration-worker-status-${id}`)!; return [node.textContent, node.dataset.lmcCollabTone]; };
+    const title = (id: string) => get(`session-collaboration-worker-title-${id}`)?.textContent;
+    const duty = (id: string) => get(`session-collaboration-worker-duty-${id}`)?.textContent;
+
+    it('adds nothing for a specialist without workers or an older server', async () => {
+        lead(undefined);
+        await open();
+        expect([get('session-collaboration-workers-lead'), get('session-collaboration-workers-solo')]).toEqual([null, null]);
+    });
+
+    it('names each worker from this device, with its engine, duty and live state', async () => {
+        state.others = {
+            w1: local('w1', { thinking: true, metadata: { flavor: 'codex', name: '【Backend】Fix the queue' } }),
+            w2: local('w2', { agentState: { requests: { r1: { tool: 'Bash', arguments: {} } } }, metadata: { flavor: 'antigravity', name: 'Check the page' } }),
+            w3: local('w3', { active: false, metadata: { flavor: 'claude', name: 'Old review' } }),
+            // The lead's own record knows a worker whose session has not reached this device.
+            'lead-s': local('lead-s', { metadata: { orchestration: { role: 'hub', workers: [{ sessionId: 'w4', boundAt: 1, by: 'auto', duty: 'Review', agent: 'claude' }] } } }),
+        };
+        lead([child('w1'), child('w2', { slot: 1 }), child('w3', { slot: 2 }), child('w4', { slot: 3 })]);
+        await open();
+        const branch = get('session-collaboration-workers-lead')!;
+        expect([...branch.querySelectorAll('[data-engine]')].map((node) => (node as HTMLElement).dataset.engine)).toEqual(['codex', 'agy', 'claude', 'claude']);
+        expect(branch.querySelectorAll('[data-icon="return-down-forward-outline"]')).toHaveLength(4);
+        expect(['w1', 'w2', 'w3', 'w4'].map((id) => [duty(id), title(id)])).toEqual([['Backend', 'Fix the queue'], [undefined, 'Check the page'], [undefined, 'Old review'], ['Review', undefined]]);
+        expect(['w1', 'w2', 'w3', 'w4'].map(status)).toEqual([['wkThinking', 'accent'], ['wkAttention', 'warning'], ['wkEnded', 'neutral'], ['wkActive', 'success']]);
+        expect(get('session-collaboration-worker-w1')!.getAttribute('aria-label')).toBe('Backend · Fix the queue · Codex · wkThinking · openSession');
+    });
+
+    it('falls back to a number and the server’s word when nothing is known here', async () => {
+        lead([child('x1'), child('x2', { slot: 1, active: false })]);
+        await open();
+        expect(['x1', 'x2'].map((id) => [title(id), status(id)[0]])).toEqual([['workerName(1)', 'wkActive'], ['workerName(2)', 'wkEnded']]);
+        expect(get('session-collaboration-workers-lead')!.querySelector('[data-engine]')).toBeNull();
+    });
+
+    it('never reads out a locked worker or a locked lead', async () => {
+        state.others = {
+            w1: local('w1', { thinking: true, metadata: { flavor: 'codex', name: '【Secret】Plan' } }),
+            'lead-s': local('lead-s', { metadata: { orchestration: { role: 'hub', workers: [{ sessionId: 'w1', boundAt: 1, by: 'auto', duty: 'Secret', title: 'Plan' }] } } }),
+        };
+        state.locked = ['w1', 'lead-s'];
+        lead([child('w1')]);
+        await open();
+        expect([title('w1'), duty('w1'), status('w1')[0]]).toEqual(['workerName(1)', undefined, 'wkActive']);
+        expect(document.body.innerHTML).not.toMatch(/Secret|Plan/);
+        state.unlocked = true;
+        draw();
+        expect([title('w1'), duty('w1')]).toEqual(['Plan', 'Secret']);
+    });
+
+    it('keeps a locked worker nameless even when its unlocked lead knows it', async () => {
+        const workers = [{ sessionId: 'w1', boundAt: 1, by: 'auto', duty: 'Secret', title: 'Plan', agent: 'codex' }];
+        const leadSession = local('lead-s', { metadata: { orchestration: { role: 'hub', workers } } });
+        for (const others of [{ w1: local('w1', { thinking: true, metadata: { flavor: 'codex', name: '【Secret】Plan' } }), 'lead-s': leadSession }, { 'lead-s': leadSession }]) {
+            state.others = others;
+            state.locked = ['w1'];
+            state.unlocked = false;
+            lead([child('w1')]);
+            await open();
+            const row = get('session-collaboration-worker-w1')!;
+            expect([title('w1'), duty('w1'), status('w1')[0], row.querySelector('[data-engine]')]).toEqual(['workerName(1)', undefined, 'wkActive', null]);
+            expect(row.getAttribute('aria-label')).toBe('workerName(1) · wkActive · openSession');
+            expect(document.body.innerHTML).not.toMatch(/Secret|Plan|codex/i);
+            state.unlocked = true;
+            draw();
+            expect([title('w1'), duty('w1')]).toEqual(['Plan', 'Secret']);
+            await press('session-collaboration-pill');
+        }
+    });
+
+    it('opens a worker in one press and closes the panel, but only where that is allowed', async () => {
+        lead([child('w1'), child('w2', { slot: 1, canOpenSession: false })]);
+        await open();
+        const closed = get('session-collaboration-worker-w2')! as HTMLButtonElement;
+        expect([closed.disabled, closed.getAttribute('role'), closed.querySelector('[data-icon="chevron-forward"]')]).toEqual([true, 'text', null]);
+        await press('session-collaboration-worker-w2');
+        expect(state.navigate).not.toHaveBeenCalled();
+        await press('session-collaboration-worker-w1');
+        expect([state.navigate.mock.calls, get('session-collaboration-popover')!.dataset.lmcCollabPanel]).toEqual([[['w1']], 'closing']);
+    });
+
+    it('shows the same branch in the dialog on a phone', async () => {
+        const close = vi.fn();
+        lead([child('w1')]);
+        act(() => root.render(React.createElement(SessionCollaborationDialog, { sessionId: 's1', onClose: close })));
+        await press('session-collaboration-worker-w1');
+        expect([close.mock.calls.length, state.navigate.mock.calls]).toEqual([1, [['w1']]]);
     });
 });
 

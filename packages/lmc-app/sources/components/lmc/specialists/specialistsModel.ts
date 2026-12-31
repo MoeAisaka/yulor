@@ -147,6 +147,7 @@ export interface SpecialistForm {
     effort: SpecialistEffort | '';
     useWorktree: boolean;
     permissionMode: SpecialistPermissionMode;
+    boundContextSessionIds: string[];
     memoryScope: SpecialistMemoryScope;
     allowChildWorkers: boolean;
     itemIds: string[];
@@ -208,6 +209,7 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
         useWorktree: execution?.useWorktree ?? false,
         // A new one works on its own wherever it runs. One that exists keeps what it was given, and an old record without a mode asks first.
         permissionMode: specialist ? execution?.permissionMode ?? 'default' : 'yolo',
+        boundContextSessionIds: specialist?.boundContextSessionIds ?? [],
         memoryScope: specialist?.memoryScope ?? TIER_MEMORY[current],
         allowChildWorkers: execution?.allowChildWorkers ?? false,
         itemIds: execution?.allowedMarketplaceItemIds ?? [],
@@ -293,6 +295,8 @@ function sharedInput(form: SpecialistForm, before: DigitalSpecialist | null) {
             businessLine: form.businessLine,
             samplePrompt: form.samplePrompt.trim(),
             memoryScope: form.memoryScope,
+            ...(form.boundContextSessionIds.length || before?.boundContextSessionIds?.length
+                ? { boundContextSessionIds: form.boundContextSessionIds } : {}),
             icon: form.icon,
             ...(form.avatarFile !== undefined ? { avatarFile: form.avatarFile } : {}),
             ...(form.posterFile !== undefined ? { posterFile: form.posterFile } : {}),

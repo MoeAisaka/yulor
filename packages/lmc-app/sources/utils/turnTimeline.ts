@@ -69,8 +69,7 @@ export function buildTurnTimeline(messages: Message[], turnStart: number, active
     for (const message of [...messages].reverse()) {
         if (message.kind !== 'tool-call' || isStandaloneOrchestrationToolCall(message) || isBrowserRunMessage(message)) {
             flush();
-            // Thinking/internal tools were already filtered by the message grouper.
-            if (!(message.kind === 'agent-text' && message.isThinking)) items.push({ type: 'message', id: message.id, message });
+            items.push({ type: 'message', id: message.id, message });
             continue;
         }
         const timing = getToolTiming(message.tool, active, now);

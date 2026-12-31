@@ -7,7 +7,7 @@ import { loadLastKnownGoodMcpSnapshot } from '@/modules/marketplace/mcpLkgSnapsh
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
-import { SharedRuntimeSchema, type SharedRuntime } from 'lmc-wire';
+import { SharedRuntimeSchema } from 'lmc-wire';
 import { configuration } from '@/configuration';
 import type { Credentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
@@ -43,9 +43,33 @@ import {
     scanBoundLanDeviceWorkspaceSkills,
 } from './lanDeviceFileTransfer';
 
-let runtime: SharedRuntime | null | undefined;
+// Use the same validation at the daemon RPC boundary and when consuming the
+// private one-shot launch file. Ordinary shared leases use SharedRuntimeSchema.
+export const specialistRuntimeSchema = SharedRuntimeSchema.extend({
+    managedDirectory: z.string().min(1).max(2048).optional(),
+    specialistAdminExclusive: z.literal(true).optional(),
+    isHrSpecialist: z.literal(true).optional(),
+    allowChildWorkers: z.literal(true).optional(),
+    specialistChildWorker: z.literal(true).optional(),
+    parentSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+});
+type SessionRuntime = z.infer<typeof specialistRuntimeSchema>;
+
+/** Only the server may attest admin ownership. Metadata, environment flags
+ * and the absence of a sandbox are insufficient on personal devices. */
+export function canUseNativeClaudeKeychain(run: SessionRuntime | null, platform = process.platform): boolean {
+    if (platform !== 'darwin' || process.env.LMC_SPECIALIST_ISOLATED === '1'
+        || run?.engine !== 'claude' || !run.specialistService || !run.specialistAdminExclusive
+        || run.project !== undefined || run.managedDirectory !== undefined || run.clusterManaged || run.transferProvenance
+        || !run.specialistId || !run.specialistRunId || run.accountUsername !== '__specialist__' + run.specialistId) return false;
+    return run.specialistChildWorker
+        ? Boolean(run.parentSessionId && run.parentSessionId !== run.sessionId && !run.allowChildWorkers && !run.isHrSpecialist)
+        : run.parentSessionId === undefined;
+}
+
+let runtime: SessionRuntime | null | undefined;
 let invalidRuntime = false;
-export function getSharedRuntime(): SharedRuntime | null {
+export function getSharedRuntime(): SessionRuntime | null {
     if (invalidRuntime) throw new Error('共享会话启动身份无效');
     if (runtime !== undefined) return runtime;
     const path = process.env.LMC_SESSION_RUNTIME_FILE;
@@ -55,7 +79,7 @@ export function getSharedRuntime(): SharedRuntime | null {
     try {
         const stat = lstatSync(path);
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
-        runtime = SharedRuntimeSchema.extend({ managedDirectory: z.string().min(1).max(2048).optional() }).parse(JSON.parse(readFileSync(path, 'utf8')));
+        runtime = specialistRuntimeSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
         if (runtime.specialistService && runtime.project) {
             const workspace = specialistWorkspace(runtime, configuration.lmcHomeDir);
             if (realpathSync(workspace.projectDir) !== realpathSync(process.cwd())) throw new Error();

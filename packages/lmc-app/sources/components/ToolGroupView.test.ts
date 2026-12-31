@@ -28,7 +28,7 @@ vi.mock('./TurnTimeline', () => ({ TurnTimeline: ({ header }: any) => React.crea
 vi.mock('@/utils/turnTimeline', () => ({ getTimelineStatus: (tool: any) => (tool.state === 'error' ? 'error' : 'completed'), isTimelineExpanded: (expanded?: boolean) => Boolean(expanded) }));
 vi.mock('@/utils/lmc/browserToolRuns', () => ({ isBrowserRunMessage: () => false }));
 vi.mock('@/utils/lmc/orchestrationTools', () => ({ isStandaloneOrchestrationToolCall: () => false }));
-vi.mock('@/utils/toolDisplay', () => ({ getToolActivityLabel: () => 'step', getToolSummaryCategory: () => 'edit', isInteractiveQuestionToolName: () => false }));
+vi.mock('@/utils/toolDisplay', () => ({ getCollapsedToolLabel: () => 'step', isCommandTool: () => false, getToolSummaryCategory: () => 'edit', isInteractiveQuestionToolName: () => false }));
 vi.mock('@/hooks/useGroupedMessages', () => ({ formatWorkDuration: (ms: number) => `${Math.floor(ms / 60000)}m${(ms % 60000) / 1000}s`, generateGroupSummary: () => 'summary' }));
 vi.mock('@/components/lmc/SessionStatusRing', () => ({ SessionStatusRing: () => null }));
 vi.mock('@/components/lmc/SmoothCollapsible', () => ({ SmoothChevron: () => null, SmoothCollapsible: () => null }));

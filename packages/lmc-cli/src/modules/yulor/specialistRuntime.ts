@@ -74,7 +74,7 @@ export function specialistWorkerTool(name: string, birth = readSpecialistBirthFr
 }
 
 export function specialistToolAllowed(name: string, birth = readSpecialistBirthFromEnv()): boolean {
-    if (birth?.specialistChildWorker && name === 'team_specialist') return false;
+    if (birth?.specialistChildWorker && (name === 'team_specialist' || name === 'collab_room')) return false;
     return !SPECIALIST_EXCLUDED_TOOL_NAMES.has(name) || specialistWorkerTool(name, birth);
 }
 
@@ -114,7 +114,7 @@ export function clampSpecialistRuntimePermissionMode(
     if (incoming === 'read-only' || incoming === 'plan') {
         return engine === 'claude' ? 'plan' : 'read-only';
     }
-    return clampSpecialistPermissionModeForEngine(engine, birth.specialistChildWorker ? 'default' : birth.permissionMode);
+    return clampSpecialistPermissionModeForEngine(engine, birth.permissionMode);
 }
 
 export function sanitizeSpecialistAllowedItems(raw: unknown): string[] {
@@ -137,7 +137,7 @@ export function readSpecialistBirthFromEnv(env: NodeJS.ProcessEnv = process.env)
     if (!SAFE_SPECIALIST_ID_RE.test(specialistId) || !SAFE_SPECIALIST_RUN_ID_RE.test(runId)) {
         return null;
     }
-    const permissionMode = normalizeSpecialistPermissionMode(env.LMC_SPECIALIST_PERMISSION_MODE, env.LMC_SPECIALIST_CHILD_WORKER !== '1');
+    const permissionMode = normalizeSpecialistPermissionMode(env.LMC_SPECIALIST_PERMISSION_MODE, true);
     const rawItems = env.LMC_SPECIALIST_ALLOWED_ITEMS?.trim();
     const allowedMarketplaceItemIds = rawItems
         ? sanitizeSpecialistAllowedItems(rawItems.split(','))
@@ -161,7 +161,7 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
         ...(ctx.specialistChildWorker ? { LMC_SPECIALIST_CHILD_WORKER: '1' }
             : ctx.allowChildWorkers === true ? { LMC_SPECIALIST_ALLOW_CHILD_WORKERS: '1' } : {}),
         LMC_SPECIALIST_RUN_ID: ctx.runId,
-        LMC_SPECIALIST_PERMISSION_MODE: normalizeSpecialistPermissionMode(ctx.permissionMode, !ctx.specialistChildWorker),
+        LMC_SPECIALIST_PERMISSION_MODE: normalizeSpecialistPermissionMode(ctx.permissionMode, true),
         ...(allowed.length > 0 ? { LMC_SPECIALIST_ALLOWED_ITEMS: allowed.join(',') } : {}),
     };
 }

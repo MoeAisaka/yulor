@@ -19,7 +19,7 @@ import type { UsageLimitWindow } from "@/api/types";
 import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
 import { readSharedUsage, usageAccountKey } from "./utils/sharedUsageCache";
 import { configuration } from "@/configuration";
-import { getSharedRuntime } from "@/daemon/sharedRuntime";
+import { canUseNativeClaudeKeychain, getSharedRuntime } from "@/daemon/sharedRuntime";
 import { resolveClaudeSharedAccountIsolation } from "@/daemon/sharedAccountIsolation";
 import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPolicyProxy";
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
@@ -199,7 +199,8 @@ export async function claudeRemote(opts: {
     const claudeIsolation = (sharedRuntime || sessionOverrideAccountId)
         ? resolveClaudeSharedAccountIsolation(opts.path, {
             ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId || sharedRuntime?.specialistService),
-            isolatedUserConfigDir: Boolean(process.env.CLAUDE_CONFIG_DIR),
+            // An explicitly configured native Keychain root is still host config.
+            isolatedUserConfigDir: Boolean(process.env.CLAUDE_CONFIG_DIR) && !canUseNativeClaudeKeychain(sharedRuntime),
         })
         : null;
     const includeAutoTitle = (opts.includeAutoTitlePrompt ?? true) && !startFrom;

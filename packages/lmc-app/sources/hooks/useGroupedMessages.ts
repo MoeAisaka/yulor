@@ -1,3 +1,4 @@
+import { isGeneratedImageTool } from '@/utils/lmc/generatedImage';
 import * as React from 'react';
 import { Message, ToolCallMessage, UserTextMessage } from '@/sync/typesMessage';
 import { isHandoffDelivery } from '@/sync/engineHandoff';
@@ -11,6 +12,7 @@ import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTool
 import { buildHubWorkerCardIndex } from '@/components/lmc/hubWorkerCardIndex';
 import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
 import { isPatrolWakeup } from '@/utils/lmc/patrolWakeup';
+import { parseSpecialistReceipt, parseSpecialistDispatch } from '@/utils/lmc/specialistMessage';
 import { isLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
 import { t } from '@/text';
 
@@ -180,7 +182,7 @@ function canHostAttachments(msg: Message): msg is UserTextMessage {
     if (isEngineSwitchRequest(text) || isMailDelivery(text)) return false;
     if (isHandoffDelivery(text, localId != null, displayText)) return false;
     // Drawn as a divider, which has no room for files.
-    if (isPatrolWakeup(msg) || isLiaisonTranscriptMessage(msg)) return false;
+    if (isPatrolWakeup(msg) || isLiaisonTranscriptMessage(msg) || parseSpecialistReceipt(msg)) return false;
     // A raw slash-command echo may be hidden altogether; never hide files with it.
     if (isUserSlashCommandEcho(text, localId != null)) return false;
     const kind = parseLocalCommandMessage(displayText || text).kind;
@@ -243,7 +245,7 @@ export function groupToolCallsForDisplay(
     const groupSingleToolCalls = options.groupSingleToolCalls ?? false;
     const toolRuns = collectToolRuns(messages, (msg) => {
         if (msg.kind !== 'tool-call' || isInteractiveQuestionToolName(msg.tool.name)) return false;
-        if (isInvisibleMessage(msg) || isUserAttachment(msg) || isStandaloneOrchestrationToolCall(msg)) return false;
+        if (isInvisibleMessage(msg) || isUserAttachment(msg) || isStandaloneCard(msg)) return false;
         return true;
     });
 
@@ -377,6 +379,8 @@ function collectAgentWorkGroups(
         const visibleAgentIndexes = indexes.filter((index) => {
             const msg = messages[index];
             if (msg.kind === 'user-text' || msg.kind === 'agent-event') return false;
+            if (msg.kind === 'agent-text' && msg.isThinking) return false;
+            if (msg.kind === 'tool-call' && (msg.tool.name === 'CodexReasoning' || isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool))) return false;
             if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg)) return false;
             if (msg.kind === 'tool-call' && isInteractiveQuestionToolName(msg.tool.name)) return false;
             return true;
@@ -426,7 +430,8 @@ function collectAgentWorkGroups(
 
 /** Calls drawn as a card of their own in the stream, never inside a process group. */
 function isStandaloneCard(msg: Message): boolean {
-    return isStandaloneOrchestrationToolCall(msg) || isBrowserRunMessage(msg);
+    return isStandaloneOrchestrationToolCall(msg) || isBrowserRunMessage(msg)
+        || (msg.kind === 'tool-call' && (msg.tool.name === 'CodexReasoning' || Boolean(isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool))));
 }
 
 /** What `ChatList` passes in, for callers that hold only the messages. */
@@ -440,14 +445,13 @@ function collectAbsorbedMessageIds(messages: Message[]): ReadonlySet<string> {
 
 /** Returns true for messages that render as null and should be excluded entirely */
 export function isInvisibleMessage(msg: Message): boolean {
-    // Hidden tools (ToolSearch, CodexReasoning, etc.)
+    // Provider reasoning summaries have their own collapsible row.
     if (msg.kind === 'tool-call') {
+        if (msg.tool.name === 'CodexReasoning') return false;
         const known = knownTools[msg.tool.name as keyof typeof knownTools] as any;
         return known?.hidden === true;
     }
-    // Thinking messages render as null in MessageView
     if (msg.kind === 'agent-text') {
-        if (msg.isThinking) return true;
         if (msg.text.trim().length === 0) return true;
     }
     return false;

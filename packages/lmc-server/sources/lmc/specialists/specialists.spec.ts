@@ -233,7 +233,7 @@ describe('Digital Specialists (v2.10.160)', () => {
             ownerAccountId, audience: { mode: 'targeted', accountIds: [], deptIds: [] }, execution: { agent },
         } as any, machine, ownerAccountId);
         expect((await policy('member')).isolated).toBe(true);
-        expect((await policy('admin')).isolated).toBe(false); // personal device with an exclusive member role
+        expect(await policy('admin')).toMatchObject({ isolated: false, adminExclusive: false }); // stored member role
         await expect(policy('member', 'codex')).rejects.toThrow();
         deps.listCreatorOptions = async () => ({ machines: [] });
         await expect(policy('member')).rejects.toThrow();
@@ -302,7 +302,11 @@ describe('Digital Specialists (v2.10.160)', () => {
             specialistWorkspacePolicy(deps, { ownerAccountId: 'admin', slug: 'designer',
                 audience: { mode, accountIds, deptIds }, execution: { agent: 'agy', permissionMode: 'yolo', directory },
             } as any, machine, requester);
-        expect((await policy('targeted', ['admin'], [])).isolated).toBe(false);
+        expect(await policy('targeted', ['admin'], [])).toMatchObject({ isolated: false, adminExclusive: true });
+        for (const restricted of [
+            await policy('all', [], []), await policy('targeted', [], ['dept']),
+            await policy('targeted', ['other'], []), await policy('targeted', [], [], '/repo', 'other'),
+        ]) expect(restricted.adminExclusive).not.toBe(true);
         expect((await policy('targeted', [], [], '/repo', 'other')).isolated).toBe(true);
         expect((await policy('targeted', [], ['dept'])).isolated).toBe(true);
         expect((await policy('targeted', ['other'], [])).isolated).toBe(true);
@@ -2198,5 +2202,31 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         expect(secondCreate.statusCode).toBe(201);
         expect(secondCreate.json().specialist.badgeNumber).toBe(2);
+    });
+
+    it('enforces monotonic child worker permission ceiling (yolo lead inherits/tightens, non-yolo lead never escalates)', async () => {
+        const { resolveChildPermissionMode } = await import('./leadPolicy');
+        // Yolo lead (both snapshot & live): inherits yolo when omitted, allows yolo/bypassPermissions, and allows tightening to default/read-only.
+        expect(resolveChildPermissionMode('yolo', 'yolo', undefined)).toBe('yolo');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'yolo')).toBe('yolo');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'bypassPermissions')).toBe('yolo');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'default')).toBe('default');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'read-only')).toBe('read-only');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'plan')).toBe('read-only');
+        expect(resolveChildPermissionMode('yolo', 'yolo', 'unknown')).toBeNull();
+        // Default lead or snapshot/live mismatch: never escalates to yolo/bypassPermissions.
+        expect(resolveChildPermissionMode('default', 'default', undefined)).toBe('default');
+        expect(resolveChildPermissionMode('default', 'default', 'read-only')).toBe('read-only');
+        expect(resolveChildPermissionMode('default', 'default', 'yolo')).toBeNull();
+        expect(resolveChildPermissionMode('default', 'default', 'bypassPermissions')).toBeNull();
+        expect(resolveChildPermissionMode('default', 'yolo', undefined)).toBe('default');
+        expect(resolveChildPermissionMode('default', 'yolo', 'yolo')).toBeNull();
+        expect(resolveChildPermissionMode('yolo', 'default', undefined)).toBe('default');
+        expect(resolveChildPermissionMode('yolo', 'default', 'yolo')).toBeNull();
+        // Read-only lead: always read-only, rejects yolo/bypassPermissions.
+        expect(resolveChildPermissionMode('read-only', 'read-only', undefined)).toBe('read-only');
+        expect(resolveChildPermissionMode('read-only', 'read-only', 'default')).toBe('read-only');
+        expect(resolveChildPermissionMode('read-only', 'read-only', 'yolo')).toBeNull();
+        expect(resolveChildPermissionMode('yolo', 'read-only', 'default')).toBe('read-only');
     });
 });

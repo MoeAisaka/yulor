@@ -7,6 +7,7 @@
  */
 
 import axios from 'axios';
+import { runCollabRoom } from '@/modules/yulor/collabRoom';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderTranscript, type TranscriptEntry } from '@/utils/sessionTranscript';
 import { recallInteractiveBlock, type TranscriptReader } from '@/modules/interactive/interactiveBlocks';
@@ -130,6 +131,7 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_shop_workshop',
     'team_liaison',
     'team_specialist',
+    'collab_room',
     'executive_intel_search',
     'resource_hub_sync',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
@@ -184,6 +186,7 @@ export const QUICK_ASK_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set<string>
  */
 export const CONFIDENTIAL_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
     'team_liaison',
+    'collab_room',
     'send_to_session',
     'read_session_transcript',
     'list_sessions',
@@ -606,6 +609,10 @@ export function createMcpServer(
                 }
                 return wrapYulor(() => runTeamLiaison(yulor, args as any))();
             });
+            if (offered('collab_room')) mcp.registerTool('collab_room', YULOR_PLATFORM_TOOL_DEFS.collab_room, async args => {
+                if (isCallerIsolated()) return { content: [{ type: 'text', text: 'Isolated sessions cannot join project rooms.' }], isError: true };
+                return wrapYulor(() => runCollabRoom(yulor, args))();
+            });
             if (offered('team_specialist')) mcp.registerTool('team_specialist', YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
                 if (isCallerIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
@@ -977,6 +984,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
     const orchestration: OrchestrationPort | null = mail && host ? {
         selfId: client.sessionId,
         specialistLead: readSpecialistBirthFromEnv()?.allowChildWorkers === true,
+        specialistPermissionMode: readSpecialistBirthFromEnv()?.permissionMode,
         metadata: () => client.getMetadata(),
         updateMetadata: (update) => client.updateMetadata(update, { strict: true }),
         cwd: host.cwd,

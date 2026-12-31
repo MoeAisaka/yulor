@@ -1,3 +1,4 @@
+import { downloadImage, galleryIndex, type PreviewImage } from '@/utils/lmc/imageGallery';
 import * as React from 'react';
 import { Image, Platform, View, useWindowDimensions } from 'react-native';
 import { create } from 'zustand';
@@ -13,25 +14,34 @@ import { canCopyImageToClipboard, copyImageUriToClipboard, useWebCopyableImageUr
 import { Text } from './StyledText';
 import { t } from '@/text';
 
-type ImagePreviewEntry = { uri: string; label: string };
+type ImagePreviewEntry = PreviewImage & { images: PreviewImage[]; index: number };
 
 const useImagePreviewStore = create<{
     current: ImagePreviewEntry | null;
-    open: (uri: string, label: string) => void;
+    open: (entry: ImagePreviewEntry) => void;
     close: () => void;
 }>((set) => ({
     current: null,
-    open: (uri, label) => set({ current: { uri, label } }),
+    open: (current) => set({ current }),
     close: () => set({ current: null }),
 }));
 
 /**
  * Reuse the already resolved/decrypted image in a floating lightbox layer that
  * sits above any open dialog without unmounting it (preserving scroll position
- * and form state underneath).
+ * and form state underneath). `at` is the picture's own place in the gallery: the
+ * same picture may stand there more than once.
  */
-export function openImagePreview(uri: string, label: string) {
-    useImagePreviewStore.getState().open(uri, label);
+export function openImagePreview(uri: string, label: string, gallery: PreviewImage[] = [], at = gallery.findIndex(i => i.uri === uri)) {
+    const inGallery = gallery[at]?.uri === uri;
+    useImagePreviewStore.getState().open({ uri, label, images: inGallery ? gallery : [{ uri, label }], index: inGallery ? at : 0 });
+}
+
+function stepImage(delta: number) {
+    const { current, open } = useImagePreviewStore.getState();
+    if (!current || current.images.length < 2) return;
+    const index = galleryIndex(current.index, delta, current.images.length);
+    open({ ...current.images[index], index, images: current.images });
 }
 
 export function closeImagePreview() {
@@ -70,7 +80,7 @@ export const ImagePreviewLayer = React.memo(function ImagePreviewLayer() {
                     style={styles.webBackdrop}
                 />
                 <View style={styles.webContent} {...webStopHandlers}>
-                    <ImagePreviewModal uri={current.uri} label={current.label} onClose={close} />
+                    <ImagePreviewModal key={current.index} uri={current.uri} label={current.label} onClose={close} />
                 </View>
             </View>,
         );
@@ -84,10 +94,12 @@ export const ImagePreviewLayer = React.memo(function ImagePreviewLayer() {
             closeOnRequestClose
             onClose={close}
         >
-            <ImagePreviewModal uri={current.uri} label={current.label} onClose={close} />
+            <ImagePreviewModal key={current.index} uri={current.uri} label={current.label} onClose={close} />
         </BaseModal>
     );
 });
+
+const NARROW_WIDTH = 480;
 
 type Pose = { scale: number; x: number; y: number };
 const initialPose: Pose = { scale: 1, x: 0, y: 0 };
@@ -104,6 +116,17 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
     const displayUri = useWebCopyableImageUri(uri);
     const showCopyButton = Platform.OS === 'web' && canCopyImageToClipboard();
     const [copied, setCopied] = React.useState(false);
+    const gallery = useImagePreviewStore(state => state.current);
+    const several = gallery !== null && gallery.images.length > 1;
+    // Every button must fit a 320px screen, Close above all: the words go first, then the title moves below.
+    const narrow = window.width < NARROW_WIDTH;
+    const button = [{ borderRadius: 12 }, styles.button, narrow && styles.buttonNarrow];
+    const [downloading, setDownloading] = React.useState(false);
+    const handleDownload = () => {
+        if (downloading) return;
+        setDownloading(true);
+        void downloadImage({ uri, label }).catch(() => showToast(t('lmc.specialists.downloadError'), 'error')).finally(() => setDownloading(false));
+    };
     const copyResetRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     React.useEffect(() => () => {
         if (copyResetRef.current) clearTimeout(copyResetRef.current);
@@ -173,6 +196,11 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
             win.addEventListener('keyup', onPendingKeyUp, true);
         };
         const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                swallow(event);
+                stepImage(event.key === 'ArrowLeft' ? -1 : 1);
+                return;
+            }
             if (event.key !== 'Escape') return;
             swallow(event);
             // react-native-web ModalContent closes the underlying dialog on Escape keyup;
@@ -353,21 +381,34 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
     return (
         <View testID="image-preview" style={[styles.container, { width, height }]}>
           <GestureHandlerRootView style={{ flex: 1 }}>
-            <View style={styles.toolbar}>
-                <Text numberOfLines={1} style={styles.title}>{label}</Text>
+            <View testID="image-preview-toolbar" style={[styles.toolbar, narrow && styles.toolbarNarrow]}>
+                {narrow && several ? <View style={{ flex: 1 }} /> : <Text numberOfLines={1} style={styles.title}>{label}</Text>}
+                {several && <>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.specialists.prevPicture')} onPress={() => stepImage(-1)} style={button}>
+                        <Ionicons name="chevron-back" size={18} color="white" />
+                    </Pressable>
+                    <Text testID="image-preview-counter" numberOfLines={1} style={[styles.copyActionText, { flexShrink: 0 }]}>{gallery.index + 1}/{gallery.images.length}</Text>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.specialists.nextPicture')} onPress={() => stepImage(1)} style={button}>
+                        <Ionicons name="chevron-forward" size={18} color="white" />
+                    </Pressable>
+                </>}
+                <Pressable accessibilityRole="button" testID="image-preview-download" accessibilityLabel={t('lmc.specialists.downloadPicture')}
+                    accessibilityState={{ busy: downloading, disabled: downloading }} disabled={downloading} onPress={handleDownload} style={[...button, downloading && { opacity: 0.5 }]}>
+                    <Ionicons name="download-outline" size={18} color="white" />
+                </Pressable>
                 {showCopyButton ? (
                     <Pressable
                         testID="image-preview-copy"
                         accessibilityRole="button"
                         accessibilityLabel={copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}
                         onPress={handleCopyImage}
-                        style={({ pressed }) => [styles.copyAction, pressed && { opacity: 0.72 }]}
+                        style={({ pressed }) => [narrow ? button : styles.copyAction, pressed && { opacity: 0.72 }]}
                     >
-                        <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={16} color="white" />
-                        <Text style={styles.copyActionText}>{copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}</Text>
+                        <Ionicons name={copied ? 'checkmark-outline' : 'copy-outline'} size={narrow ? 18 : 16} color="white" />
+                        {narrow ? null : <Text style={styles.copyActionText}>{copied ? t('markdown.tableImageCopied') : t('markdown.copyImage')}</Text>}
                     </Pressable>
                 ) : null}
-                <Pressable testID="image-preview-close" accessibilityRole="button" accessibilityLabel={t('lmc.common.close')} onPress={onClose} style={[{ borderRadius: 12 }, styles.button]}>
+                <Pressable testID="image-preview-close" accessibilityRole="button" accessibilityLabel={t('lmc.common.close')} onPress={onClose} style={button}>
                     <Ionicons name="close" size={24} color="white" />
                 </Pressable>
             </View>
@@ -377,7 +418,7 @@ export function ImagePreviewModal({ uri, label, onClose }: { uri: string; label:
                 </GestureDetector>
             )}
             <View style={styles.controls}>
-                <Text numberOfLines={2} style={styles.hint}>{t('projectAvatar.cropInstructions')}</Text>
+                <Text numberOfLines={2} style={styles.hint}>{narrow && several ? label : t('projectAvatar.cropInstructions')}</Text>
                 <Pressable testID="image-preview-zoom-out" accessibilityRole="button" accessibilityLabel="−" onPress={() => update({ ...current.current, scale: current.current.scale - 0.5 })} style={[{ borderRadius: 12 }, styles.button]}>
                     <Text style={styles.controlText}>−</Text>
                 </Pressable>
@@ -430,7 +471,8 @@ const styles = StyleSheet.create({
         }),
     },
     toolbar: { height: 50, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 16, paddingRight: 4 },
-    title: { color: 'white', flex: 1, fontSize: 14 },
+    toolbarNarrow: { gap: 2, paddingLeft: 10, paddingRight: 2 },
+    title: { color: 'white', flex: 1, minWidth: 0, fontSize: 14 },
     copyAction: {
         height: 32,
         paddingHorizontal: 10,
@@ -444,7 +486,8 @@ const styles = StyleSheet.create({
         ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
     },
     copyActionText: { color: 'white', fontSize: 12, fontWeight: '500' },
-    button: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+    button: { minWidth: 44, height: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, flexShrink: 0 },
+    buttonNarrow: { minWidth: 40, width: 40, paddingHorizontal: 0 },
     frame: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     controls: { height: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 },
     hint: { color: '#bdbdbd', fontSize: 11, flex: 1, paddingHorizontal: 8 },

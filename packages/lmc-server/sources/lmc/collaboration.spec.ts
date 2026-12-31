@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildSessionCollaborationView, registerSessionCollaborationRoutes } from './collaboration';
 import type { DigitalSpecialist, SpecialistRun } from './specialists/types';
 import type { LiaisonRequestRecord } from './liaison/store';
@@ -130,6 +130,94 @@ describe('session collaboration aggregation', () => {
         });
         expect(view.specialists).toEqual([]);
         expect(view.colleagues).toEqual([]);
+    });
+
+    it('omits deleted specialists even for admins and leaves the audit runs untouched', () => {
+        const runs = [makeRun({ status: 'needs_approval' })];
+        const view = buildSessionCollaborationView({
+            sessionId: 'sess-main', viewerAccountId: 'admin', viewerRole: 'admin',
+            specialistsById: new Map(), runsForSession: runs, liaisonRequestsForSession: [],
+        });
+        expect(view.specialists).toEqual([]);
+        expect(view.summary).toMatchObject({ specialistCount: 0, activeCount: 0, needsAttentionCount: 0, totalParticipants: 0 });
+        expect(runs).toHaveLength(1);
+    });
+
+    it('keeps the parent visible when the child worker query fails', async () => {
+        const app = Fastify();
+        const listChildWorkers = vi.fn(async () => { throw new Error('unavailable'); });
+        registerSessionCollaborationRoutes(app, {
+            authenticate: async () => ({ accountId: 'acct-owner', role: 'member', kind: 'web' }),
+            canReadSession: async () => true, listSpecialists: () => [makeSpecialist()],
+            listSpecialistRunsForSession: () => [makeRun()], listLiaisonRequestsForSession: () => [],
+            listChildWorkers, resolveReadableSessionIds: async () => new Set(['sess-spec-1']),
+        });
+        try {
+            const res = await app.inject({ method: 'GET', url: '/v1/lmc/sessions/sess-main/collaboration' });
+            expect(listChildWorkers).toHaveBeenCalledOnce();
+            expect(res.statusCode).toBe(200);
+            expect(res.json().specialists).toMatchObject([{ specialistSessionId: 'sess-spec-1', activeCount: 1 }]);
+            expect(res.json().specialists[0].childWorkers ?? []).toEqual([]);
+        } finally { await app.close(); }
+    });
+
+    it('joins exact child slots across orders and checks readability separately from run detail access', async () => {
+        const app = Fastify();
+        const spec = makeSpecialist({ serviceAccountId: 'service' });
+        const runs = [
+            makeRun({ sessionId: 'primary', updatedAt: 6000 }),
+            makeRun({ id: 'earlier', sessionId: 'previous', triggeredByAccountId: 'another' }),
+            makeRun({ id: 'unbound', sessionId: null, status: 'completed' }),
+            makeRun({ id: 'deleted', sessionId: 'gone', specialistId: 'missing' }),
+            makeRun({ id: 'unrelated', sessionId: 'unrelated', sourceSessionId: 'other' }),
+        ];
+        const worker = (id: string, tag: string, accountId = 'service', active = true) =>
+            ({ id, accountId, tag, active, updatedAt: new Date(5400) });
+        const listChildWorkers = vi.fn(async () => [
+            worker('closed', 'closed-worker:primary:0'),
+            worker('invalid', 'specialist-worker:primary:2'),
+            worker('older', 'specialist-worker:previous:1'),
+            worker('second', 'specialist-worker:primary:1', 'service', false),
+            worker('first', 'specialist-worker:primary:0'),
+            worker('wrong-owner', 'specialist-worker:primary:0', 'wrong'),
+            worker('nested', 'specialist-worker:first:0'),
+        ]);
+        const resolveReadableSessionIds = vi.fn(async (viewer: string, _kind: string, _ids: string[]) => {
+            if (viewer === 'failed-lookup') throw new Error('unavailable');
+            return new Set(viewer === 'reader' ? ['primary', 'second'] : ['first', 'older']);
+        });
+        registerSessionCollaborationRoutes(app, {
+            authenticate: async auth => ({ accountId: auth!, role: auth === 'failed-lookup' ? 'admin' : 'member', kind: 'web' }),
+            canReadSession: async () => true, listSpecialists: () => [spec], listSpecialistRunsForSession: () => runs,
+            listLiaisonRequestsForSession: () => [], listChildWorkers, resolveReadableSessionIds,
+        });
+        const view = async (viewer: string) => {
+            const res = await app.inject({ method: 'GET', url: '/v1/lmc/sessions/sess-main/collaboration',
+                headers: { authorization: viewer } });
+            expect(res.statusCode).toBe(200);
+            expect(res.json().specialists).toHaveLength(1);
+            return res.json().specialists[0];
+        };
+        try {
+            const owner = await view('acct-owner');
+            expect(listChildWorkers).toHaveBeenCalledWith([{ accountId: 'service', tags: [
+                'specialist-worker:primary:0', 'specialist-worker:primary:1',
+                'specialist-worker:previous:0', 'specialist-worker:previous:1',
+            ] }]);
+            expect(new Set(resolveReadableSessionIds.mock.calls[0][2])).toEqual(
+                new Set(['primary', 'previous', 'first', 'second', 'older']));
+            expect(owner.childWorkers).toEqual([
+                { sessionId: 'first', slot: 0, active: true, updatedAt: 5400, canOpenSession: true },
+                { sessionId: 'second', slot: 1, active: false, updatedAt: 5400, canOpenSession: false },
+                { sessionId: 'older', slot: 1, active: true, updatedAt: 5400, canOpenSession: true },
+            ]);
+            expect((await view('acct-member')).childWorkers).toEqual(owner.childWorkers.slice(0, 2));
+            expect((await view('reader')).childWorkers).toMatchObject([
+                { sessionId: 'first', canOpenSession: false }, { sessionId: 'second', canOpenSession: true },
+            ]);
+            expect((await view('bystander')).childWorkers).toBeUndefined();
+            expect((await view('failed-lookup')).childWorkers.map((w: any) => w.canOpenSession)).toEqual([false, false, false]);
+        } finally { await app.close(); }
     });
 
     it('aggregates specialists and colleagues with priority ordering, bidirectional direction, and ACL enforcement', () => {

@@ -1,6 +1,8 @@
 import { specialistMemoryAccess } from '../agy/specialistMemoryAccess';
 import { isSpecialistAuthorizedPermissionRequest } from '../agy/AgyAcpSession';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as sharedRuntime from './sharedRuntime';
+import { applySharedRuntimeProcessEnv } from './sharedUserEnv';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import net, { type AddressInfo } from 'node:net';
@@ -96,6 +98,55 @@ describe('sharedAccountPolicyProxy', () => {
         }
         while (tempDirs.length > 0) {
             rmSync(tempDirs.pop()!, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        ['darwin', 'admin', true], ['darwin', 'child', true],
+        ['darwin', 'shared', false], ['darwin', 'isolated', false],
+        ['darwin', 'personal-member', false], ['darwin', 'missing-parent', false],
+        ['darwin', 'wrong-account', false], ['darwin', 'metadata-only', false],
+        ['linux', 'admin', false], ['win32', 'child', false],
+    ] as const)('uses native Claude login only on attested admin launches (%s, %s)', async (platform, kind, native) => {
+        const root = makeTempDir('lmc-claude-login-');
+        const accountId = 'account';
+        const username = kind === 'shared' ? 'member' : '__specialist__sp_12345678';
+        const hostHomeDir = join(root, 'host');
+        const lmcHomeDir = join(root, 'agent');
+        const workspaceDir = join(root, 'workspace');
+        const hostClaudeConfigDir = join(hostHomeDir, 'native-config');
+        mkdirSync(hostClaudeConfigDir, { recursive: true });
+        mkdirSync(workspaceDir, { recursive: true });
+        const launch = sharedRuntime.specialistRuntimeSchema.parse({
+            accountId: kind === 'wrong-account' ? 'another' : accountId, accountUsername: username,
+            sessionId: 'session', machineId: 'machine', engine: 'claude', resume: false, seq: 0,
+            token: 't'.repeat(43), key: Buffer.alloc(32).toString('base64'), publicKey: Buffer.alloc(32).toString('base64'),
+            specialistService: kind !== 'shared', specialistId: 'sp_12345678', specialistRunId: 'sr_1234567890',
+            metadata: { specialistAdminExclusive: true },
+            ...(kind !== 'personal-member' && kind !== 'metadata-only' ? { specialistAdminExclusive: true } : {}),
+            ...(kind === 'isolated' ? { project: 'sp_12345678' } : {}),
+            ...(kind === 'child' || kind === 'missing-parent' ? { specialistChildWorker: true } : {}),
+            ...(kind === 'child' ? { parentSessionId: 'parent' } : {}),
+        });
+        const check = sharedRuntime.canUseNativeClaudeKeychain;
+        const platformCheck = vi.spyOn(sharedRuntime, 'canUseNativeClaudeKeychain').mockImplementation(run => check(run, platform));
+        const bootstrap = vi.spyOn(sharedRuntime, 'getSharedRuntime').mockReturnValue(launch);
+        try {
+            const policy = await startSharedAccountPolicyRuntime({
+                accountId, accountUsername: username, specialistServiceOnly: kind !== 'shared',
+                engine: 'claude', lmcHomeDir, hostHomeDir, hostClaudeConfigDir, workspaceDir,
+            });
+            runtimes.push(policy);
+            const env = { CLAUDE_CONFIG_DIR: hostClaudeConfigDir };
+            applySharedRuntimeProcessEnv(policy.env, env);
+            const isolatedDir = join(lmcHomeDir, 'shared-profiles', accountId, 'claude-home');
+            expect(policy.env.CLAUDE_CONFIG_DIR).toBe(native ? undefined : isolatedDir);
+            expect(env.CLAUDE_CONFIG_DIR).toBe(native ? hostClaudeConfigDir : isolatedDir);
+            expect(existsSync(isolatedDir)).toBe(!native);
+            expect(policy.env.NMEM_IGNORE_HOST_CONFIG).toBe('1');
+        } finally {
+            platformCheck.mockRestore();
+            bootstrap.mockRestore();
         }
     });
 

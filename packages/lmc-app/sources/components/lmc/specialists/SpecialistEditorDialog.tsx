@@ -32,7 +32,21 @@ import {
 } from './specialistsModel';
 import { smoothScroll } from '@/hooks/usePaneMotion';
 
+import { useAllSessions, useSetting } from '@/sync/storage';
+import { getSessionName } from '@/utils/sessionUtils';
+import { mayBindSession, unavailableContextIds } from './contextSessions';
+
 const TIMEZONES = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles'];
+
+function ContextPicker({ ids, select }: { ids: string[]; select: (ids: string[]) => void }) {
+    const sessions = useAllSessions();
+    const locked = useSetting('lockedSessionIds') ?? [];
+    const options = sessions.filter(s => mayBindSession(s, locked))
+        .map(s => ({ id: s.id, label: getSessionName(s) }));
+    return <SpecialistPicker testID="specialist-context" multiple max={5} label={t('lmc.specialists.bindSessions')}
+        hint={t('lmc.specialists.bindHint')} placeholder={t('lmc.specialists.choose')}
+        options={options} value={ids} onChange={select} />;
+}
 
 const providerName = (provider: SpecialistWebhookProvider) => {
     switch (provider) {
@@ -176,6 +190,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
         if (busy || uploading) return;
         const problem = formProblem(form, rules);
         if (problem) { setError(problem.text); return; }
+        if (unavailableContextIds(form, stored?.boundContextSessionIds ?? [], accountId).length > 0) { setError(t('lmc.specialists.contextUnavailable')); return; }
         setBusy('save');
         setError(null);
         try {
@@ -291,7 +306,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                     <>
                         <Section title={t('lmc.specialists.sectionPeople')}>
                             {member ? <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((item) => item.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} /> : pair(
-                                <SpecialistPicker testID="specialist-owner" label={t('lmc.specialists.owner')} placeholder={t('lmc.specialists.choose')} hint={t('lmc.specialists.ownerHint')} options={members} value={form.ownerId ? [form.ownerId] : []} onChange={([ownerId]) => set({ ownerId, approverIds: form.approverIds.filter((id) => id !== ownerId) })} />,
+                                <SpecialistPicker testID="specialist-owner" label={t('lmc.specialists.owner')} placeholder={t('lmc.specialists.choose')} hint={t('lmc.specialists.ownerHint')} options={members} value={form.ownerId ? [form.ownerId] : []} onChange={([ownerId]) => { if (ownerId !== form.ownerId) set({ ownerId, boundContextSessionIds: [], approverIds: form.approverIds.filter((id) => id !== ownerId) }); }} />,
                                 <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((item) => item.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} />,
                             )}
                             <Labelled label={t('lmc.specialists.accessScope')} hint={tierHint}>
@@ -303,6 +318,8 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                     <SpecialistPicker testID="specialist-members" multiple max={200} label={t('lmc.specialists.members')} placeholder={t('lmc.specialists.chooseOptional')} options={members} value={form.memberIds} onChange={(memberIds) => set({ memberIds })} />
                                 </>
                             ) : null}
+                            {form.ownerId === accountId && (form.shareTier === 'exclusive' || form.boundContextSessionIds.length > 0) && <ContextPicker ids={form.boundContextSessionIds}
+                                select={(boundContextSessionIds) => set({ boundContextSessionIds })} />}
                             <Labelled label={t('lmc.specialists.memoryScope')} hint={t('lmc.specialists.memoryHint')}>
                                 <MissionSegmented<SpecialistMemoryScope> testID="specialist-memory" value={form.memoryScope} onChange={(memoryScope) => set({ memoryScope })} options={SPECIALIST_MEMORY_SCOPES.map((scope) => ({ value: scope, label: memoryScopeLabel(scope), disabled: !isMemoryScopeAllowedForTier(scope, form.shareTier) }))} />
                             </Labelled>

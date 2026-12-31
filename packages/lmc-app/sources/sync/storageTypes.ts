@@ -287,6 +287,7 @@ export const MetadataSchema = z.object({
     /** Agent-to-agent mail; on unless this is explicitly false. */
     agentMail: z.boolean().optional(),
     /** When true, this session stays bidirectionally invisible to cross-session peer awareness and directory listings. */
+    confidential: z.union([z.boolean(), z.object({ mode: z.literal('executive') })]).optional().catch(true),
     peerCollaborationIsolated: z.boolean().optional().catch(undefined),
     /** Mirror of PIN-lock privacy so CLI agents and encrypted directory entries enforce isolation even before a Web message arrives. */
     peerCollaborationLocked: z.boolean().optional().catch(undefined),

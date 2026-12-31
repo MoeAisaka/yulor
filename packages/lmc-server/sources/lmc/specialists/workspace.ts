@@ -25,7 +25,9 @@ export async function specialistWorkspacePolicy(
     }
     const role = owner.storedRole ?? owner.role;
     if (!requiresSpecialistWorkspace(spec, machine.accountId, requesterId)) {
-        return { isolated: false, managedDirectory: undefined };
+        // A personal device can also belong to a regular member. Only the
+        // enabled, exclusive admin owner may reuse host-native Claude login.
+        return { isolated: false, managedDirectory: undefined, adminExclusive: role === 'admin' };
     }
     if (role === 'admin') {
         // Only keep a preconfigured, dedicated per-specialist directory. Never reuse a repo root.

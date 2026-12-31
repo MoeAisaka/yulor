@@ -1,5 +1,28 @@
 import { AccessError } from '../access/policy';
-import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistRun } from './types';
+import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistPermissionMode, type SpecialistRun } from './types';
+
+/**
+ * Monotonic child permission ceiling: a Lead Specialist's direct child worker may inherit
+ * or tighten the Lead's authorized permission mode, never escalate above it.
+ */
+export function resolveChildPermissionMode(
+    leadSnapshotMode: SpecialistPermissionMode | undefined,
+    leadLiveMode: SpecialistPermissionMode | undefined,
+    requestedMode: string | undefined,
+): SpecialistPermissionMode | null {
+    const leadAllowsYolo = leadSnapshotMode === 'yolo' && leadLiveMode === 'yolo';
+    const leadIsReadOnly = leadSnapshotMode === 'read-only' || leadLiveMode === 'read-only';
+    if (requestedMode !== undefined) {
+        const allowed = leadAllowsYolo
+            ? ['default', 'read-only', 'plan', 'yolo', 'bypassPermissions']
+            : ['default', 'read-only', 'plan'];
+        if (!allowed.includes(requestedMode)) return null;
+    }
+    if (leadIsReadOnly || requestedMode === 'read-only' || requestedMode === 'plan') return 'read-only';
+    if (requestedMode === 'default') return 'default';
+    if (leadAllowsYolo) return 'yolo';
+    return 'default';
+}
 
 export async function isAdminExclusive(
     owner: string,

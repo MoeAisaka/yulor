@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.231` · `Agent 1.2.371`** — Les aperçus et les fiches de profil affichent la bannière entière au format 15:4. Filtrez les sessions par personne ou spécialiste numérique et consultez l’avatar, le matricule et le responsable de chaque spécialiste. Les outils MCP se chargent désormais correctement sous Node.js 26.
+> **`v2.10.232` · `Agent 1.2.372`** — Dépliez les missions et les accusés de réception dans le chat. Les spécialistes peuvent utiliser des résumés de sessions autorisées après masquage des données sensibles. Dans les salons de projet, vous pouvez interrompre une réponse ou arrêter toutes les tâches en cours.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

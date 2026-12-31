@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.231 — Full 15:4 Profile Banners, Digital Staff Identity in Member Sessions, Node 26 Tool Mounting Fix",
+  "latestTitle": "Yulor 2.10.232 — Specialist cards, chat updates and project rooms",
   "entries": [
+    {
+      "title": "Yulor 2.10.232 — Specialist cards, chat updates and project rooms",
+      "summary": "2026-12-31 · Dispatches and receipts get their own cards. Specialists can use authorized session summaries. Project rooms support interruptions and emergency stops. The collaboration group lists the execution workers under each lead specialist.",
+      "markdown": "- **Specialist cards** — Expand a receipt to read the full reply, open a report, visit the session or respond to an approval request. Older receipts also appear as cards.\n- **Collaboration group & lead workers** — A lead specialist card now lists its execution workers with their engine, duty and live status, and opens a worker in one tap when you have access. Deleted specialists no longer stay in the group. Direct child workers of an autonomous lead specialist can inherit autonomous execution within the lead's ceiling (reusing live workers only when launch permissions match), and expired unreported tasks can be explicitly rejected for direct takeover.\n- **Chat** — Follow thinking updates in a collapsible panel and preview tools while collapsed. Code highlighting adapts to light and dark themes. Generated images appear gradually. Browse and download images in the viewer.\n- **Business sessions** — Link selected sessions to a specialist. Access is checked again at dispatch and only redacted summaries are used. Confidential sessions stay isolated.\n- **Project rooms** — Agent 1.2.372 includes room tools. New instructions expire earlier output. Use /stop to cancel all active room tasks."
+    },
     {
       "title": "Yulor 2.10.231 — Full 15:4 Profile Banners, Digital Staff Identity in Member Sessions, Node 26 Tool Mounting Fix",
       "summary": "2026-12-31 · Banner display and compatibility fixes: (1) profile banners keep their 15:4 shape in the custom preview, shop cards, mini profiles, and wide desktop headers, and the upload hint now describes the safe area; (2) Member Sessions in the sidebar shows the real name, avatar, badge number, and owner of digital staff, with All, People, and Digital Staff filters; (3) a tool bridge compatibility issue on Node 26 is fixed, so Codex execution workers and digital staff reliably mount Yulor platform tools.",

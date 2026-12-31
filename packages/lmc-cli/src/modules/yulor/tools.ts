@@ -3149,7 +3149,8 @@ export async function runManageShopWorkshop(
 export async function runTeamLiaison(
     port: YulorToolPort,
     args: {
-        action: 'directory' | 'ask' | 'coordinate' | 'status' | 'inbox' | 'reply' | 'escalate_to_owner' | 'prefs';
+        specialist_id?: string;
+        action: 'directory' | 'ask_context' | 'ask' | 'coordinate' | 'status' | 'inbox' | 'reply' | 'escalate_to_owner' | 'prefs';
         query?: string;
         department?: string;
         to_account_id?: string;
@@ -3178,6 +3179,15 @@ export async function runTeamLiaison(
                 if (args.department?.trim()) params.set('department', args.department.trim());
                 const qs = params.toString();
                 const res = await port.marketplaceRequest('GET', `/v1/lmc/liaison/directory${qs ? `?${qs}` : ''}`);
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'ask_context': {
+                if (!args.specialist_id || !args.question?.trim() || args.target_session_id || args.to_account_id || readSpecialistBirthFromEnv()) {
+                    return { isError: true, text: 'ask_context requires your own specialist_id and question only.' };
+                }
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/specialists/context-query', {
+                    specialistId: args.specialist_id, question: args.question.trim(),
+                });
                 return { isError: false, text: compactJson(res) };
             }
             case 'ask':

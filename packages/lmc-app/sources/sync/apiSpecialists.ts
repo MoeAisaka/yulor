@@ -131,6 +131,7 @@ export interface DigitalSpecialist {
     shareTier?: SpecialistShareTier;
     businessLine?: SpecialistBusinessLine;
     samplePrompt?: string;
+    boundContextSessionIds?: string[];
     memoryScope?: SpecialistMemoryScope;
     publishReviewStatus?: SpecialistPublishReviewStatus;
     publishReviewNote?: string | null;
@@ -251,6 +252,7 @@ export interface SpecialistInput {
     description: string;
     businessLine?: SpecialistBusinessLine;
     samplePrompt?: string;
+    boundContextSessionIds?: string[];
     memoryScope?: SpecialistMemoryScope;
     icon: SpecialistIcon;
     avatarFile?: string | null;
@@ -278,6 +280,7 @@ export interface SpecialistMemberInput {
     description: string;
     businessLine: SpecialistBusinessLine;
     samplePrompt: string;
+    boundContextSessionIds?: string[];
     memoryScope: SpecialistMemoryScope;
     shareTier: SpecialistShareTier;
     icon: SpecialistIcon;

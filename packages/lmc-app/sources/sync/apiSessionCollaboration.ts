@@ -8,6 +8,15 @@ import { onLiaisonRealtime } from './apiLiaison';
 import { onSpecialistsRealtime, type SpecialistRunStatus } from './apiSpecialists';
 import { sync } from './sync';
 
+/** An execution worker a lead specialist started. Its title stays encrypted, so the server only sends where it is. */
+export interface SessionCollaborationChildWorker {
+    sessionId: string;
+    slot: number;
+    active: boolean;
+    updatedAt: number;
+    canOpenSession: boolean;
+}
+
 export interface SessionCollaborationSpecialistItem {
     specialistId: string;
     name: string;
@@ -27,6 +36,8 @@ export interface SessionCollaborationSpecialistItem {
     canOpenSession: boolean;
     canApprove: boolean;
     pendingApproval: { id: string; reason: string; proposedAction: string; requestedAt: number } | null;
+    /** Always an array once normalized; an older server does not send it. */
+    childWorkers?: SessionCollaborationChildWorker[];
     updatedAt: number;
 }
 
@@ -62,11 +73,25 @@ const MIN_GAP_MS = 1_500;
 
 const figure = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
 
+/** In the server's order (latest run first, then by slot), each session once. Anything the server does not state plainly counts as closed. */
+function normalizeChildWorkers(value: unknown): SessionCollaborationChildWorker[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    const workers: SessionCollaborationChildWorker[] = [];
+    for (const item of value as Array<Partial<SessionCollaborationChildWorker> | null>) {
+        if (!item || typeof item.sessionId !== 'string' || !item.sessionId || seen.has(item.sessionId)) continue;
+        seen.add(item.sessionId);
+        workers.push({ sessionId: item.sessionId, slot: figure(item.slot), active: item.active === true, updatedAt: figure(item.updatedAt), canOpenSession: item.canOpenSession === true });
+    }
+    return workers;
+}
+
 /** Only what the header can draw is kept; an answer in another shape is no answer. */
 export function normalizeSessionCollaboration(body: unknown, sessionId: string): SessionCollaborationResponse | null {
     const raw = body as Partial<SessionCollaborationResponse> | null;
     if (!raw || typeof raw !== 'object' || !Array.isArray(raw.specialists) || !Array.isArray(raw.colleagues)) return null;
-    const specialists = raw.specialists.filter((item) => item && typeof item.specialistId === 'string' && typeof item.name === 'string');
+    const specialists = raw.specialists.filter((item) => item && typeof item.specialistId === 'string' && typeof item.name === 'string')
+        .map((item) => ({ ...item, childWorkers: normalizeChildWorkers(item.childWorkers) }));
     const colleagues = raw.colleagues.filter((item) => item && typeof item.accountId === 'string' && typeof item.displayName === 'string');
     const summary = (raw.summary ?? {}) as Partial<SessionCollaborationResponse['summary']>;
     return {

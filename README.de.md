@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.231` · `Agent 1.2.371`** — Vorschauen und Profilkarten zeigen das vollständige Banner im Format 15:4. Mitgliedersitzungen lassen sich nach Personen und digitalen Fachkräften filtern. Bei digitalen Fachkräften siehst du Avatar, Personalnummer und zuständige Person. MCP-Tools laden jetzt auch unter Node.js 26 korrekt.
+> **`v2.10.232` · `Agent 1.2.372`** — Aufträge und Rückmeldungen lassen sich im Chat aufklappen. Spezialisten können bereinigte Zusammenfassungen freigegebener Sitzungen nutzen. In Projekträumen können Sie die laufende Antwort unterbrechen oder alle aktiven Aufgaben stoppen.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

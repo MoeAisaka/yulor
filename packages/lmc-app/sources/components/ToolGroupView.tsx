@@ -1,3 +1,4 @@
+import { toolPreview } from '@/utils/lmc/toolPreview';
 import { Text } from '@/components/StyledText';
 import { useChatMaxWidth } from './ChatWidthContext';
 import * as React from 'react';
@@ -16,7 +17,7 @@ import { Metadata } from '@/sync/storageTypes';
 import { layout } from './layout';
 import { getCurrentLanguage, t } from '@/text';
 import { Message, ToolCallMessage } from '@/sync/typesMessage';
-import { getToolActivityLabel, getToolSummaryCategory, isInteractiveQuestionToolName, ToolSummaryCategory } from '@/utils/toolDisplay';
+import { getCollapsedToolLabel, getToolSummaryCategory, isCommandTool, isInteractiveQuestionToolName, ToolSummaryCategory } from '@/utils/toolDisplay';
 import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
 import { useRouter } from 'expo-router';
 import { TurnTimeline } from './TurnTimeline';
@@ -360,7 +361,9 @@ function ToolSummaryRow(props: {
     const router = useRouter();
     const { tool } = props.message;
     const category = getToolSummaryCategory(tool.name);
-    const label = getToolActivityLabel(tool);
+    const activity = getCollapsedToolLabel(tool);
+    const preview = isCommandTool(tool) ? '' : toolPreview(tool.name, tool.input);
+    const label = preview && !activity.includes(preview) ? activity + ' · ' + preview : activity;
     const filePath = isFileEditTool(tool.name) && typeof tool.input?.file_path === 'string'
         ? tool.input.file_path
         : null;

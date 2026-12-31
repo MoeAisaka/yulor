@@ -1,3 +1,4 @@
+import { GalleryPlace, useGalleryImage } from '@/utils/lmc/imageGallery';
 import { Text } from '@/components/StyledText';
 /**
  * View for 'file' tool calls (image or generic file attachments sent by user,
@@ -170,6 +171,7 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     const { name, image, ref } = parsed.data;
 
     const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, ref, image?.thumbhash);
+    const gallery = useGalleryImage(sessionId, uri, name);
     const displayUri = useWebCopyableImageUri(uri);
 
     // Pick display dimensions. Real w/h drives the aspect ratio when present,
@@ -191,7 +193,7 @@ const ImageFileView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     return (
         <View style={styles.inlineContainer}>
             <Pressable accessibilityRole="button" accessibilityLabel={name} disabled={!uri}
-                onPress={() => { if (uri) openImagePreview(uri, name); }}
+                onPress={() => { if (uri) openImagePreview(uri, name, ...gallery()); }}
                 style={[styles.inlineWrapper, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface }]}>
                 {Platform.OS === 'web' && displayUri ? (
                     <img
@@ -244,6 +246,7 @@ type BubbleFile = z.infer<typeof fileInputSchema> & { id: string };
 function BubblePicture({ sessionId, file, width, height }: { sessionId: string; file: BubbleFile; width: number; height: number }) {
     const { theme } = useUnistyles();
     const { uri, loading, error, placeholder } = useAttachmentPicture(sessionId, file.ref, file.image?.thumbhash);
+    const gallery = useGalleryImage(sessionId, uri, file.name);
     const displayUri = useWebCopyableImageUri(uri);
     return (
         <Pressable
@@ -251,7 +254,7 @@ function BubblePicture({ sessionId, file, width, height }: { sessionId: string; 
             accessibilityRole="imagebutton"
             accessibilityLabel={file.name}
             disabled={!uri}
-            onPress={() => { if (uri) openImagePreview(uri, file.name); }}
+            onPress={() => { if (uri) openImagePreview(uri, file.name, ...gallery()); }}
             style={[styles.bubblePicture, { width, height }]}
         >
             {Platform.OS === 'web' && displayUri ? (
@@ -350,7 +353,7 @@ export const BubbleAttachments = React.memo(function BubbleAttachments({ session
             {single}
             {pictures.length > 1 ? (
                 <View testID="bubble-image-grid" style={[styles.bubbleGrid, { width: cell * columns + BUBBLE_GRID_GAP * (columns - 1) }]}>
-                    {pictures.map((file) => <BubblePicture key={file.id} sessionId={sessionId} file={file} width={cell} height={cell} />)}
+                    {pictures.map((file, index) => <GalleryPlace key={file.id} at={index}><BubblePicture sessionId={sessionId} file={file} width={cell} height={cell} /></GalleryPlace>)}
                 </View>
             ) : null}
             {others.length > 0 ? (

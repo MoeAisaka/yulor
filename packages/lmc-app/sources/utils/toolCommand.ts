@@ -1,11 +1,18 @@
 const SHELL_WRAPPERS = new Set([
     'bash',
     '/bin/bash',
+    '/usr/bin/bash',
     'sh',
     '/bin/sh',
+    '/usr/bin/sh',
     'zsh',
     '/bin/zsh',
+    '/usr/bin/zsh',
 ]);
+
+function isShellWrapper(bin: string): boolean {
+    return SHELL_WRAPPERS.has(bin) || /(?:^|\/)(?:ba|z|da)?sh$/.test(bin);
+}
 
 export function stringifyToolCommand(command: unknown): string | null {
     if (typeof command === 'string') {
@@ -26,7 +33,7 @@ export function stringifyToolCommand(command: unknown): string | null {
         return null;
     }
 
-    if (parts.length >= 3 && SHELL_WRAPPERS.has(parts[0]) && (parts[1] === '-c' || parts[1] === '-lc')) {
+    if (parts.length >= 3 && isShellWrapper(parts[0]) && (parts[1] === '-c' || parts[1] === '-lc')) {
         const wrappedCommand = parts.slice(2).join(' ').trim();
         return wrappedCommand.length > 0 ? wrappedCommand : null;
     }

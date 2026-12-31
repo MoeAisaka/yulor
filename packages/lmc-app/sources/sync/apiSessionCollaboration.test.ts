@@ -31,6 +31,7 @@ vi.mock('./apiSpecialists', () => ({
 }));
 
 import {
+    normalizeSessionCollaboration,
     refreshSessionCollaboration,
     resetSessionCollaborationForTests,
     useSessionCollaboration,
@@ -139,5 +140,29 @@ describe('apiSessionCollaboration token isolation', () => {
         await act(async () => {
             tree!.unmount();
         });
+    });
+});
+
+describe('execution workers of a lead specialist', () => {
+    const parse = (childWorkers?: unknown) => {
+        const body = makePayload('Lead');
+        return normalizeSessionCollaboration({ ...body, specialists: [{ ...body.specialists[0], ...(childWorkers === undefined ? {} : { childWorkers }) }] }, 'sess-1')!.specialists[0].childWorkers;
+    };
+
+    it('is an empty list when an older server sends none, or sends something else', () => {
+        for (const value of [undefined, null, 'w1', {}, [null, 7, {}, { sessionId: '' }]]) expect(parse(value)).toEqual([]);
+    });
+
+    it('keeps the server’s order across runs, drops repeats and never assumes a worker is live or may be opened', () => {
+        expect(parse([
+            { sessionId: 'b', slot: 1, active: true, updatedAt: 20, canOpenSession: true },
+            { sessionId: 'a', slot: 0, active: false, updatedAt: 10, canOpenSession: false, title: 'must not pass' },
+            { sessionId: 'b', slot: 5, active: false, updatedAt: 1, canOpenSession: false },
+            { sessionId: 'c', slot: 'x', active: 'yes', canOpenSession: 1 },
+        ])).toEqual([
+            { sessionId: 'b', slot: 1, active: true, updatedAt: 20, canOpenSession: true },
+            { sessionId: 'a', slot: 0, active: false, updatedAt: 10, canOpenSession: false },
+            { sessionId: 'c', slot: 0, active: false, updatedAt: 0, canOpenSession: false },
+        ]);
     });
 });

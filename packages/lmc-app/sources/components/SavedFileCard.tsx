@@ -1,3 +1,5 @@
+import { GeneratedImageCard } from '@/components/GeneratedImageCard';
+import { useGalleryImage } from '@/utils/lmc/imageGallery';
 import React from 'react';
 import { Image, Modal, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -76,6 +78,7 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
     const [previewFailed, setPreviewFailed] = React.useState<string | null>(null);
     const shownPreview = preview && previewFailed !== preview.uri ? preview : null;
     const displayPreviewUri = useWebCopyableImageUri(shownPreview?.uri);
+    const gallery = useGalleryImage(sessionId, shownPreview?.uri, name);
     const canCopyPreviewImage = Platform.OS === 'web' && Boolean(shownPreview) && canCopyImageToClipboard();
     const [copiedImage, setCopiedImage] = React.useState(false);
     const copyImageResetRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -288,13 +291,12 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                 }}
             >
             {shownPreview ? (
-                // The whole picture, never cropped: it keeps its shape up to a height limit, then letterboxes.
                 <Pressable
                     interaction="none"
                     testID={`saved-file-preview-${id}`}
                     accessibilityRole="button"
                     accessibilityLabel={t('lmc.savedFiles.enlargeImageA11y', { name })}
-                    onPress={() => openImagePreview(shownPreview.uri, name)}
+                    onPress={() => sessionId ? openImagePreview(shownPreview.uri, name, ...gallery()) : openImagePreview(shownPreview.uri, name)}
                     style={({ pressed }) => ({
                         width: '100%',
                         alignItems: 'center',
@@ -306,6 +308,7 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                         ...(Platform.OS === 'web' ? { cursor: 'zoom-in' as never } : null),
                     })}
                 >
+                    <GeneratedImageCard uri={displayPreviewUri ?? shownPreview.uri} maxHeight={inline ? 280 : 340}>
                     {Platform.OS === 'web' ? (
                         <img
                             src={displayPreviewUri ?? shownPreview.uri}
@@ -315,7 +318,7 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                             referrerPolicy="no-referrer"
                             onError={() => setPreviewFailed(shownPreview.uri)}
                             style={{
-                                width: '100%',
+                                width: '100%', height: '100%',
                                 aspectRatio: String(shownPreview.ratio ?? 16 / 9),
                                 maxHeight: inline ? 280 : 340,
                                 objectFit: 'contain',
@@ -328,9 +331,10 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                             resizeMode="contain"
                             accessibilityIgnoresInvertColors
                             onError={() => setPreviewFailed(shownPreview.uri)}
-                            style={{ width: '100%', aspectRatio: shownPreview.ratio ?? 16 / 9, maxHeight: inline ? 280 : 340 }}
+                            style={{ width: '100%', height: '100%',  maxHeight: inline ? 280 : 340 }}
                         />
                     )}
+                    </GeneratedImageCard>
                 </Pressable>
             ) : null}
             {canCopyPreviewImage ? (

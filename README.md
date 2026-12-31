@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.231` · `Agent 1.2.371`** — Previews and profile cards show the full 15:4 banner. Filter Member Sessions by people or digital staff and see each specialist’s avatar, badge number, and owner. MCP tools now load correctly on Node.js 26.
+> **`v2.10.232` · `Agent 1.2.372`** — Expand dispatches and receipts in chat. Specialists can use redacted summaries of authorized sessions. In project rooms, you can interrupt a turn or stop all active tasks.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

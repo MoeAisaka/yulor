@@ -7,6 +7,7 @@ const clipboardMocks = vi.hoisted(() => ({
     copyImage: vi.fn(async (_uri: string) => {}),
     showToast: vi.fn((_msg: string, _tone?: string) => {}),
     canCopy: true,
+    width: 1280,
 }));
 
 vi.mock('react-native', () => {
@@ -25,7 +26,7 @@ vi.mock('react-native', () => {
         TouchableWithoutFeedback: host('TouchableWithoutFeedback'),
         View: host('View'),
         Platform: { OS: 'web', select: (values: any) => values.web ?? values.default },
-        useWindowDimensions: () => ({ width: 1280, height: 800 }),
+        useWindowDimensions: () => ({ width: clipboardMocks.width, height: 800 }),
         StyleSheet: { absoluteFillObject: {}, hairlineWidth: 1, create: (styles: unknown) => styles },
     };
 });
@@ -248,10 +249,17 @@ describe('ImagePreviewLayer stacking above ModalProvider', () => {
             });
             act(() => {
                 Modal.show({ component: UnderlyingDialog, staticWebPresentation: true });
-                openImagePreview('https://example.invalid/esc.webp', 'Esc shot');
+                openImagePreview('data:image/png;base64,AAAA', 'First', [
+                    { uri: 'data:image/png;base64,AAAA', label: 'First' },
+                    { uri: 'data:image/png;base64,BBBB', label: 'Second' },
+                ]);
             });
             expect(isImagePreviewOpen()).toBe(true);
 
+            act(() => { dispatch('keydown', 'ArrowRight'); });
+            expect(JSON.stringify(tree.toJSON())).toContain('Second');
+            act(() => { dispatch('keydown', 'ArrowLeft'); });
+            expect(JSON.stringify(tree.toJSON())).toContain('First');
             // Press Escape: keydown closes preview, subsequent keyup is swallowed so underlying dialog stays open.
             act(() => { dispatch('keydown', 'Escape'); });
             expect(isImagePreviewOpen()).toBe(false);
@@ -291,5 +299,48 @@ describe('ImagePreviewLayer stacking above ModalProvider', () => {
         });
         expect(clipboardMocks.copyImage).toHaveBeenCalledWith('data:image/png;base64,AAAA');
         expect(clipboardMocks.showToast).toHaveBeenCalledWith('markdown.tableImageCopied');
+    });
+
+    it.each([[320, 2], [360, 2], [320, 120], [390, 12]])('fits every button on a %ipx screen with %i pictures', (width, count) => {
+        clipboardMocks.width = width;
+        try {
+            act(() => { tree = create(React.createElement(ModalProvider, null, React.createElement(ModalProbe))); });
+            const pictures = Array.from({ length: count }, (_, i) => ({ uri: `https://example.invalid/${i}.png`, label: `Picture ${i}` }));
+            act(() => { openImagePreview(pictures[count - 1].uri, pictures[count - 1].label, pictures); });
+            const flat = (style: any): any => (Array.isArray(style) ? Object.assign({}, ...style.map(flat)) : style || {});
+            const [toolbar] = findHost('image-preview-toolbar');
+            const box = flat(toolbar.props.style);
+            const buttons = toolbar.findAll((node: any) => node.type === 'Pressable');
+            expect(buttons).toHaveLength(5);
+            const [counter] = toolbar.findAll((node: any) => typeof node.type === 'string' && node.props.testID === 'image-preview-counter');
+            const used = buttons.reduce((sum: number, node: any) => sum + flat(node.props.style).width, 0)
+                + [counter.props.children].flat().join('').length * 8 + box.gap * 6 + box.paddingLeft + box.paddingRight;
+            const [frame] = findHost('image-preview');
+            expect(used).toBeLessThanOrEqual(flat(frame.props.style).width - 2);
+            // Words are gone from the button but not for a screen reader.
+            const [copy] = findHost('image-preview-copy');
+            expect([copy.props.accessibilityLabel, copy.findAll((node: any) => node.type === 'RNText').length]).toEqual(['markdown.copyImage', 0]);
+            act(() => { findHost('image-preview-close')[0].props.onPress(); });
+            expect(isImagePreviewOpen()).toBe(false);
+        } finally { clipboardMocks.width = 1280; }
+    });
+
+    it('keeps the words on the copy button where there is room', () => {
+        act(() => { tree = create(React.createElement(ModalProvider, null, React.createElement(ModalProbe))); });
+        act(() => { openImagePreview('https://example.invalid/a.png', 'A'); });
+        expect(findHost('image-preview-copy')[0].findAll((node: any) => node.type === 'RNText')).toHaveLength(1);
+    });
+
+    it('opens the pressed copy when a picture stands in the gallery twice', () => {
+        act(() => { tree = create(React.createElement(ModalProvider, null, React.createElement(ModalProbe))); });
+        const same = { uri: 'https://example.invalid/same.png', label: 'Same' };
+        const gallery = [same, { uri: 'https://example.invalid/b.png', label: 'B' }, same];
+        const counter = () => [findHost('image-preview-counter')[0].props.children].flat().join('');
+        act(() => { openImagePreview(same.uri, same.label, gallery, 2); });
+        expect(counter()).toBe('3/3');
+        act(() => { openImagePreview(same.uri, same.label, gallery, 0); });
+        expect(counter()).toBe('1/3');
+        act(() => { openImagePreview(same.uri, same.label, gallery, -1); });
+        expect(findHost('image-preview-counter')).toHaveLength(0);
     });
 });
