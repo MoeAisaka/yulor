@@ -1392,7 +1392,7 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
         const guide = await runManageShopWorkshop(port, { action: 'guide' });
         expect(guide.isError).toBe(false);
         const guideJson = JSON.parse(guide.text);
-        expect(guideJson.economics.pricing).toEqual({ frame: 300, banner: 300, title: 300, bubble: 500 });
+        expect(guideJson.economics.pricing).toEqual({ frame: 300, banner: 300, title: 300, bubble: 500, shell_skin: 500 });
         expect(guideJson.economics.creatorRoyaltyRate).toBe('20%');
         expect(guideJson.artSpecs.frame.exactGeometry).toContain('512 / frame_scale');
         expect(guideJson.artSpecs.banner.safeZone).toContain('y=20%..80%');
@@ -1401,6 +1401,21 @@ describe('v2.10.94 Yulor self-MCP tools (versions, OAuth, Connect pairing, missi
         // guide fetches live server rules from /v1/lmc/honors/workshop once
         expect(calls).toHaveLength(1);
         expect(calls[0]).toEqual({ method: 'GET', path: '/v1/lmc/honors/workshop', body: undefined });
+        calls.length = 0;
+
+        expect((await runManageShopWorkshop(port, { action: 'submit', kind: 'shell_skin', name_zh: 'Paper' })).isError).toBe(true);
+        const ink = '#000000', bg = '#ffffff';
+        const palette = { canvasBg: bg, canvasText: ink, canvasTextMuted: ink, sidebarBg: bg, sidebarActiveBg: bg,
+            sidebarActiveText: ink, accent: ink, accentText: bg, composerBg: bg, composerBorder: ink, headerBg: bg, headerTint: ink };
+        const dark = { ...palette, canvasBg: ink, canvasText: bg, canvasTextMuted: bg, sidebarBg: ink,
+            composerBg: ink, headerBg: ink, headerTint: bg };
+        const config = { light: palette, dark };
+        expect((await runManageShopWorkshop(port, { action: 'submit', kind: 'shell_skin', name_zh: 'Paper',
+            shell_skin_config: { light: palette, dark: palette } })).isError).toBe(true);
+        expect(calls).toHaveLength(0);
+        await runManageShopWorkshop(port, { action: 'submit', kind: 'shell_skin', name_zh: 'Paper', shell_skin_config: config });
+        await runManageShopWorkshop(port, { action: 'update', item_id: 'paper', shell_skin_config: config });
+        expect(calls.map(c => c.body.shellSkinConfig)).toEqual([config, config]);
         calls.length = 0;
 
         const dir = mkdtempSync(join(tmpdir(), 'yulor-ws-tool-'));

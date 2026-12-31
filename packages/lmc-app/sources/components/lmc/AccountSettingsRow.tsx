@@ -6,7 +6,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { usePathname } from 'expo-router';
 import { standalonePageOf } from '@/utils/lmc/standalonePages';
 import { openAccountMenu } from './AccountMenu';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { useShellTheme } from './shellSkinContext';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useAllMachines, useIsDataReady, useProfile, useSetting, useSharedMachines } from '@/sync/storage';
@@ -59,7 +60,7 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     menuCardRef?: React.RefObject<View | null>;
     menuPanelRef?: React.RefObject<View | null>;
 }) => {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const colors = lmcColors(theme);
     // One of the pages its menu leads to is open.
     const active = standalonePageOf(usePathname()) !== null;

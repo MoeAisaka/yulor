@@ -646,8 +646,9 @@ export function nextAttempt(existing: BoardEntry | undefined): number {
 }
 
 export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs): Promise<ToolResult> {
-    const run = taskRunLine(args, port.specialistLead);
-    if (run === null) return fail(`Invalid task directives or run line exceeding ${ENVELOPE_LIMITS.field} characters.`);
+    let reason = '';
+    const run = taskRunLine(args, port.specialistLead, error => { reason = error; return null; });
+    if (run === null) return fail(reason);
     for (const field of ['model', 'effort', 'scope', 'goal', 'acceptance'] as const) {
         if (!args[field]?.trim()) return fail(`Delegation requires explicit ${field}. Continue DIRECT until the execution contract is ready.`);
     }

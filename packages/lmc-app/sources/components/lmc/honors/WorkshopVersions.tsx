@@ -42,6 +42,7 @@ export function withWorkshopSnapshot<T extends PointsShopItemDef>(item: T, snaps
         titlePalette: snapshot.titlePalette ?? null,
         titleEffect: snapshot.titleEffect ?? null,
         titleIconPosition: snapshot.titleIconPosition ?? null,
+        shellSkinConfig: snapshot.shellSkinConfig ?? null,
     };
 }
 

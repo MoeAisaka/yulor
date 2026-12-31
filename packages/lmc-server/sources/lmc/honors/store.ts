@@ -1,3 +1,4 @@
+import { shellSkinSchema, validateSkin, skinAssets, type ShellSkinConfig } from './shellSkin';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -145,6 +146,7 @@ export interface MemberCosmetics {
     bannerId: string | null;
     /** Optional redeemed user message bubble theme ID (`'bubble:shop_*'`, `'bubble:custom_*'`, `'bubble:member_custom'`, or `null`). */
     bubbleId: string | null;
+    shellSkinId?: string | null;
 }
 
 export interface StoredCustomMemberTitle {
@@ -211,6 +213,7 @@ export interface StoredWorkshopSnapshot {
     frameOffsetY: number;
     bubbleTint: BubbleAccentTint;
     bubbleScrim: number;
+    shellSkinConfig?: ShellSkinConfig;
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
@@ -261,6 +264,7 @@ export interface StoredCustomShopItem {
     frameOffsetY: number;
     bubbleTint: BubbleAccentTint;
     bubbleScrim: number;
+    shellSkinConfig?: ShellSkinConfig;
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
@@ -396,6 +400,7 @@ export interface ResolvedMemberCosmetics {
     /** Authenticated asset URL when `bannerId` is an uploaded custom shop banner or personal custom banner. */
     bannerAssetUrl: string | null;
     bubbleId: PublicBubbleId | null;
+    shellSkinId?: string | null;
     /** Authenticated background artwork URL when `bubbleId` is a custom shop bubble or personal custom bubble. */
     bubbleAssetUrl: string | null;
     /** Authenticated corner sticker URL when `bubbleId` carries an uploaded sticker. */
@@ -537,6 +542,7 @@ export function resetHonorsStoreCacheForTests(): void {
 function customShopCosmeticId(kind: PointsShopItemKind, slug: string): string {
     if (kind === 'frame') return `shop:custom_frame_${slug}`;
     if (kind === 'banner') return `banner:custom_${slug}`;
+    if (kind === 'shell_skin') return 'shell_skin:custom_' + slug;
     if (kind === 'bubble') return `bubble:custom_${slug}`;
     return `title:shop_custom_${slug}`;
 }
@@ -558,11 +564,12 @@ function snapshotFromCustomShopItem(item: StoredCustomShopItem): StoredWorkshopS
         badgeTextEn: item.badgeTextEn,
         rarityTag: item.rarityTag,
         assetFileName: item.assetFileName,
-        stickerAssetFileName: (item.kind === 'bubble' || item.kind === 'title') ? item.stickerAssetFileName : null,
+        stickerAssetFileName: (item.kind === 'bubble' || item.kind === 'shell_skin' || item.kind === 'title') ? item.stickerAssetFileName : null,
         frameScale: item.frameScale,
         frameOffsetY: item.frameOffsetY,
         bubbleTint: item.bubbleTint,
         bubbleScrim: item.bubbleScrim,
+        ...skinAssets(item.shellSkinConfig, item.assetFileName, item.stickerAssetFileName),
     };
 }
 
@@ -583,6 +590,7 @@ function toPublicSnapshotView(kind: PointsShopItemKind, snap: StoredWorkshopSnap
         badgeTextZh: snap.badgeTextZh,
         badgeTextEn: snap.badgeTextEn,
         rarityTag: snap.rarityTag,
+        ...skinAssets(snap.shellSkinConfig, snap.assetFileName, snap.stickerAssetFileName),
         assetUrl: snap.assetFileName ? shopAssetUrl(snap.assetFileName) : null,
         ...(kind === 'bubble' ? {
             stickerAssetUrl: snap.stickerAssetFileName ? shopAssetUrl(snap.stickerAssetFileName) : null,
@@ -631,10 +639,12 @@ function sanitizeStoredWorkshopSnapshot(kind: PointsShopItemKind, raw: unknown):
     const assetFileName = typeof obj.assetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.assetFileName)
         ? obj.assetFileName
         : null;
-    const stickerAssetFileName = (kind === 'bubble' || kind === 'title') && typeof obj.stickerAssetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.stickerAssetFileName)
+    const stickerAssetFileName = (kind === 'bubble' || kind === 'shell_skin' || kind === 'title') && typeof obj.stickerAssetFileName === 'string' && SAFE_SHOP_ASSET_NAME_RE.test(obj.stickerAssetFileName)
         ? obj.stickerAssetFileName
         : null;
     if ((kind === 'frame' || kind === 'banner') && !assetFileName) return null;
+    const skin = kind === 'shell_skin' ? shellSkinSchema.safeParse(obj.shellSkinConfig).data : undefined;
+    if (kind === 'shell_skin' && !skin) return null;
     if (kind === 'bubble' && !assetFileName && !stickerAssetFileName) return null;
     const rarityTag: ShopRarityTag = typeof obj.rarityTag === 'string' && SHOP_RARITY_TAG_SET.has(obj.rarityTag)
         ? obj.rarityTag as ShopRarityTag
@@ -666,6 +676,7 @@ function sanitizeStoredWorkshopSnapshot(kind: PointsShopItemKind, raw: unknown):
         frameOffsetY: clampFrameOffsetY(obj.frameOffsetY),
         bubbleTint: normalizeBubbleTint(obj.bubbleTint),
         bubbleScrim: clampBubbleScrim(obj.bubbleScrim),
+        ...skinAssets(skin, assetFileName, stickerAssetFileName),
     };
 }
 
@@ -747,7 +758,7 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
     const slug = id.slice('shop_item:custom_'.length);
     if (!SAFE_MEDAL_SLUG_RE.test(slug)) return null;
     const obj = raw as Record<string, unknown>;
-    const kind: PointsShopItemKind | null = obj.kind === 'frame' || obj.kind === 'banner' || obj.kind === 'title' || obj.kind === 'bubble'
+    const kind: PointsShopItemKind | null = obj.kind === 'frame' || obj.kind === 'banner' || obj.kind === 'title' || obj.kind === 'bubble' || obj.kind === 'shell_skin'
         ? obj.kind
         : null;
     if (!kind) return null;
@@ -764,6 +775,8 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
         ? obj.stickerAssetFileName
         : null;
     if ((kind === 'frame' || kind === 'banner') && !assetFileName) return null;
+    const skin = kind === 'shell_skin' ? shellSkinSchema.safeParse(obj.shellSkinConfig).data : undefined;
+    if (kind === 'shell_skin' && !skin) return null;
     if (kind === 'bubble' && !assetFileName && !stickerAssetFileName) return null;
     const rarityTag: ShopRarityTag = typeof obj.rarityTag === 'string' && SHOP_RARITY_TAG_SET.has(obj.rarityTag)
         ? obj.rarityTag as ShopRarityTag
@@ -888,11 +901,12 @@ function sanitizeStoredCustomShopItem(id: string, raw: unknown): StoredCustomSho
         badgeTextEn,
         rarityTag,
         assetFileName,
-        stickerAssetFileName: (kind === 'bubble' || kind === 'title') ? stickerAssetFileName : null,
+        stickerAssetFileName: (kind === 'bubble' || kind === 'shell_skin' || kind === 'title') ? stickerAssetFileName : null,
         frameScale: clampFrameScale(obj.frameScale),
         frameOffsetY: clampFrameOffsetY(obj.frameOffsetY),
         bubbleTint: normalizeBubbleTint(obj.bubbleTint),
         bubbleScrim: clampBubbleScrim(obj.bubbleScrim),
+        ...skinAssets(skin, assetFileName, stickerAssetFileName),
         hidden: source === 'workshop' && reviewStatus !== 'published' ? true : obj.hidden === true,
         sortOrder: typeof obj.sortOrder === 'number' && Number.isFinite(obj.sortOrder)
             ? Math.max(-1000, Math.min(10000, Math.floor(obj.sortOrder)))
@@ -976,6 +990,7 @@ function toPublicCustomShopItem(
         badgeTextZh: stored.badgeTextZh,
         badgeTextEn: stored.badgeTextEn,
         rarityTag: stored.rarityTag,
+        ...skinAssets(stored.shellSkinConfig, stored.assetFileName, stored.stickerAssetFileName),
         assetUrl: stored.assetFileName ? shopAssetUrl(stored.assetFileName) : null,
         ...(stored.kind === 'bubble' ? {
             stickerAssetUrl: stored.stickerAssetFileName ? shopAssetUrl(stored.stickerAssetFileName) : null,
@@ -1180,6 +1195,8 @@ function sanitizeStoredMember(raw: unknown): StoredMemberHonorRecord {
         }
         base.cosmetics.titleId = typeof c.titleId === 'string' && c.titleId.trim() ? c.titleId.trim() : null;
         base.cosmetics.bannerId = typeof c.bannerId === 'string' && isValidBannerId(c.bannerId) ? c.bannerId : null;
+        if (typeof c.shellSkinId === 'string' && /^shell_skin:custom_[a-z0-9_-]{2,40}$/.test(c.shellSkinId))
+            base.cosmetics.shellSkinId = c.shellSkinId;
         base.cosmetics.bubbleId = typeof c.bubbleId === 'string' && isValidBubbleId(c.bubbleId) ? c.bubbleId : null;
     }
     return base;
@@ -1697,6 +1714,8 @@ export function resolveMemberCosmetics(
         title: resolvedTitle,
         bannerId,
         bannerAssetUrl,
+        ...(raw.shellSkinId && shopItems.some(item => item.kind === 'shell_skin' && item.cosmeticId === raw.shellSkinId
+            && record?.redeemedItems[item.id]) ? { shellSkinId: raw.shellSkinId } : {}),
         bubbleId,
         bubbleAssetUrl,
         bubbleStickerUrl,
@@ -1978,6 +1997,7 @@ export const honorStore = {
             if (item.kind === 'frame') record.cosmetics.frameId = item.cosmeticId;
             else if (item.kind === 'title') record.cosmetics.titleId = item.cosmeticId;
             else if (item.kind === 'banner') record.cosmetics.bannerId = item.cosmeticId;
+            else if (item.kind === 'shell_skin') record.cosmetics.shellSkinId = item.cosmeticId;
             else if (item.kind === 'bubble') record.cosmetics.bubbleId = item.cosmeticId;
         }
         next.members[input.accountId] = record;
@@ -2419,6 +2439,7 @@ export const honorStore = {
             showcaseBadgeIds: resolved.showcaseBadgeIds,
             titleId: resolved.titleId,
             bannerId: resolved.bannerId,
+            ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
             bubbleId: resolved.bubbleId,
         };
         next.auditLog.push({
@@ -2445,6 +2466,7 @@ export const honorStore = {
         titleId?: string | null;
         bannerId?: string | null;
         bubbleId?: string | null;
+        shellSkinId?: string | null;
         currentTierLevel?: number;
         nowMs: number;
     }): ResolvedMemberCosmetics {
@@ -2529,6 +2551,12 @@ export const honorStore = {
             nextCosmetics.bubbleId = input.bubbleId;
         }
 
+        if (input.shellSkinId !== undefined) {
+            if (input.shellSkinId !== null && !shopItems.some(item => item.kind === 'shell_skin'
+                && item.cosmeticId === input.shellSkinId && record.redeemedItems[item.id]))
+                throw new AccessError(403, 'skin_locked', '请先兑换该主界面皮肤');
+            nextCosmetics.shellSkinId = input.shellSkinId;
+        }
         record.cosmetics = nextCosmetics;
         next.members[input.accountId] = record;
         next.updatedAt = input.nowMs;
@@ -2554,6 +2582,7 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        shellSkinConfig?: ShellSkinConfig;
         titlePalette?: TitlePalette;
         titleEffect?: TitleEffect;
         titleIconPosition?: TitleIconPosition;
@@ -2586,12 +2615,13 @@ export const honorStore = {
             throw new AccessError(400, 'asset_required', '自定义气泡至少需要上传背景图或角标贴图之一');
         }
         const cost = Math.max(0, Math.min(MAX_SHOP_ITEM_COST, Math.floor(input.cost)));
-        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner' || input.kind === 'bubble') && input.image
+        const skin = validateSkin(input.kind, input.shellSkinConfig);
+        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner' || input.kind === 'bubble' || input.kind === 'shell_skin') && input.image
             ? writeShopAssetFile(input.image)
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = (input.kind === 'bubble' || input.kind === 'title') && input.stickerImage
+            writtenSticker = (input.kind === 'bubble' || input.kind === 'shell_skin' || input.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -2618,6 +2648,7 @@ export const honorStore = {
             badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : null,
             badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : null,
             rarityTag: input.rarityTag && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? input.rarityTag : 'featured',
+            ...skinAssets(skin, writtenAsset?.fileName ?? null, writtenSticker?.fileName ?? null),
             assetFileName: writtenAsset?.fileName ?? null,
             stickerAssetFileName: writtenSticker?.fileName ?? null,
             frameScale: clampFrameScale(input.frameScale),
@@ -2670,6 +2701,7 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        shellSkinConfig?: ShellSkinConfig;
         titlePalette?: TitlePalette;
         titleEffect?: TitleEffect;
         titleIconPosition?: TitleIconPosition;
@@ -2693,12 +2725,13 @@ export const honorStore = {
             }
         }
 
-        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner' || current.kind === 'bubble') && input.image
+        const skin = validateSkin(current.kind, input.shellSkinConfig, current);
+        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner' || current.kind === 'bubble' || current.kind === 'shell_skin') && input.image
             ? writeShopAssetFile(input.image)
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = (current.kind === 'bubble' || current.kind === 'title') && input.stickerImage
+            writtenSticker = (current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -2708,10 +2741,10 @@ export const honorStore = {
 
         const nextAssetFileName = writtenAsset
             ? writtenAsset.fileName
-            : (current.kind === 'bubble' && input.clearImage ? null : current.assetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'shell_skin') && input.clearImage ? null : current.assetFileName);
         const nextStickerFileName = writtenSticker
             ? writtenSticker.fileName
-            : ((current.kind === 'bubble' || current.kind === 'title') && input.clearSticker ? null : current.stickerAssetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') && input.clearSticker ? null : current.stickerAssetFileName);
 
         const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || current.nameZh) : current.nameZh;
         const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || current.nameEn) : current.nameEn;
@@ -2747,8 +2780,9 @@ export const honorStore = {
             ...(input.bubbleScrim !== undefined ? { bubbleScrim: clampBubbleScrim(input.bubbleScrim) } : {}),
             ...(input.hidden !== undefined ? { hidden: Boolean(input.hidden) } : {}),
             ...(input.sortOrder !== undefined ? { sortOrder: Math.max(-1000, Math.min(10000, Math.floor(input.sortOrder))) } : {}),
+            ...skinAssets(skin, nextAssetFileName, nextStickerFileName),
             assetFileName: nextAssetFileName,
-            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'title') ? nextStickerFileName : null,
+            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') ? nextStickerFileName : null,
             updatedAt: Math.max(input.nowMs, (current.updatedAt ?? current.createdAt ?? 0) + 1),
         };
         if (current.source === 'workshop') {
@@ -2882,6 +2916,7 @@ export const honorStore = {
                 showcaseBadgeIds: resolved.showcaseBadgeIds,
                 titleId: resolved.titleId,
                 bannerId: resolved.bannerId,
+                ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
                 bubbleId: resolved.bubbleId,
             };
         }
@@ -2941,6 +2976,7 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        shellSkinConfig?: ShellSkinConfig;
         titlePalette?: TitlePalette;
         titleEffect?: TitleEffect;
         titleIconPosition?: TitleIconPosition;
@@ -3009,12 +3045,13 @@ export const honorStore = {
         }
 
         const cost = workshopItemCostForKind(input.kind);
-        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner' || input.kind === 'bubble') && input.image
+        const skin = validateSkin(input.kind, input.shellSkinConfig);
+        const writtenAsset = (input.kind === 'frame' || input.kind === 'banner' || input.kind === 'bubble' || input.kind === 'shell_skin') && input.image
             ? writeShopAssetFile(input.image)
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = (input.kind === 'bubble' || input.kind === 'title') && input.stickerImage
+            writtenSticker = (input.kind === 'bubble' || input.kind === 'shell_skin' || input.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -3043,6 +3080,7 @@ export const honorStore = {
             badgeTextZh: input.badgeTextZh ? cleanHonorText(input.badgeTextZh, 16) || null : '创意工坊',
             badgeTextEn: input.badgeTextEn ? cleanHonorText(input.badgeTextEn, 24) || null : 'Workshop',
             rarityTag: input.rarityTag && SHOP_RARITY_TAG_SET.has(input.rarityTag) ? input.rarityTag : 'featured',
+            ...skinAssets(skin, writtenAsset?.fileName ?? null, writtenSticker?.fileName ?? null),
             assetFileName: writtenAsset?.fileName ?? null,
             stickerAssetFileName: writtenSticker?.fileName ?? null,
             frameScale: clampFrameScale(input.frameScale),
@@ -3117,6 +3155,7 @@ export const honorStore = {
         frameOffsetY?: number;
         bubbleTint?: BubbleAccentTint;
         bubbleScrim?: number;
+        shellSkinConfig?: ShellSkinConfig;
         titlePalette?: TitlePalette;
         titleEffect?: TitleEffect;
         titleIconPosition?: TitleIconPosition;
@@ -3176,12 +3215,13 @@ export const honorStore = {
             nextTitleZh = cleaned;
         }
 
-        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner' || current.kind === 'bubble') && input.image
+        const skin = validateSkin(current.kind, input.shellSkinConfig, baseSnap);
+        const writtenAsset = (current.kind === 'frame' || current.kind === 'banner' || current.kind === 'bubble' || current.kind === 'shell_skin') && input.image
             ? writeShopAssetFile(input.image)
             : null;
         let writtenSticker: { fileName: string; mimeType: ShopAssetMime; size: number } | null = null;
         try {
-            writtenSticker = (current.kind === 'bubble' || current.kind === 'title') && input.stickerImage
+            writtenSticker = (current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') && input.stickerImage
                 ? writeShopAssetFile(input.stickerImage)
                 : null;
         } catch (err) {
@@ -3191,10 +3231,10 @@ export const honorStore = {
 
         const nextAssetFileName = writtenAsset
             ? writtenAsset.fileName
-            : (current.kind === 'bubble' && input.clearImage ? null : baseSnap.assetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'shell_skin') && input.clearImage ? null : baseSnap.assetFileName);
         const nextStickerFileName = writtenSticker
             ? writtenSticker.fileName
-            : ((current.kind === 'bubble' || current.kind === 'title') && input.clearSticker ? null : baseSnap.stickerAssetFileName);
+            : ((current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') && input.clearSticker ? null : baseSnap.stickerAssetFileName);
         const nextNameZh = input.nameZh !== undefined ? (cleanHonorText(input.nameZh, 32) || baseSnap.nameZh) : baseSnap.nameZh;
         const nextNameEn = input.nameEn !== undefined ? (cleanHonorText(input.nameEn, 48) || baseSnap.nameEn) : baseSnap.nameEn;
         const cleanChangeNote = input.changeNote !== undefined
@@ -3230,8 +3270,9 @@ export const honorStore = {
             rarityTag: input.rarityTag !== undefined && SHOP_RARITY_TAG_SET.has(input.rarityTag)
                 ? input.rarityTag
                 : baseSnap.rarityTag,
+            ...skinAssets(skin, nextAssetFileName, nextStickerFileName),
             assetFileName: nextAssetFileName,
-            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'title') ? nextStickerFileName : null,
+            stickerAssetFileName: (current.kind === 'bubble' || current.kind === 'shell_skin' || current.kind === 'title') ? nextStickerFileName : null,
             frameScale: input.frameScale !== undefined ? clampFrameScale(input.frameScale) : baseSnap.frameScale,
             frameOffsetY: input.frameOffsetY !== undefined ? clampFrameOffsetY(input.frameOffsetY) : baseSnap.frameOffsetY,
             bubbleTint: input.bubbleTint !== undefined ? normalizeBubbleTint(input.bubbleTint) : baseSnap.bubbleTint,
@@ -3572,6 +3613,7 @@ export const honorStore = {
                     showcaseBadgeIds: resolved.showcaseBadgeIds,
                     titleId: resolved.titleId,
                     bannerId: resolved.bannerId,
+                    ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
                     bubbleId: resolved.bubbleId,
                 };
             }
@@ -4343,6 +4385,7 @@ export const honorStore = {
                     showcaseBadgeIds: resolved.showcaseBadgeIds,
                     titleId: resolved.titleId,
                     bannerId: resolved.bannerId,
+                    ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
                     bubbleId: resolved.bubbleId,
                 };
             }
@@ -4381,6 +4424,7 @@ export const honorStore = {
                 showcaseBadgeIds: resolved.showcaseBadgeIds,
                 titleId: resolved.titleId,
                 bannerId: resolved.bannerId,
+                ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
                 bubbleId: resolved.bubbleId,
             };
         }
@@ -4464,6 +4508,7 @@ export const honorStore = {
             showcaseBadgeIds: resolved.showcaseBadgeIds,
             titleId: resolved.titleId,
             bannerId: resolved.bannerId,
+            ...(resolved.shellSkinId ? { shellSkinId: resolved.shellSkinId } : {}),
             bubbleId: resolved.bubbleId,
         };
         next.auditLog.push({

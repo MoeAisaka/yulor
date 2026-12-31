@@ -25,6 +25,7 @@ import { CreateSpecialistButton } from './CreateSpecialistButton';
 import { deliverableIcon, openDeliverable, openRunSession } from './openDeliverable';
 import { openSpecialistDispatch } from './SpecialistDispatchDialog';
 import { openSpecialistEditor } from './SpecialistEditorDialog';
+import { openSpecialistKnowledge } from './SpecialistKnowledgePanel';
 import { staffNumber } from '@/utils/lmc/cyberBadge';
 import { activeTriggers, arrangeRuns, exclusiveScopeSummary, matchesRunFilter, runStatusView, specialistErrorText, triggerIcon, triggerLabel, type RunFilter } from './specialistsModel';
 import { PublishReviewActions } from './PublishReviewActions';
@@ -179,13 +180,16 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                     </Pressable>
                     {specialist.triggers.manualEnabled ? <MissionButton testID={`specialist-dispatch-${specialist.id}`} kind="primary" icon="paper-plane-outline" label={t('lmc.specialists.dispatch')} disabled={!specialist.canDispatch} onPress={() => openSpecialistDispatch(specialist, onRun)} /> : null}
                 </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8, marginTop: 6 }}>
+                    <TextAction testID={`specialist-knowledge-open-${specialist.id}`} icon="library-outline" label={t('lmc.specialists.knowledgeOpen')} onPress={() => openSpecialistKnowledge(specialist)} />
                 {canEdit ? (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8, marginTop: 6 }}>
+                    <>
                         <TextAction testID={`specialist-edit-${specialist.id}`} icon="create-outline" label={t('lmc.specialists.edit')} onPress={() => openSpecialistEditor(specialist, defaultTemplate)} />
                         {specialist.canManage && specialist.triggers.schedule && specialist.enabled ? <TextAction testID={`specialist-run-now-${specialist.id}`} icon="play-outline" label={t('lmc.specialists.runScheduleNow')} busy={busy === 'schedule'} onPress={() => void runNow()} /> : null}
                         <TextAction testID={`specialist-toggle-${specialist.id}`} icon={specialist.enabled ? 'pause-outline' : 'power-outline'} label={specialist.enabled ? t('lmc.specialists.pause') : t('lmc.specialists.resume')} busy={busy === 'enabled'} onPress={() => void setEnabled()} />
-                    </View>
+                    </>
                 ) : null}
+                </View>
             </View>
         </View>
     );

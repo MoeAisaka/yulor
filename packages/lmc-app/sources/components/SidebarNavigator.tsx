@@ -26,6 +26,8 @@ import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
 import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
+import { MainShellSkinProvider } from './lmc/MainShellSkin';
+import { useMainShellSkin, useShellSkinVars } from './lmc/shellSkinContext';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { isBriefingsPath } from '@/utils/lmc/briefingsViewModel';
 import { shouldShowDesktopHistoryNav } from '@/utils/lmc/desktopHistoryNav';
@@ -49,6 +51,7 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     const { collapsed } = useSidebarCollapse();
     const ref = React.useRef<View>(null);
     useInert(ref, collapsed);
+    useShellSkinVars(ref, 'sidebar');
     return (
         <View
             ref={ref}
@@ -72,7 +75,10 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     );
 });
 
-export const SidebarNavigator = React.memo(() => {
+/** The skin's provider stands here, inside the dialogs' host: what a dialog shows is never under it. */
+export const SidebarNavigator = React.memo(() => <MainShellSkinProvider><SidebarShell /></MainShellSkinProvider>);
+
+const SidebarShell = React.memo(() => {
     const auth = useAuth();
     const { theme } = useUnistyles();
     React.useEffect(installSidebarMotion, []);
@@ -86,7 +92,8 @@ export const SidebarNavigator = React.memo(() => {
     const isTablet = useIsTablet();
     const { collapsed, standalone } = useSidebarCollapse();
     const inLounge = isBriefingsPath(pathname);
-    const canvas = useDesktopShellCanvas();
+    const pageCanvas = useDesktopShellCanvas();
+    const canvas = useMainShellSkin()?.tokens.sidebarBg ?? pageCanvas;
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;

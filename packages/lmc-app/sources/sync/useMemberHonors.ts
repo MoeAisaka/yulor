@@ -33,6 +33,7 @@ import {
     type UpdateMyCosmeticsInput,
 } from './apiHonors';
 import { isSeasonalSkin, setSeasonalSkinPreference } from '@/utils/lmc/seasonalSkin';
+import type { ShellSkinConfig } from '@/utils/lmc/shellSkin';
 
 /**
  * Shared client store for public member honors, own active custom avatar frame,
@@ -64,6 +65,11 @@ let snapshot: HonorStoreSnapshot = {
 };
 let inflightDirectory: Promise<HonorDirectoryResponse | null> | null = null;
 let inflightMyHonors: Promise<MyHonorsResponse | null> | null = null;
+/** Moves on with every saved change to one's own honors; an answer asked for before the move is out of date. */
+let myHonorsRevision = 0;
+let inflightMyHonorsRevision = 0;
+let writesStarted = 0;
+let lastWriteApplied = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -92,6 +98,7 @@ function resetSnapshot(): void {
     };
     inflightDirectory = null;
     inflightMyHonors = null;
+    myHonorsRevision += 1;
     clearHonorAssetBlobCache();
 }
 
@@ -200,11 +207,14 @@ export async function refreshHonorDirectory(force = false): Promise<HonorDirecto
 export async function refreshMyHonors(): Promise<MyHonorsResponse | null> {
     const scope = ensureScopeCurrent();
     if (!scope) return null;
-    if (inflightMyHonors) return inflightMyHonors;
+    if (inflightMyHonors && inflightMyHonorsRevision === myHonorsRevision) return inflightMyHonors;
 
-    const run = fetchMyHonors()
+    const revision = myHonorsRevision;
+    const run: Promise<MyHonorsResponse | null> = fetchMyHonors()
         .then((data) => {
             if (resolveScope() !== scope) return null;
+            // Something was saved while this was on its way. The save asked again; that answer is the one to wait for.
+            if (revision !== myHonorsRevision) return inflightMyHonors && inflightMyHonors !== run ? inflightMyHonors : snapshot.myHonors;
             const cfg: CommunityFeaturesConfig = {
                 ...DEFAULT_COMMUNITY_FEATURES_CONFIG,
                 ...(data.communityConfig ?? {}),
@@ -232,29 +242,50 @@ export async function refreshMyHonors(): Promise<MyHonorsResponse | null> {
             if (inflightMyHonors === run) inflightMyHonors = null;
         });
     inflightMyHonors = run;
+    inflightMyHonorsRevision = revision;
     return run;
 }
 
-export async function saveMyHonorCosmetics(input: UpdateMyCosmeticsInput): Promise<ResolvedMemberCosmetics> {
+/**
+ * Shows a change to one's own honors once the server has saved it, then asks for the whole picture again.
+ * Requests already on their way are dropped on arrival, and so is the answer to a save older than the last one shown.
+ */
+async function writeMyHonors<T>(request: () => Promise<T>, apply: (result: T) => void): Promise<T> {
     const scope = ensureScopeCurrent();
-    const res = await updateMyHonorsCosmetics(input);
+    const order = ++writesStarted;
+    const result = await request();
     if (resolveScope() === scope) {
+        myHonorsRevision += 1;
+        if (order > lastWriteApplied) {
+            lastWriteApplied = order;
+            apply(result);
+            emit();
+        }
+        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
+    }
+    return result;
+}
+
+export async function saveMyHonorCosmetics(input: UpdateMyCosmeticsInput): Promise<ResolvedMemberCosmetics> {
+    return writeMyHonors(() => updateMyHonorsCosmetics(input), (res) => {
         const ownCustomFrameId = syncOwnFrameLocalStore(res.cosmetics.frameId, snapshot.communityConfig);
         snapshot = {
             ...snapshot,
             ownCustomFrameId,
-            myHonors: snapshot.myHonors ? { ...snapshot.myHonors, cosmetics: res.cosmetics } : snapshot.myHonors,
+            myHonors: snapshot.myHonors ? {
+                ...snapshot.myHonors,
+                cosmetics: res.cosmetics,
+                ...(input.shellSkinId === undefined ? {} : {
+                    equippedShellSkinId: input.shellSkinId,
+                    equippedShellSkin: snapshot.myHonors.shopItems.find((item) => item.kind === 'shell_skin' && item.cosmeticId === input.shellSkinId)?.shellSkinConfig ?? null,
+                }),
+            } : snapshot.myHonors,
         };
-        emit();
-        void refreshHonorDirectory(true);
-    }
-    return res.cosmetics;
+    }).then((res) => res.cosmetics);
 }
 
 export async function purchasePointsShopItem(itemId: string, autoEquip = true) {
-    const scope = ensureScopeCurrent();
-    const res = await redeemPointsShopItem(itemId, autoEquip);
-    if (resolveScope() === scope) {
+    return writeMyHonors(() => redeemPointsShopItem(itemId, autoEquip), (res) => {
         const ownCustomFrameId = syncOwnFrameLocalStore(res.cosmetics.frameId, snapshot.communityConfig);
         snapshot = {
             ...snapshot,
@@ -270,16 +301,11 @@ export async function purchasePointsShopItem(itemId: string, autoEquip = true) {
                 }
                 : snapshot.myHonors,
         };
-        emit();
-        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
-    }
-    return res;
+    });
 }
 
 export async function purchaseCustomTitle(input: RedeemCustomTitleInput) {
-    const scope = ensureScopeCurrent();
-    const res = await redeemCustomTitle(input);
-    if (resolveScope() === scope) {
+    return writeMyHonors(() => redeemCustomTitle(input), (res) => {
         snapshot = {
             ...snapshot,
             myHonors: snapshot.myHonors
@@ -293,16 +319,11 @@ export async function purchaseCustomTitle(input: RedeemCustomTitleInput) {
                 }
                 : snapshot.myHonors,
         };
-        emit();
-        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
-    }
-    return res;
+    });
 }
 
 export async function purchaseCustomBanner(image: ShopAssetUploadInput, autoEquip = true) {
-    const scope = ensureScopeCurrent();
-    const res = await redeemCustomBanner(image, autoEquip);
-    if (resolveScope() === scope) {
+    return writeMyHonors(() => redeemCustomBanner(image, autoEquip), (res) => {
         snapshot = {
             ...snapshot,
             myHonors: snapshot.myHonors
@@ -316,16 +337,11 @@ export async function purchaseCustomBanner(image: ShopAssetUploadInput, autoEqui
                 }
                 : snapshot.myHonors,
         };
-        emit();
-        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
-    }
-    return res;
+    });
 }
 
 export async function purchaseCustomBubble(input: RedeemCustomBubbleInput) {
-    const scope = ensureScopeCurrent();
-    const res = await redeemCustomBubble(input);
-    if (resolveScope() === scope) {
+    return writeMyHonors(() => redeemCustomBubble(input), (res) => {
         snapshot = {
             ...snapshot,
             myHonors: snapshot.myHonors
@@ -339,10 +355,7 @@ export async function purchaseCustomBubble(input: RedeemCustomBubbleInput) {
                 }
                 : snapshot.myHonors,
         };
-        emit();
-        void Promise.all([refreshMyHonors(), refreshHonorDirectory(true)]);
-    }
-    return res;
+    });
 }
 
 export async function saveAdminCommunityConfig(patch: Partial<CommunityFeaturesConfig>): Promise<CommunityFeaturesConfig> {
@@ -498,6 +511,31 @@ export function useCustomShopCosmetic(cosmeticId: string | null | undefined): Po
     const fromDir = state.directory?.shopItems?.find((item) => item.cosmeticId === cosmeticId);
     if (fromDir) return fromDir;
     return state.myHonors?.shopItems?.find((item) => item.cosmeticId === cosmeticId) ?? null;
+}
+
+/** The skin the main chat shell wears, whichever way the server wraps it. Not checked here: the shell falls back on its own. */
+export function equippedShellSkinOf(honors: MyHonorsResponse | null | undefined): ShellSkinConfig | null {
+    const equipped = honors?.equippedShellSkin;
+    if (equipped && typeof equipped === 'object') {
+        if ('light' in equipped) return equipped;
+        if ('shellSkinConfig' in equipped) return equipped.shellSkinConfig ?? null;
+        if ('config' in equipped) return equipped.config ?? null;
+    }
+    const id = honors?.equippedShellSkinId;
+    if (!id) return null;
+    return honors?.shopItems?.find((item) => item.kind === 'shell_skin' && (item.cosmeticId === id || item.id === id))?.shellSkinConfig ?? null;
+}
+
+export const resetMainShellSkin = () => saveMyHonorCosmetics({ shellSkinId: null });
+
+/** Asks for the person's honors once per account; a server without them leaves the stock shell. */
+export function useEquippedShellSkin(): ShellSkinConfig | null {
+    const state = React.useSyncExternalStore(subscribeHonorStore, getHonorStoreSnapshot, getHonorStoreSnapshot);
+    const scopeKey = React.useSyncExternalStore(subscribeHonorStore, () => resolveScope() ?? '', () => '');
+    React.useEffect(() => {
+        if (scopeKey && !getHonorStoreSnapshot().myHonors) void refreshMyHonors();
+    }, [scopeKey]);
+    return state.communityConfig.honorsEnabled ? equippedShellSkinOf(state.myHonors) : null;
 }
 
 /** Resolves an authenticated custom shop asset URL to a cached blob URL with zero duplicate fetches. */

@@ -31,6 +31,8 @@ import { useTabPanel } from '@/hooks/useTabPanel';
 import { usePaneInset } from '@/components/lmc/settings/flatSettings';
 import * as React from 'react';
 import { UserMessageBubbleShell } from '@/components/lmc/honors/UserMessageBubbleShell';
+import { ShellSkinResetBar } from '@/components/lmc/honors/ShellSkinResetBar';
+import { refreshMyHonors } from '@/sync/useMemberHonors';
 
 type ThemePreference = 'adaptive' | 'light' | 'dark';
 type PersonalizationTab = 'assistant' | 'visual';
@@ -112,6 +114,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
     const [showUserMessageAvatar, setShowUserMessageAvatar] = useSettingMutable('showUserMessageAvatar');
     const [themePreference, setThemePreference] = useSettingMutable('themePreference');
     const personalization = useSetting('personalization');
+    React.useEffect(() => { void refreshMyHonors(); }, []);
 
     const displayBubbleColor = normalizeUserMessageBubbleColor(userMessageBubbleColor);
 
@@ -205,6 +208,8 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                         </ItemGroup>
 
                         <HolidayFramesRow zh={zh} />
+
+                        <View style={{ paddingHorizontal: inset }}><ShellSkinResetBar testID="appearance-shell-skin" /></View>
 
                         {Platform.OS === 'web' ? <PersonalizationSettings
                             onReset={() => {

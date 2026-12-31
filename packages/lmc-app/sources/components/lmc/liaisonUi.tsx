@@ -21,6 +21,7 @@ export function liaisonErrorText(error: unknown): string {
         case 'target_unavailable': return t('lmc.liaison.errOff');
         case 'target_session_not_open':
         case 'target_session_unavailable': return t('lmc.liaison.errGone');
+        case 'sensitive_proxy_query': return t('lmc.liaison.errSensitive');
         case 'already_resolved': return t('lmc.liaison.errResolved');
         case 'rate_limit':
         case 'liaison_pending_limit': return t('lmc.liaison.errRate');
@@ -44,6 +45,7 @@ export const isLiaisonOpen = (status: LiaisonRequestStatus | null | undefined) =
 
 export function liaisonAnswerLabel(source: LiaisonAnswerSource | null | undefined): string {
     switch (source) {
+        case 'ai_ooo_readonly': return t('lmc.liaison.sourceOoo');
         case 'ai_auto_readonly': return t('lmc.liaison.sourceAuto');
         case 'ai_owner_approved': return t('lmc.liaison.sourceApproved');
         case 'owner_declined': return t('lmc.liaison.statusDeclined');

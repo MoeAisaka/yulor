@@ -130,6 +130,7 @@ export function formatOutboundLiaisonReply(rec: LiaisonInboxTask): string {
     const outcome = rec.status === 'declined' ? 'declined' : rec.status === 'expired' ? 'expired' : 'answered';
     const sourceLabel = rec.status === 'expired'
         ? 'request expired'
+        : rec.answerSource === 'ai_ooo_readonly' ? 'out-of-office read-only proxy reply'
         : rec.answerSource === 'ai_auto_readonly'
             ? 'auto read-only AI reply'
             : rec.answerSource === 'ai_owner_approved'

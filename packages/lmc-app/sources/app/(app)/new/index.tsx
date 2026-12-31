@@ -29,6 +29,8 @@ import {
     type KeyPressEvent,
 } from '@/components/MultiTextInput';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { MainShellBackdrop } from '@/components/lmc/MainShellSkin';
+import { useMainShellSkin, useShellSkinVars, useShellTheme } from '@/components/lmc/shellSkinContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView, KeyboardStickyView } from 'react-native-keyboard-controller';
 import Constants from 'expo-constants';
@@ -176,6 +178,8 @@ const NATIVE_PICKER_TOP: Record<PickerType, number> = {
 const NATIVE_PICKER_ESTIMATED_HEIGHT = 264;
 const MAX_RIG_PENDING_RESULTS = 3;
 const NATIVE_COMPOSER_RESERVED_HEIGHT = 98;
+/** The column the new-session greeting and composer stand in on a desktop. */
+const HERO_WIDTH = 720;
 
 function findPreferredModeIndex<T extends { key: string }>(
     options: T[],
@@ -605,7 +609,12 @@ const NewSessionPromptAssistant = React.memo(function NewSessionPromptAssistant(
 });
 
 function NewSessionScreen() {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('canvas');
+    const skin = useMainShellSkin()?.tokens;
+    const skinCanvasRef = React.useRef<View>(null);
+    const skinComposerRef = React.useRef<View>(null);
+    useShellSkinVars(skinCanvasRef, 'canvas');
+    useShellSkinVars(skinComposerRef, 'composer');
     const safeArea = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();
     const router = useRouter();
@@ -2559,7 +2568,7 @@ function NewSessionScreen() {
     const composerPlaceholder = allEnginesWorkerOnly
         ? t('newSession.workerOnlyPlaceholder')
         : t('newSession.askAgent', { name: selectedAgent === 'codex' ? 'Codex' : agent.label });
-    const sendButtonIconColor = isNativeMobile
+    const sendButtonIconColor = skin ? (canSend || isSpawning ? skin.accentText : skin.canvasTextMuted) : isNativeMobile
         ? theme.colors.text
         : theme.dark ? (canSend || isSpawning ? '#111111' : theme.colors.textSecondary) : theme.colors.button.primary.tint;
     const sendButtonNode = (
@@ -2570,6 +2579,7 @@ function NewSessionScreen() {
                 styles.sendButton,
                 isSpawning ? styles.sendButtonActive :
                     canSend ? styles.sendButtonActive : styles.sendButtonInactive,
+                skin && (canSend || isSpawning) && { backgroundColor: skin.accent },
                 isNativeMobile && styles.mobileSendButton,
                 isNativeMobile && canSend && styles.mobileSendButtonActive,
                 isNativeMobile && !canSend && styles.mobileSendButtonInactive,
@@ -2618,7 +2628,7 @@ function NewSessionScreen() {
             onLayout={isNativeMobile
                 ? (event) => setMobileComposerHeight(event.nativeEvent.layout.height)
                 : undefined}
-            style={[styles.inputBox, isNativeMobile && styles.mobileInputBox]}
+            style={[styles.inputBox, isNativeMobile && styles.mobileInputBox, skin && { backgroundColor: skin.composerBg, borderColor: skin.composerBorder }]}
         >
             <AgentInputAttachmentStrip sessionId={uploadSessionId} images={selectedImages} onRemove={removeImage} />
             <BoundLanWorkspacePill
@@ -2798,8 +2808,9 @@ function NewSessionScreen() {
             )}
 
             {isDesktop ? (
-                <View style={styles.desktopShell}>
-                    {Platform.OS === 'web' && (
+                <View ref={skinCanvasRef} style={styles.desktopShell}>
+                    <MainShellBackdrop contentWidth={HERO_WIDTH} bottomInset={8} />
+                    {Platform.OS === 'web' && !skin && (
                         <View
                             pointerEvents="none"
                             {...({ dataSet: { yulorAmbientMist: 'true' } } as any)}
@@ -2822,7 +2833,7 @@ function NewSessionScreen() {
                         <View style={styles.heroCluster}>
                             <NewSessionHeroGreeting style={styles.desktopPromptTitle} />
                             <View ref={composerAreaRef} style={{ width: '100%' }}>
-                                {composerNode}
+                                <View ref={skinComposerRef}>{composerNode}</View>
                             </View>
                             {offlineNotice}
                             {concurrencyBannerNode}
@@ -2845,7 +2856,8 @@ function NewSessionScreen() {
                     )}
                 </View>
             ) : (
-                <View style={styles.inner}>
+                <View ref={skinCanvasRef} style={styles.inner}>
+                    <MainShellBackdrop contentWidth={layout.maxWidth} topInset={8} bottomInset={140} />
                     {activePicker && (
                         <AnimatedClickAwayBackdrop
                             exitImmediately
@@ -2890,7 +2902,7 @@ function NewSessionScreen() {
                                 </View>
                         </Pressable>
                     </ScrollView>
-                    <View style={[styles.inlineComposerWrap, styles.mobileComposerShadow]}>
+                    <View ref={skinComposerRef} style={[styles.inlineComposerWrap, styles.mobileComposerShadow]}>
                         {composerNode}
                     </View>
 
@@ -3090,7 +3102,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     heroCluster: {
         width: '100%',
-        maxWidth: 720,
+        maxWidth: HERO_WIDTH,
         gap: 24,
     },
     targetArea: {

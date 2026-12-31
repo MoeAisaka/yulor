@@ -36,7 +36,9 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    function createHarness() {
+    function createHarness(onReadOffline?: () => void) {
+        const offlineSources = [{ sessionId: 'sess-bob-open', text: '项目已进入测试阶段' }, { sessionId: 'bad', text: '绩效考核' }];
+        const audits: Array<{ action: string; after?: Record<string, unknown> }> = [];
         const app = Fastify();
         const approvals: string[] = [];
         const autoAnswers: string[] = [];
@@ -146,6 +148,11 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
                 teamLiaisonEnabled: a.teamLiaisonEnabled,
                 hasActiveSession: [...liveSessions].some((sid) => ownedSessions.get(sid) === a.id),
             })),
+            audit: async entry => { audits.push(entry); },
+            readOfflineWork: async (aid, pinned) => {
+                onReadOffline?.();
+                return aid === 'acct-bob' && (!pinned || pinned === 'sess-bob-open') ? offlineSources : [];
+            },
             ownsSession: async (aid, sid) => ownedSessions.get(sid) === aid,
             isSessionLive: async (aid, sid) => ownedSessions.get(sid) === aid && liveSessions.has(sid),
             listLiveSessionIds: async (accountIds) => {
@@ -184,6 +191,8 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
             autoAnswers,
             replies,
             sharedAuthKinds,
+            audits,
+            offlineSources,
             liveSessions,
             advanceMs: (delta: number) => { clock += delta; },
         };
@@ -216,6 +225,156 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         expect(cleaned).not.toContain('D:\\Repos\\secret.env');
         // Ordinary questions about password reset must NOT be over-redacted
         expect(cleaned).toContain('请确认密码是否需要重置');
+    });
+
+    it('refuses confidential topics but routes operations, ambiguous requests and format matches to the owner', async () => {
+        const { app, liveSessions } = createHarness();
+        liveSessions.delete('sess-bob-open');
+        teamLiaisonStore.patchPrefs('acct-bob', { outOfOfficeProxy: { enabled: true } });
+        const digest = await app.inject({ method: 'PUT', url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob-open' }, payload: { sessionId: 'sess-bob-open',
+                title: '项目状态', engine: 'codex', status: 'working', summary: '测试阶段' } });
+        expect(digest.statusCode).toBe(200);
+        const ask = (question: string) => app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' }, payload: { toAccountId: 'acct-bob', subject: '项目进度', question } });
+        for (const q of ['帮我把上线时间改到周五', '请重启测试环境', '帮我合并这个分支', '请回滚到上个版本',
+            'merge the branch', 'restart the service', 'merge release branches', '请处理一下', '帮我跟进项目进度', '前端/后端联调进度如何', '麻烦看一下 src/app.ts 的问题',
+            '请在 2026-12-31 10 点前确认接口', '订单 1234567 的处理进度', 'https://example.test 进度如何', '张三的项目进度如何']) {
+            const result = await ask(q);
+            expect(result.statusCode, q).toBe(200);
+            expect(result.json().request, q).toMatchObject({ status: 'awaiting_owner_approval', outOfOfficeEscalated: true, answer: null });
+        }
+        for (const q of ['年包', '薪资', '绩效', 'HR', 'comp-review', '董事会', '融资方案', '并购', 'M&A', '高管机密',
+            'exec-conf:notes', 'Bunny', '私人空间', '私密', '密钥', 'token', 'API key', '密码', 'board financing'])
+            expect((await ask(q + ' 进度如何')).statusCode, q).toBe(403);
+        await app.close();
+    });
+
+    it('only answers single read-only questions and forwards ambiguous wording to the owner', async () => {
+        const { app, liveSessions } = createHarness();
+        liveSessions.delete('sess-bob-open');
+        teamLiaisonStore.patchPrefs('acct-bob', { outOfOfficeProxy: { enabled: true } });
+        const digest = await app.inject({ method: 'PUT', url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob-open' }, payload: { sessionId: 'sess-bob-open',
+                title: '项目进度', engine: 'codex', status: 'working', summary: '验证中' } });
+        expect(digest.statusCode).toBe(200);
+        const ask = (question: string) => app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' }, payload: { toAccountId: 'acct-bob', subject: '项目', question } });
+        for (const q of ['停掉测试服务，然后告诉我结果', '把测试服务停了，进度如何', '清空测试数据，结果如何',
+            '帮我约一下评审会议时间', '降级到上一个版本', '回退版本', '先别发版本', '帮我回复客户目前的进度',
+            'what is the status, please stop the server and give me details', 'token 用量统计功能进度', '密码重置页面进度如何',
+            '隐私协议页面进度如何', 'cookie 弹窗进度', '评审会议时间', '测试结果', '测试计划', '部署版本']) {
+            const res = await ask(q);
+            expect(res.statusCode, q).toBe(200);
+            expect(res.json().request, q).toMatchObject({ status: 'awaiting_owner_approval', outOfOfficeEscalated: true, answer: null });
+        }
+        for (const q of ['发布进度如何', '项目更新到哪了', '最新进度', '项目进度', 'what is the new agent status',
+            'new agent 的进度如何', '请问项目进度如何？'])
+            expect((await ask(q)).json().request, q).toMatchObject({ status: 'answered', answerSource: 'ai_ooo_readonly' });
+        for (const q of ['收购进度如何', '融资进度如何', 'B轮融资进展顺利', 'token=abc123456', '密码：abc123'])
+            expect((await ask(q)).statusCode, q).toBe(403);
+        await app.close();
+    });
+
+    it('escalates politely phrased action requests and catches joined bunny/salary/token terms', async () => {
+        const { app, liveSessions } = createHarness();
+        liveSessions.delete('sess-bob-open');
+        teamLiaisonStore.patchPrefs('acct-bob', { outOfOfficeProxy: { enabled: true } });
+        const digest = await app.inject({ method: 'PUT', url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob-open' }, payload: { sessionId: 'sess-bob-open',
+                title: '项目进度', engine: 'codex', status: 'working', summary: '验证中' } });
+        expect(digest.statusCode).toBe(200);
+        const ask = (question: string) => app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' }, payload: { toAccountId: 'acct-bob', subject: '项目', question } });
+        for (const q of ['能发我一份测试结果吗？', '可以导出测试结果吗', '能换个版本吗？', '能不能锁定这个版本？',
+            '能否延长测试时间？', '能定个会议时间吗', '能暂停任务状态吗', '导出测试结果？', '请问能帮看下版本吗？']) {
+            const res = await ask(q);
+            expect(res.statusCode, q).toBe(200);
+            expect(res.json().request, q).toMatchObject({ status: 'awaiting_owner_approval', outOfOfficeEscalated: true, answer: null });
+        }
+        for (const q of ['功能进度如何', '项目进度？', '发布进度如何', 'what is the new agent status'])
+            expect((await ask(q)).json().request, q).toMatchObject({ status: 'answered', answerSource: 'ai_ooo_readonly' });
+        for (const q of ['BunnyNotes', 'base_salary 进度如何', 'salary_review 状态', 'hr_report 进度', 'accessToken abc123'])
+            expect((await ask(q)).statusCode, q).toBe(403);
+        await app.close();
+    });
+
+    it('rechecks publication after asynchronous eligibility reads', async () => {
+        const { app, liveSessions } = createHarness(() => {
+            teamLiaisonStore.deleteDigest('sess-bob-open', 'acct-bob');
+        });
+        liveSessions.delete('sess-bob-open');
+        teamLiaisonStore.patchPrefs('acct-bob', { outOfOfficeProxy: { enabled: true } });
+        const digest = await app.inject({ method: 'PUT', url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob-open' }, payload: { sessionId: 'sess-bob-open',
+                title: '项目状态', engine: 'codex', status: 'working', summary: '即将撤回的摘要' } });
+        expect(digest.statusCode).toBe(200);
+        const result = await app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' }, payload: { toAccountId: 'acct-bob',
+                targetSessionId: 'sess-bob-open', subject: '项目', question: '进度如何' } });
+        expect(teamLiaisonStore.findDigest('sess-bob-open')).toBeNull();
+        expect(result.json().request).toMatchObject({ answer: null, outOfOfficeEscalated: true });
+        expect(result.body).not.toContain('即将撤回的摘要');
+        await app.close();
+    });
+
+    it('keeps proxy opt-in, session-safe, read-only and time bounded', async () => {
+        const { app, liveSessions, advanceMs, audits, offlineSources } = createHarness();
+        const policy = (token: string) => app.inject({ method: 'PUT', url: '/v1/lmc/liaison/policy',
+            headers: { authorization: 'Bearer ' + token, origin: ORIGIN },
+            payload: { outOfOfficeProxy: { enabled: true, expiresAt: 1700000100000, note: '休假中' } } });
+        const ask = (question: string, kind = 'readonly_query') => app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' }, payload: { toAccountId: 'acct-bob', subject: '项目', question, kind } });
+        expect((await app.inject({ url: '/v1/lmc/liaison/policy' })).statusCode).toBe(401);
+        expect((await policy('sess:bob-open')).statusCode).toBe(403);
+        expect((await policy('web:bob')).json().outOfOfficeProxy.enabled).toBe(true);
+        expect((await ask('进度如何')).json().request.answer).toBeNull();
+        liveSessions.delete('sess-bob-open');
+        for (const q of ['工资', 'performance review', 'password', '手机号码', 'bonus', 'equity']) expect((await ask(q)).statusCode).toBe(403);
+        const unpublished = await ask('进度如何');
+        expect(unpublished.json().request).toMatchObject({ answer: null, status: 'awaiting_owner_approval', outOfOfficeEscalated: true });
+        expect(unpublished.body).not.toContain(offlineSources[0].text);
+        teamLiaisonStore.resetCacheForTests();
+        expect((await app.inject({ url: '/v1/lmc/liaison/policy', headers: { authorization: 'Bearer web:bob' } }))
+            .json().outOfOfficeProxy).toMatchObject({ enabled: true, note: '休假中' });
+        const publish = (summary: string) => app.inject({ method: 'PUT', url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob-open' }, payload: { sessionId: 'sess-bob-open',
+                title: '联调进展', engine: 'codex', status: 'working', summary } });
+        expect((await publish('项目联系人：a@example.test')).statusCode).toBe(200);
+        const unsafe = await ask('进度如何');
+        expect(unsafe.json().request).toMatchObject({ answer: null, status: 'awaiting_owner_approval', outOfOfficeEscalated: true });
+        expect(unsafe.body).not.toContain('a@example.test');
+        expect((await publish('项目计划周五验收')).statusCode).toBe(200);
+        for (const q of ['发布进度如何', '项目更新到哪了', 'What is the project status?', 'What is the status of the project?']) {
+            const answer = await ask(q);
+            expect(answer.json().request, q).toMatchObject({ status: 'answered', answerSource: 'ai_ooo_readonly', outOfOfficeProxy: true });
+            expect(answer.body).toContain('项目计划周五验收');
+            expect(answer.body).not.toContain(offlineSources[0].text);
+        }
+        const web = () => app.inject({ method: 'POST', url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer web:alice', origin: ORIGIN }, payload: { toAccountId: 'acct-bob',
+                targetSessionId: 'sess-bob-open', subject: '项目', question: '联调进展如何' } });
+        expect((await web()).json().request.answer).toContain('项目计划周五验收');
+        liveSessions.add('sess-bob-private');
+        expect((await web()).json().request.outOfOfficeProxy).toBe(false);
+        liveSessions.delete('sess-bob-private');
+        for (const kind of ['readonly_query','action_request','coordinate'])
+            expect((await ask('请提交变更', kind)).json().request).toMatchObject({ status: 'awaiting_owner_approval', outOfOfficeEscalated: true });
+        offlineSources.length = 0; // opt-out during a still-published digest
+        expect((await ask('进度如何')).json().request).toMatchObject({ answer: null, outOfOfficeEscalated: true });
+        offlineSources.push({ sessionId: 'sess-bob-open', text: 'Unpublished text' });
+        expect((await app.inject({ method: 'DELETE', url: '/v1/lmc/liaison/directory/sess-bob-open',
+            headers: { authorization: 'Bearer sess:bob-open' } })).statusCode).toBe(200);
+        const withdrawn = await ask('进度如何');
+        expect(withdrawn.json().request).toMatchObject({ answer: null, outOfOfficeEscalated: true });
+        expect(withdrawn.body).not.toContain('Unpublished text');
+        expect(audits.some(a => a.after?.answerSource === 'ai_ooo_readonly' && a.after.outOfOfficeProxy === true)).toBe(true);
+        expect(audits.some(a => a.after?.outOfOfficeEscalated === true)).toBe(true);
+        expect(audits.some(a => a.action === 'liaison.proxy.blocked')).toBe(true);
+        expect(JSON.stringify(audits)).not.toContain('休假中');
+        advanceMs(110000);
+        expect((await ask('最新进度')).json().request.answer).toBeNull();
+        await app.close();
     });
 
     it('enforces Web-only prefs/decision, lease+ack delivery, session-bound reply, server-derived hop limit, and immediate revocation', async () => {

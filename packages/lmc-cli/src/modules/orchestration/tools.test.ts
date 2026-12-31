@@ -44,6 +44,15 @@ describe('orchestration tools', () => {
     const taskArgs = { ...contract, sessionId: 'W', id: 'bounded', goal: 'fix', acceptance: 'test passes' };
     const hub = () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', by: 'auto', boundAt: 1 }, { sessionId: 'W2', by: 'auto', boundAt: 1 }] } } as Metadata);
 
+    it('reports the invalid dispatch field and never sends multiline commands', async () => {
+        const p = port(hub());
+        for (const sep of ['\r', '\n', '\u2028', '\u2029']) {
+            expect((await assignTask(p, { ...taskArgs, run: 'ls' + sep + 'pwd' })).text).toMatch(/run:.*line/);
+        }
+        expect((await assignTask(p, { ...taskArgs, effort: 'a b' })).text).toMatch(/effort:.*token/);
+        expect(p.mails).toHaveLength(0);
+    });
+
     it.each([['claude', 'plan'], ['codex', 'read-only']] as const)(
         'keeps %s read-only through the mission gate, task mail and worker config', async (flavor, permission_mode) => {
             const args = { ...taskArgs, goal: 'inspect', permission_mode, run: 'git status' };

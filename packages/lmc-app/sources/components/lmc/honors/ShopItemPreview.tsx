@@ -6,6 +6,7 @@ import { ILLUSTRATED_PENDANT_SPECS } from './honorIllustratedAssets';
 import { ILLUSTRATED_BUBBLE_PALETTES, SHOP_RARITY_PALETTES } from './honorFramePalettes';
 import { HonorTitleBadge } from './HonorTitleBadge';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
+import { MiniShellPreview } from './MiniShellPreview';
 import { ProfileBannerArt } from './ProfileBannerArt';
 import { UserMessageBubbleShell } from './UserMessageBubbleShell';
 import { Text } from '@/components/StyledText';
@@ -13,7 +14,7 @@ import { Typography } from '@/constants/Typography';
 
 /** The item itself at the top of a card: a worn frame, a cropped banner or a title plate. */
 export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = false }: {
-    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim' | 'titlePalette' | 'titleEffect' | 'titleIconPosition' | 'frameScale' | 'frameOffsetY'>;
+    item: Pick<PointsShopItemDef, 'kind' | 'cosmeticId' | 'rarityTag' | 'nameZh' | 'nameEn' | 'titleZh' | 'titleEn' | 'assetUrl' | 'stickerAssetUrl' | 'bubbleTint' | 'bubbleScrim' | 'titlePalette' | 'titleEffect' | 'titleIconPosition' | 'shellSkinConfig' | 'frameScale' | 'frameOffsetY'>;
     zh: boolean;
     name: string;
     avatarUrl?: string | null;
@@ -28,6 +29,9 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
         return compact
             ? <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} height={48} />
             : <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} responsive={{ aspectRatio: 15 / 4 }} />;
+    }
+    if (item.kind === 'shell_skin') {
+        return <MiniShellPreview testID="shop-shell-skin-preview" compact={compact} height={compact ? 60 : 148} config={item.shellSkinConfig} scheme={theme.dark ? 'dark' : 'light'} />;
     }
     const titleLabel = zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn;
     const compactTitle = compact || titleLabel.length >= 7;

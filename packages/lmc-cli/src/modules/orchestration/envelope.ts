@@ -98,24 +98,28 @@ const FIELD = /^([a-z]+)(?:\s{2,}|\t+|\s*:\s+|:\s*)(.*)$/i;
 export function taskRunLine(args: {
     model?: unknown; effort?: unknown; permission_mode?: unknown; run?: unknown;
     stage?: unknown; goal?: unknown; scope?: unknown; acceptance?: unknown; constraints?: unknown; deliver?: unknown;
-}, specialistLead = false): string | null {
-    for (const token of [args.model, args.effort, args.permission_mode]) {
-        if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,128}$/.test(token))) return null;
+}, specialistLead = false, reject: (reason: string) => null = () => null): string | null {
+    for (const field of ['model', 'effort', 'permission_mode'] as const) {
+        const token = args[field];
+        if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,128}$/.test(token))) return reject(field + ": expected a single valid token of 1–128 characters");
     }
     // An indented continuation is still parsed as a field header after trim.
-    for (const value of [args.stage, args.goal, args.scope, args.acceptance, args.constraints, args.deliver]) {
+    for (const field of ['stage', 'goal', 'scope', 'acceptance', 'constraints', 'deliver'] as const) {
+        const value = args[field];
         if (typeof value === 'string' && value.split(/[\r\n]/).slice(1).some(line =>
-            FIELD.exec(line.trim())?.[1].toLowerCase() === 'run')) return null;
+            FIELD.exec(line.trim())?.[1].toLowerCase() === 'run')) return reject(field + ': embedded run field');
     }
     const commands = Array.isArray(args.run) ? args.run : args.run === undefined ? [] : [args.run];
+    if (commands.some(command => typeof command !== 'string' || /[\r\n\u2028\u2029]/.test(command)))
+        return reject('run: expected a single line without line breaks');
     if (commands.some(command => typeof command !== 'string'
-        || /\b(?:permission(?:_mode|Mode)?|model|effort|worker_default)(?:\s*[=:]|\s{2,}\S)/i.test(command))) return null;
+        || /\b(?:permission(?:_mode|Mode)?|model|effort|worker_default)(?:\s*[=:]|\s{2,}\S)/i.test(command))) return reject('run: embedded configuration directive');
     const directives = [
         !specialistLead && args.permission_mode && `permission=${args.permission_mode}`,
         args.model && `model=${args.model}`, args.effort && `effort=${args.effort}`,
     ].filter(Boolean).join(' ');
     const line = [directives, specialistLead ? '' : 'worker_default=full', commands.join(' · ').trim()].filter(Boolean).join(' · ');
-    return line.length <= ENVELOPE_LIMITS.field ? line : null;
+    return line.length <= ENVELOPE_LIMITS.field ? line : reject('run: combined line exceeds ' + ENVELOPE_LIMITS.field + ' characters');
 }
 
 /** Whether this text carries an envelope head near its top — cheap, for routing. */

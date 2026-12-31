@@ -11,6 +11,7 @@ import {
     notifyCommunityPostFeatured,
     notifyCommunityPostReply,
     notifyFeedbackProgress,
+    notifyWorkshopSubmitted,
     notifyMarketplaceComment,
     notifyMarketplacePendingReview,
     notifyMarketplaceReviewOutcome,
@@ -96,6 +97,16 @@ describe('unified notifications store, service & routes', () => {
         expect(canMemberReceiveDingtalkDm('member', policy, prefs)).toBe(false);
         expect(canMemberReceiveDingtalkDm('co_admin', policy, prefs)).toBe(false);
         expect(canMemberReceiveDingtalkDm('admin', policy, prefs)).toBe(true);
+    });
+
+    it('labels new shell skin submissions in admin review messages', async () => {
+        const messages: string[] = [];
+        await notifyWorkshopSubmitted({
+            origin: ORIGIN, deliverWebPush: async () => {},
+            listAdmins: async () => [{ accountId: 'admin', role: 'admin', dingtalkUserId: 'dt_admin' }],
+            deliverDingtalkDm: async ({ text }) => { messages.push(text); return true; },
+        }, { creatorAccountId: 'author', creatorName: 'Member', itemName: 'Sky', kind: 'shell_skin' });
+        expect(messages[0]).toContain('Sky（主界面皮肤）');
     });
 
     it('delivers all 6 governance/member flows and respects actor exclusion & switches', async () => {

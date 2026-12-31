@@ -6,9 +6,9 @@ import { sync } from './sync';
 
 export type LiaisonRequestKind = 'readonly_query' | 'coordinate';
 export type LiaisonRequestStatus = 'pending_auto' | 'awaiting_owner_approval' | 'approved_for_ai' | 'answered' | 'declined' | 'expired';
-export type LiaisonAnswerSource = 'ai_auto_readonly' | 'ai_owner_approved' | 'owner_manual' | 'owner_declined';
+export type LiaisonAnswerSource = 'ai_ooo_readonly' | 'ai_auto_readonly' | 'ai_owner_approved' | 'owner_manual' | 'owner_declined';
 export type LiaisonDecision = 'approve_ai' | 'manual_reply' | 'decline';
-export type LiaisonRouting = 'auto_readonly_dispatched' | 'awaiting_owner_confirmation' | 'target_offline_or_manual_approval';
+export type LiaisonRouting = 'ai_ooo_readonly' | 'auto_readonly_dispatched' | 'awaiting_owner_confirmation' | 'target_offline_or_manual_approval';
 export type OpenWorkStatus = 'working' | 'idle' | 'offline';
 
 export interface LiaisonPrefs {
@@ -56,6 +56,18 @@ export interface LiaisonRequest {
     createdAt: number;
     updatedAt: number;
     resolvedAt: number | null;
+    /** Came while the person's out-of-office proxy was on; absent on an older server. */
+    outOfOfficeProxy?: boolean;
+    /** The proxy did not answer and left it to the person. */
+    outOfOfficeEscalated?: boolean;
+}
+
+/** Read-only answers from work summaries while the person is away. */
+export interface OutOfOfficeProxy {
+    enabled: boolean;
+    /** Null or absent for no end. */
+    expiresAt?: number | null;
+    note?: string;
 }
 
 export interface OpenWorkItem {
@@ -97,6 +109,24 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 
 export const fetchLiaisonPrefs = () => accountRequest<LiaisonPrefsResponse>(`${LIAISON_BASE}/prefs`);
 export const patchLiaisonPrefs = (patch: LiaisonPrefsPatch) => accountRequest<LiaisonPrefsResponse>(`${LIAISON_BASE}/prefs`, json('PATCH', patch));
+
+export const OUT_OF_OFFICE_NOTE_MAX = 200;
+export const fetchLiaisonPolicy = () => accountRequest<{ outOfOfficeProxy?: OutOfOfficeProxy | null }>(`${LIAISON_BASE}/policy`);
+/** Changes the proxy and nothing else in the policy; answers with what the server kept. */
+export async function putOutOfOfficeProxy(outOfOfficeProxy: OutOfOfficeProxy): Promise<OutOfOfficeProxy> {
+    const saved = await accountRequest<{ outOfOfficeProxy?: OutOfOfficeProxy | null }>(`${LIAISON_BASE}/policy`, json('PUT', { outOfOfficeProxy }));
+    return saved.outOfOfficeProxy ?? outOfOfficeProxy;
+}
+/** A server from before the proxy has no such address. */
+export const isLiaisonPolicyUnsupported = (error: unknown) => {
+    const { status, code } = (error ?? {}) as { status?: number; code?: string };
+    return status === 405 || (status === 404 && !code);
+};
+export const isOutOfOfficeActive = (proxy: OutOfOfficeProxy | null | undefined, now: number) =>
+    proxy?.enabled === true && (proxy.expiresAt == null || proxy.expiresAt > now);
+/** Asked while the person was away, whether the proxy answered or passed it on. */
+export const isOutOfOfficeRequest = (request: Pick<LiaisonRequest, 'answerSource' | 'outOfOfficeProxy' | 'outOfOfficeEscalated'>) =>
+    request.answerSource === 'ai_ooo_readonly' || request.outOfOfficeProxy === true || request.outOfOfficeEscalated === true;
 
 export function fetchLiaisonDirectory(options?: { q?: string; department?: string }, signal?: AbortSignal) {
     const params = new URLSearchParams();

@@ -1,4 +1,5 @@
 import * as apiAccounts from './apiAccounts';
+import type { ShellSkinConfig } from '@/utils/lmc/shellSkin';
 
 const { accountRequest } = apiAccounts;
 
@@ -204,7 +205,7 @@ export type SpecialMedalIcon = (typeof SPECIAL_MEDAL_ICONS)[number];
 
 export type AchievementCategory = 'usage' | 'knowledge' | 'ecosystem' | 'prestige';
 export type AchievementMetal = 'bronze' | 'silver' | 'gold';
-export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble';
+export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble' | 'shell_skin';
 
 export interface CommunityFeaturesConfig {
     leaderboardEnabled: boolean;
@@ -310,6 +311,8 @@ export interface PointsShopItemDef {
     titlePalette?: TitlePalette | null;
     titleEffect?: TitleEffect | null;
     titleIconPosition?: TitleIconPosition | null;
+    /** Main shell skins only. */
+    shellSkinConfig?: ShellSkinConfig | null;
     hidden?: boolean;
     sortOrder?: number;
     createdAt?: number;
@@ -350,6 +353,7 @@ export interface WorkshopRevisionSnapshotView {
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
+    shellSkinConfig?: ShellSkinConfig;
 }
 
 export interface WorkshopPendingRevisionView extends WorkshopRevisionSnapshotView {
@@ -403,6 +407,8 @@ export interface WorkshopRulesSummary {
         banner: { cost: number; royaltyPerSale: number };
         title: { cost: number; royaltyPerSale: number };
         bubble: { cost: number; royaltyPerSale: number };
+        /** Absent on a server that does not sell shell skins. */
+        shell_skin?: { cost: number; royaltyPerSale: number };
     };
     limits: {
         maxItemsPerCreator: number;
@@ -675,6 +681,9 @@ export interface MyHonorsResponse {
     totalMembers: number;
     wallet: MemberPointsWallet;
     cosmetics: ResolvedMemberCosmetics;
+    /** The shop item whose skin the main chat shell wears; both are absent on a server without skins. */
+    equippedShellSkinId?: string | null;
+    equippedShellSkin?: ShellSkinConfig | { config: ShellSkinConfig } | { shellSkinConfig: ShellSkinConfig } | null;
     customSlots?: MyHonorCustomSlots;
     achievements: MyHonorAchievementItem[];
     specialMedals: MyHonorSpecialMedalItem[];
@@ -732,6 +741,8 @@ export interface UpdateMyCosmeticsInput {
     titleId?: string | null;
     bannerId?: string | null;
     bubbleId?: string | null;
+    /** Null goes back to the stock shell. */
+    shellSkinId?: string | null;
 }
 
 export interface CreateSpecialMedalInput {
@@ -820,6 +831,7 @@ export interface CreateCustomShopItemInput {
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
+    shellSkinConfig?: ShellSkinConfig;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
@@ -844,6 +856,7 @@ export interface UpdateCustomShopItemInput {
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
+    shellSkinConfig?: ShellSkinConfig;
     hidden?: boolean;
     sortOrder?: number;
     image?: ShopAssetUploadInput | null;
@@ -1314,6 +1327,29 @@ export async function adminDeleteCustomShopItem(
             signal: AbortSignal.timeout(15_000),
         },
     );
+}
+
+export interface SubmitWorkshopItemInput {
+    kind: PointsShopItemKind;
+    nameZh: string;
+    nameEn?: string;
+    descriptionZh?: string;
+    descriptionEn?: string;
+    changeNote?: string;
+    shellSkinConfig?: ShellSkinConfig;
+    /** For a shell skin: the picture behind the chat. */
+    image?: ShopAssetUploadInput | null;
+    /** For a shell skin: the sticker in the corner. */
+    stickerImage?: ShopAssetUploadInput | null;
+}
+
+/** Sends a member's own item to the workshop, where it waits for an administrator. */
+export async function submitWorkshopItem(input: SubmitWorkshopItemInput): Promise<{ success: boolean; item: PointsShopItemDef }> {
+    return accountRequest<{ success: boolean; item: PointsShopItemDef }>('/v1/lmc/honors/workshop/items', {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal: AbortSignal.timeout(30_000),
+    });
 }
 
 export async function fetchMyWorkshop(): Promise<MyWorkshopResponse> {

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.234` · `Agent 1.2.374`** — Los especialistas pueden usar herramientas autorizadas para una sola tarea. Los chats de DingTalk muestran el progreso y permiten recibir archivos e informes adaptados al móvil.
+> **`v2.10.235` · `Agent 1.2.375`** — Personaliza el chat en el taller. Durante tu ausencia, tu IA puede responder a partir de resúmenes de trabajo. Elige de qué chats puede aprender un especialista.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

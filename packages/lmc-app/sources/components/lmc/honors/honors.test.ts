@@ -28,7 +28,8 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pre
 vi.mock('@/components/ImagePreviewModal', () => ({ openImagePreview: spies.zoomImage }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en' }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', t: (key: string, params?: object) => key.split('.').pop() + (params ? `:${Object.values(params).join()}` : '') }));
+vi.mock('./ShellSkinCreatorDialog', () => ({ openShellSkinCreator: vi.fn() }));
 vi.mock('@/modal', () => ({ Modal: { show: spies.show } }));
 vi.mock('@/components/ui/tokens', () => ({
     lmcElevation: () => ({}),

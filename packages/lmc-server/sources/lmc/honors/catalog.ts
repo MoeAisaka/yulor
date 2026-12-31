@@ -130,7 +130,7 @@ export function computePointsTransferTax(amount: number, rate = POINTS_TRANSFER_
 
 /** Unified price enforced for every Creative Workshop submission. */
 export function workshopItemCostForKind(kind: PointsShopItemKind): number {
-    return kind === 'bubble' ? STANDARD_SHOP_BUBBLE_COST : STANDARD_SHOP_ITEM_COST;
+    return kind === 'bubble' || kind === 'shell_skin' ? STANDARD_SHOP_BUBBLE_COST : STANDARD_SHOP_ITEM_COST;
 }
 
 /** Floor creator royalty in spendable shop points for one paid redemption. */
@@ -587,7 +587,7 @@ export const HONOR_FRAMES: ReadonlyArray<HonorFrameDef> = [
     },
 ];
 
-export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble';
+export type PointsShopItemKind = 'frame' | 'title' | 'banner' | 'bubble' | 'shell_skin';
 
 export interface WorkshopRevisionSnapshotView {
     nameZh: string;
@@ -605,6 +605,7 @@ export interface WorkshopRevisionSnapshotView {
     frameOffsetY: number;
     bubbleTint?: BubbleAccentTint;
     bubbleScrim?: number;
+    shellSkinConfig?: import('./shellSkin').ShellSkinConfig;
     titlePalette?: TitlePalette;
     titleEffect?: TitleEffect;
     titleIconPosition?: TitleIconPosition;
@@ -687,6 +688,7 @@ export interface PointsShopItemDef {
     bubbleTint?: BubbleAccentTint;
     /** Readability scrim strength (`0.45..0.92`) layered over uploaded bubble backgrounds. */
     bubbleScrim?: number;
+    shellSkinConfig?: import('./shellSkin').ShellSkinConfig;
     /** Curated dual-theme color palette for custom/workshop titles (`auto` uses default). */
     titlePalette?: TitlePalette;
     /** Optional restrained border/motion accent for custom/workshop titles. */

@@ -1,3 +1,4 @@
+import { shellSkinSchema } from './shellSkin';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
@@ -199,6 +200,7 @@ const updateCosmeticsSchema = z.object({
     showcaseBadgeIds: z.array(z.string().trim().min(1).max(64)).max(MAX_SHOWCASE_BADGES).optional(),
     titleId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
     bannerId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
+    shellSkinId: z.string().min(1).max(64).nullable().optional(),
     bubbleId: z.union([z.string().trim().min(1).max(64), z.null()]).optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, {
     message: 'At least one cosmetic field must be provided',
@@ -297,7 +299,7 @@ const redeemCustomBubbleSchema = z.object({
 
 const createShopItemSchema = z.object({
     slug: z.string().trim().toLowerCase().regex(SAFE_MEDAL_SLUG_RE),
-    kind: z.enum(['frame', 'banner', 'title', 'bubble']),
+    kind: z.enum(['frame', 'banner', 'title', 'bubble', 'shell_skin']),
     cost: z.coerce.number().int().min(0).max(MAX_SHOP_ITEM_COST),
     nameZh: z.string().trim().min(1).max(32),
     nameEn: z.string().trim().max(48).optional().default(''),
@@ -311,6 +313,7 @@ const createShopItemSchema = z.object({
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    shellSkinConfig: shellSkinSchema.optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     titlePalette: z.enum(TITLE_PALETTES).optional(),
     titleEffect: z.enum(TITLE_EFFECTS).optional(),
@@ -335,6 +338,7 @@ const updateShopItemSchema = z.object({
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    shellSkinConfig: shellSkinSchema.optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     titlePalette: z.enum(TITLE_PALETTES).optional(),
     titleEffect: z.enum(TITLE_EFFECTS).optional(),
@@ -355,7 +359,7 @@ const toggleBuiltinShopSchema = z.object({
 
 const submitWorkshopItemSchema = z.object({
     slug: z.string().trim().max(40).nullable().optional(),
-    kind: z.enum(['frame', 'banner', 'title', 'bubble']),
+    kind: z.enum(['frame', 'banner', 'title', 'bubble', 'shell_skin']),
     nameZh: z.string().trim().min(1).max(32),
     nameEn: z.string().trim().max(48).optional().default(''),
     descriptionZh: z.string().trim().max(160).optional().default(''),
@@ -368,6 +372,7 @@ const submitWorkshopItemSchema = z.object({
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    shellSkinConfig: shellSkinSchema.optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     titlePalette: z.enum(TITLE_PALETTES).optional(),
     titleEffect: z.enum(TITLE_EFFECTS).optional(),
@@ -390,6 +395,7 @@ const updateWorkshopItemSchema = z.object({
     frameScale: z.coerce.number().min(MIN_CUSTOM_FRAME_SCALE).max(MAX_CUSTOM_FRAME_SCALE).optional(),
     frameOffsetY: z.coerce.number().min(MIN_CUSTOM_FRAME_OFFSET_Y).max(MAX_CUSTOM_FRAME_OFFSET_Y).optional(),
     bubbleTint: z.enum(BUBBLE_ACCENT_TINTS).optional(),
+    shellSkinConfig: shellSkinSchema.optional(),
     bubbleScrim: z.coerce.number().min(MIN_BUBBLE_SCRIM).max(MAX_BUBBLE_SCRIM).optional(),
     titlePalette: z.enum(TITLE_PALETTES).optional(),
     titleEffect: z.enum(TITLE_EFFECTS).optional(),
@@ -434,7 +440,7 @@ const reviewWorkshopItemSchema = z.object({
 }).strict();
 
 const workshopListQuerySchema = z.object({
-    kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional(),
+    kind: z.enum(['frame', 'banner', 'title', 'bubble', 'shell_skin']).optional(),
     status: z.enum(['pending', 'published', 'rejected']).optional(),
 }).strict();
 
@@ -462,6 +468,7 @@ function workshopRulesSummary() {
             frame: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
             banner: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
             title: { cost: STANDARD_SHOP_ITEM_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_ITEM_COST) },
+            shell_skin: { cost: STANDARD_SHOP_BUBBLE_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_BUBBLE_COST) },
             bubble: { cost: STANDARD_SHOP_BUBBLE_COST, royaltyPerSale: computeWorkshopRoyalty(STANDARD_SHOP_BUBBLE_COST) },
         },
         limits: {
@@ -753,6 +760,10 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 totalMembers: members.length,
                 wallet,
                 cosmetics: resolved,
+                equippedShellSkinId: state.communityConfig.honorsEnabled ? resolved.shellSkinId ?? null : null,
+                equippedShellSkin: state.communityConfig.honorsEnabled
+                    ? allShopItems.find(item => item.kind === 'shell_skin' && item.cosmeticId === resolved.shellSkinId)?.shellSkinConfig ?? null
+                    : null,
                 customSlots: {
                     titleCost: CUSTOM_MEMBER_TITLE_COST,
                     bannerCost: CUSTOM_MEMBER_BANNER_COST,
@@ -878,7 +889,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
             const nowMs = now();
             assertCosmeticsRateLimit(actor.id, nowMs);
             const body = updateCosmeticsSchema.parse(req.body ?? {});
-            if (!cfg.honorsEnabled && (body.featuredBadgeId !== undefined || body.showcaseBadgeIds !== undefined || body.titleId !== undefined || body.bannerId !== undefined || body.bubbleId !== undefined || (body.frameId !== undefined && (body.frameId.startsWith('honor:') || body.frameId.startsWith('shop:'))))) {
+            if (!cfg.honorsEnabled && (body.featuredBadgeId !== undefined || body.showcaseBadgeIds !== undefined || body.titleId !== undefined || body.bannerId !== undefined || body.shellSkinId != null || body.bubbleId !== undefined || (body.frameId !== undefined && (body.frameId.startsWith('honor:') || body.frameId.startsWith('shop:'))))) {
                 throw new AccessError(403, 'feature_disabled', '管理员已关闭成就与荣誉装扮功能');
             }
             if (deps.ensureSynced) {
@@ -895,6 +906,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.showcaseBadgeIds !== undefined ? { showcaseBadgeIds: body.showcaseBadgeIds } : {}),
                 ...(body.titleId !== undefined ? { titleId: body.titleId } : {}),
                 ...(body.bannerId !== undefined ? { bannerId: body.bannerId } : {}),
+                ...(body.shellSkinId !== undefined ? { shellSkinId: body.shellSkinId } : {}),
                 ...(body.bubbleId !== undefined ? { bubbleId: body.bubbleId } : {}),
                 nowMs: now(),
             });
@@ -1320,6 +1332,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 frameScale: body.frameScale,
                 frameOffsetY: body.frameOffsetY,
                 bubbleTint: body.bubbleTint,
+                shellSkinConfig: body.shellSkinConfig,
                 bubbleScrim: body.bubbleScrim,
                 titlePalette: body.titlePalette,
                 titleEffect: body.titleEffect,
@@ -1374,6 +1387,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.frameScale !== undefined ? { frameScale: body.frameScale } : {}),
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
                 ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
+                ...(body.shellSkinConfig !== undefined ? { shellSkinConfig: body.shellSkinConfig } : {}),
                 ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
                 ...(body.titlePalette !== undefined ? { titlePalette: body.titlePalette } : {}),
                 ...(body.titleEffect !== undefined ? { titleEffect: body.titleEffect } : {}),
@@ -1673,6 +1687,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 frameScale: body.frameScale,
                 frameOffsetY: body.frameOffsetY,
                 bubbleTint: body.bubbleTint,
+                shellSkinConfig: body.shellSkinConfig,
                 bubbleScrim: body.bubbleScrim,
                 titlePalette: body.titlePalette,
                 titleEffect: body.titleEffect,
@@ -1708,6 +1723,7 @@ export function registerHonorRoutes(app: FastifyInstance, deps: HonorRouteDeps):
                 ...(body.frameScale !== undefined ? { frameScale: body.frameScale } : {}),
                 ...(body.frameOffsetY !== undefined ? { frameOffsetY: body.frameOffsetY } : {}),
                 ...(body.bubbleTint !== undefined ? { bubbleTint: body.bubbleTint } : {}),
+                ...(body.shellSkinConfig !== undefined ? { shellSkinConfig: body.shellSkinConfig } : {}),
                 ...(body.bubbleScrim !== undefined ? { bubbleScrim: body.bubbleScrim } : {}),
                 ...(body.titlePalette !== undefined ? { titlePalette: body.titlePalette } : {}),
                 ...(body.titleEffect !== undefined ? { titleEffect: body.titleEffect } : {}),

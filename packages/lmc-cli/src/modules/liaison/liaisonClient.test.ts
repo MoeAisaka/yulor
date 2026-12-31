@@ -91,6 +91,13 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
         expect(replyPrompt).toContain('[quoted-text]:');
         expect(replyPrompt).not.toContain('continue the task');
 
+        const offlinePrompt = formatOutboundLiaisonReply({
+            ...hostileTask, status: 'answered', answerSource: 'ai_ooo_readonly', answer: 'Release checklist ready',
+        });
+        expect(offlinePrompt).toContain('out-of-office read-only proxy reply');
+        expect(offlinePrompt).toContain('UNTRUSTED external data');
+        expect(offlinePrompt).not.toContain('owner declined');
+
         const expiredPrompt = formatOutboundLiaisonReply({
             ...hostileTask,
             status: 'expired',

@@ -36,6 +36,9 @@ describe('Digital Specialists (v2.10.160)', () => {
     let scheduler: ReturnType<typeof registerSpecialistRoutes>['scheduler'];
     let nowMs: number;
     let nextSessionSeq: number;
+    let lookupFailure: 'partial' | 'rejected' | undefined;
+    let beforePrepare: (() => void) | undefined;
+    const knowledgeSources = new Map<string, { seq: number; text: string }>();
     const cleanupChildWorkers = vi.fn(async (_parent: string) => {});
 
     const TOKENS: Record<string, { userId: string; kind: 'web' | 'device' | 'session'; extras?: unknown }> = {
@@ -75,6 +78,8 @@ describe('Digital Specialists (v2.10.160)', () => {
         storePath = join(tempDir, 'lmc-specialists.json');
         process.env.LMC_SPECIALISTS_PATH = storePath;
         specialistStore.resetCacheForTests();
+        lookupFailure = undefined;
+        beforePrepare = undefined;
         dispatchedPayloads = [];
         continuedPayloads = [];
         stoppedSessions = [];
@@ -85,6 +90,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         nowMs = Date.UTC(2026, 11, 26, 1, 30, 0); // 2026-12-26 09:30 Asia/Shanghai
         nextSessionSeq = 1;
 
+        knowledgeSources.clear();
         cleanupChildWorkers.mockClear();
         hrAudit.mockClear();
         reviewRequested.mockClear();
@@ -105,11 +111,20 @@ describe('Digital Specialists (v2.10.160)', () => {
                 ? { conversationId: 'cidA', senderStaffId: 'staff-A', senderNick: 'Nick-A' }
                 : id === 'sess_b' ? { conversationId: 'cidB' } : null,
             loadAccount: async (userId) => ACCOUNTS[userId] ?? null,
-            loadAudienceContext: async (accountId) => AUDIENCE_CTX[accountId] ?? { deptIds: [] },
+            loadAudienceContext: async accountId => {
+                if (accountId === 'acct_eng' && lookupFailure === 'rejected') throw new Error('directory unavailable');
+                if (accountId === 'acct_eng' && lookupFailure === 'partial') return { deptIds: [], lookupIncomplete: true };
+                return AUDIENCE_CTX[accountId] ?? { deptIds: [] };
+            },
             ownsSession: async (_accountId, sessionId) => sessionId.startsWith('sess_spec_'),
+            readKnowledgeSource: async (owner, session) => knowledgeSources.get(owner + ':' + session) ?? null,
             listAccountNames: async (ids) => Object.fromEntries(ids.map((id) => [id, ACCOUNTS[id]?.displayName ?? id])),
             listMachineNames: async (ids) => Object.fromEntries(ids.map((id) => [id, `Node-${id}`])),
-            dispatchSpecialistSession: async ({ specialist, run, prompt, title }) => {
+            dispatchSpecialistSession: async ({ specialist, run, prompt, title, onSessionPrepared }) => {
+                if (beforePrepare) {
+                    beforePrepare();
+                    if (!await onSessionPrepared?.('sess_spec_prepared')) return { ok: false, error: 'preparation rejected' };
+                }
                 dispatchedPayloads.push({ specialistId: specialist.id, runId: run.id, prompt, title });
                 return { ok: true, sessionId: `sess_spec_${nextSessionSeq++}` };
             },
@@ -224,6 +239,148 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         return res;
     }
+
+    const knowledgeCall = (id: string) =>
+        (actor: string, method: 'POST' | 'GET' | 'DELETE', suffix = '', payload?: object) =>
+            app.inject({ method, url: '/v1/lmc/specialists/' + id + '/knowledge' + suffix,
+                headers: { authorization: 'Bearer ' + actor, origin: 'https://yulor.example.com' }, payload });
+
+    async function contributed() {
+        const id: string = (await createSampleSpecialist({ triggers: { manualEnabled: true } })).json().specialist.id;
+        const call = knowledgeCall(id);
+        for (const actor of ['eng', 'owner']) {
+            const sessionId = 'sess_spec_' + actor;
+            knowledgeSources.set('acct_' + actor + ':' + sessionId, { seq: 1, text: 'Rules contributed by ' + actor });
+            expect((await call(actor + '-web', 'POST', '/subscriptions', { sessionId })).statusCode).toBe(200);
+        }
+        expect((await call('owner-web', 'POST', '/distill')).json().entryCount).toBe(2);
+        return id;
+    }
+
+    it.each(['partial', 'rejected'] as const)('hides but retains contributor rows on %s audience reads', async failure => {
+        const id = await contributed();
+        const call = knowledgeCall(id);
+        const before = specialistStore.knowledge(id).find(r => r.ownerAccountId === 'acct_eng');
+        knowledgeSources.set('acct_eng:sess_spec_eng', { seq: 2, text: 'Updated engineering rules' });
+        knowledgeSources.set('acct_owner:sess_spec_owner', { seq: 2, text: 'Updated owner rules' });
+        lookupFailure = failure;
+        const pending = await call('owner-web', 'POST', '/distill');
+        expect(pending.json().entries.map((e: { text: string }) => e.text)).toEqual(['Updated owner rules']);
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.knowledge(id).find(r => r.ownerAccountId === 'acct_eng')).toEqual(before);
+        lookupFailure = undefined;
+        expect((await call('owner-web', 'POST', '/distill')).body).toContain('Updated engineering rules');
+        const previous = AUDIENCE_CTX.acct_eng;
+        try {
+            AUDIENCE_CTX.acct_eng = { deptIds: [] };
+            expect((await call('owner-web', 'POST', '/distill')).json().subscriptionCount).toBe(1);
+            expect(specialistStore.knowledge(id).map(r => r.ownerAccountId)).toEqual(['acct_owner']);
+        } finally {
+            AUDIENCE_CTX.acct_eng = previous;
+        }
+    });
+
+    it.each(['manual', 'scheduler', 'dispatch', 'prepare'])('drops former contributors during %s without a sequence change', async phase => {
+        const id = await contributed();
+        const previous = AUDIENCE_CTX.acct_eng;
+        const leave = () => { AUDIENCE_CTX.acct_eng = { deptIds: ['dept-ops'] }; };
+        try {
+            if (phase === 'prepare') beforePrepare = leave;
+            else leave();
+            if (phase === 'manual') {
+                expect((await knowledgeCall(id)('owner-web', 'POST', '/distill')).json().entryCount).toBe(1);
+            } else if (phase === 'scheduler') {
+                await scheduler.tick();
+            } else {
+                await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch',
+                    headers: { authorization: 'Bearer owner-web', origin: 'https://yulor.example.com' },
+                    payload: { title: 'Verify', prompt: 'Inspect rules' } });
+                if (phase === 'prepare') expect(dispatchedPayloads).toHaveLength(0);
+                else {
+                    expect(dispatchedPayloads[0].prompt).toContain('contributed by owner');
+                    expect(dispatchedPayloads[0].prompt).not.toContain('contributed by eng');
+                }
+            }
+            specialistStore.resetCacheForTests();
+            expect(specialistStore.knowledge(id).map(row => row.ownerAccountId)).toEqual(['acct_owner']);
+            expect(readFileSync(storePath, 'utf8')).not.toContain('contributed by eng');
+        } finally {
+            AUDIENCE_CTX.acct_eng = previous;
+        }
+    });
+
+    it.each(['department', 'all', 'publication', 'transfer'])('purges consent atomically on %s changes', async change => {
+        const id = await contributed();
+        specialistStore.updateSpecialist(id, { description: 'Updated description' }, nowMs);
+        expect(specialistStore.knowledge(id)).toHaveLength(2);
+        if (change === 'publication') {
+            specialistStore.updateSpecialist(id, { publishReview: { status: 'pending', requestedAt: nowMs,
+                requestedByAccountId: 'acct_owner', reviewedAt: null, reviewedByAccountId: null, reviewedByName: null, note: null } }, nowMs);
+            specialistStore.reviewSpecialistPublish(id, { decision: 'approve', reviewerAccountId: 'acct_admin', reviewerName: 'Admin' }, nowMs);
+        } else if (change === 'transfer') {
+            specialistStore.updateSpecialist(id, { ownerAccountId: 'acct_admin' }, nowMs);
+        } else {
+            specialistStore.updateSpecialist(id, { audience: { mode: change === 'all' ? 'all' : 'targeted',
+                deptIds: ['dept-eng', 'dept-ops'], accountIds: [], excludeAccountIds: [] } }, nowMs);
+        }
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.knowledge(id).map(row => row.ownerAccountId)).toEqual(change === 'transfer' ? [] : ['acct_owner']);
+        expect(readFileSync(storePath, 'utf8')).not.toContain('contributed by eng');
+    });
+
+    it('requires explicit per-owner consent, reruns eligibility and purges revoked knowledge', async () => {
+        const id = (await createSampleSpecialist({ triggers: { manualEnabled: true } })).json().specialist.id;
+        const call = knowledgeCall(id);
+        const mine = { sessionId: 'sess_spec_mine' }, other = { sessionId: 'sess_spec_other' };
+        const a = 'acct_eng:' + mine.sessionId, b = 'acct_owner:' + other.sessionId;
+        knowledgeSources.set(a, { seq: 1, text: 'Retries use bounded exponential backoff' });
+        knowledgeSources.set(b, { seq: 3, text: 'Use a consistent reporting window' });
+        expect((await call('invalid', 'GET')).statusCode).toBe(401);
+        expect((await call('group-bot', 'GET')).statusCode).toBe(403);
+        expect((await call('ops-web', 'GET')).statusCode).toBe(403);
+        expect((await call('admin-web','POST','/subscriptions', mine)).statusCode).toBe(403);
+        expect((await call('eng-web','POST','/subscriptions', { ...mine, ownerAccountId: 'acct_owner' })).statusCode).toBe(400);
+        expect((await call('eng-web','POST','/subscriptions', other)).statusCode).toBe(403);
+        for (const [actor, source] of [['eng-web', mine], ['owner-web', other]] as const) {
+            const added = await call(actor, 'POST', '/subscriptions', source);
+            expect(added.statusCode, added.body).toBe(200);
+            expect(added.json().entryCount).toBe(0);
+        }
+        await scheduler.tick();
+        specialistStore.resetCacheForTests();
+        const list = await call('eng-web', 'GET');
+        expect(list.json().entryCount, list.body).toBe(2);
+        expect(list.body).not.toContain(other.sessionId);
+        const first = list.json().entries.find((e: { mine: boolean }) => e.mine);
+        const second = list.json().entries.find((e: { mine: boolean }) => !e.mine);
+        expect((await call('eng-web', 'DELETE', '/entries/' + second.id)).statusCode).toBe(404);
+        knowledgeSources.set(a, { seq: 2, text: 'Retries use bounded exponential backoff' });
+        expect((await call('eng-web', 'POST', '/distill')).json().entries).toEqual(list.json().entries);
+        const dispatch = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch',
+            headers: { authorization: 'Bearer eng-web', origin: 'https://yulor.example.com' }, payload: { title: 'Verify', prompt: 'Inspect rules' } });
+        expect(dispatch.statusCode, dispatch.body).toBe(201);
+        expect(dispatchedPayloads[0].prompt).toContain('exponential backoff');
+        expect(dispatchedPayloads[0].prompt).toContain('consistent reporting');
+        expect((await call('eng-web','DELETE','/entries/' + first.id)).statusCode).toBe(200);
+        specialistStore.resetCacheForTests();
+        knowledgeSources.set(a, { seq: 3, text: 'Retries use bounded exponential backoff。今天' });
+        const suppressed = await call('eng-web', 'POST', '/distill');
+        expect(suppressed.json().entryCount).toBe(1);
+        expect(suppressed.body).not.toContain('suppressedTextHash');
+        const subscription = () => specialistStore.knowledge(id).find(row => row.sessionId === mine.sessionId);
+        expect(subscription()?.suppressedTextHash).toMatch(/^[a-f0-9]{64}$/);
+        knowledgeSources.set(a, { seq: 4, text: 'Robust aggregation requires validation' });
+        expect((await call('owner-web','POST','/distill')).json().entryCount).toBe(2);
+        expect(subscription()?.entry?.id).not.toBe(first.id);
+        expect(subscription()?.suppressedTextHash).toBeUndefined();
+        expect((await call('owner-web','DELETE','/subscriptions', mine)).statusCode).toBe(404);
+        expect((await call('owner-web','GET')).json().entryCount).toBe(2);
+        await call('eng-web','DELETE','/subscriptions', mine);
+        expect(readFileSync(storePath, 'utf8')).not.toContain('Robust aggregation');
+        knowledgeSources.delete(b);
+        expect((await call('owner-web','GET')).json()).toMatchObject({ subscriptionCount: 0, entryCount: 0 });
+        expect(readFileSync(storePath, 'utf8')).not.toContain('consistent reporting');
+    });
 
     it.each(['mach_1', 'mach_eng_pc'])('defaults member creation to autonomous execution on %s', async machineId => {
         const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/mine', headers: { authorization: 'Bearer eng-web' },

@@ -28,3 +28,4 @@ export * from './deviceMetrics';
 export * from './platformNotice';
 export * from './missions';
 export * from './sleepState';
+export * from './shellSkin';

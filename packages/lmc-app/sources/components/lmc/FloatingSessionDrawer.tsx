@@ -11,7 +11,8 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { overlayHeight, readOverlayViewport, subscribeOverlayViewport } from '@/utils/browserLayoutViewport';
 import { useKeyboardState } from 'react-native-keyboard-controller';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { useShellSkinVars, useShellTheme } from './shellSkinContext';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { DeviceEngineSessionList } from './DeviceEngineSessionList';
@@ -110,7 +111,7 @@ export const FloatingSessionDrawer = React.memo(() => {
     const height = viewport ? overlayHeight(visualHeight, viewport.layoutHeight, viewport.editing) : visualHeight;
     const insets = useSafeAreaInsets();
     const keyboard = useKeyboardState();
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const panelRef = React.useRef<View>(null);
     const panelWidth = Math.min(DRAWER_MAX_WIDTH, width - DRAWER_MARGIN * 2 - 40);
     const top = Math.max(insets.top, 12) + 40;
@@ -151,6 +152,7 @@ export const FloatingSessionDrawer = React.memo(() => {
             frozenGeometryRef.current = null;
         }
     }, [mounted, open]);
+    useShellSkinVars(panelRef, 'sidebar', mounted);
 
     const close = React.useCallback(() => setOpen(false), [setOpen]);
     const swipeClose = React.useMemo(() => Gesture.Pan()

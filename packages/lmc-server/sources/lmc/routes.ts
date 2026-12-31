@@ -1,3 +1,4 @@
+import { excludedWorkTag, workSummary } from './liaison/workSafety';
 import { readableSource } from './specialists/inheritance';
 import { getActiveGroupSpeakerAccountId, hasLiveGroupSpeaker } from './access/dingtalk/botTurnAttribution';
 import { businessSummary } from './specialists/boundContext';
@@ -3971,7 +3972,24 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     });
+    // Both opt-in features consume sealed session summaries only. Never read the transcript.
+    const workFields = { id: true, tag: true, seq: true, metadata: true, dataEncryptionKey: true } as const;
+    const readWork = async (accountId: string, row: { id: string; tag: string; seq: number; metadata: string; dataEncryptionKey: Uint8Array | null }) => {
+        if (!row.dataEncryptionKey || excludedWorkTag(row.tag)) return null;
+        const meta = await db.$transaction(tx => lmcAuth.withResourceKey(tx,
+            { accountId, ownerKey: row.dataEncryptionKey!, keyMode: 'sealed' }, key => decryptResourceJson(key, row.metadata)));
+        const text = workSummary(row.tag, meta);
+        return text === null ? null : { sessionId: row.id, seq: row.seq, text };
+    };
     const liaisonRoutesHandle = registerLiaisonAndExecutiveRoutes(app, {
+        hasOnlineSession: async accountId => !!await db.session.findFirst({ where: { accountId, active: true }, select: { id: true } }),
+        readOfflineWork: async (accountId, _pinned, publishedIds) => {
+            const rows = await db.session.findMany({ where: { accountId, id: { in: publishedIds }, active: false },
+                select: workFields, orderBy: { updatedAt: 'desc' }, take: 24 });
+            // Metadata attests eligibility only. No unpublished text crosses into the reply path.
+            const results = await Promise.all(rows.map(row => readWork(accountId, row).catch(() => null)));
+            return results.flatMap(r => r ? [{ sessionId: r.sessionId }] : []);
+        },
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         multiAccountEnabled,
@@ -4635,6 +4653,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         resolveOwnerDepartmentId: async id => (await resolveAccountDepartments([id])).get(id)?.topDeptId ?? null,
         loadAudienceContext: (accountId: string) => loadAccountAudienceContext(accountId),
+        readKnowledgeSource: async (accountId, id) => {
+            const row = await db.session.findFirst({ where: { id, accountId, account: { enabled: true } }, select: workFields });
+            return row ? readWork(accountId, row) : null;
+        },
         readBusinessSummary: async (accountId, id) => {
             const row = await db.session.findFirst({ where: { id, accountId },
                 select: { tag: true, metadata: true, dataEncryptionKey: true } });

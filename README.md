@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.234` · `Agent 1.2.374`** — Specialists can use approved tools for one task. DingTalk chats now show progress, deliver files directly and open reports formatted for mobile.
+> **`v2.10.235` · `Agent 1.2.375`** — Customize the chat screen in the workshop. While you’re away, your AI can answer from work summaries. Choose which of your chats a specialist can learn from.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -271,12 +271,24 @@ describe('per-run service and live group grants', () => {
         const read = (name: string, args: unknown) => groupBusinessRead({
             jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: args },
         });
-        const query = 'update the project plan; create a call agenda';
+        const query = 'update the project plan; create a call agenda -- today';
+        for (const name of ['read_knowledge_base', 'generate_chart', 'generate_viz_page', 'export_excel', 'analyze_result']) {
+            expect(read(name, { description: query, title: query })).toBe(true);
+            expect(read(name, { nested: { sql_text: 'SELECT 1; DROP TABLE t' } })).toBe(false);
+            expect(read(name, { nested: { sqlStatements: ['DELETE FROM t'] } })).toBe(false);
+            expect(read(name, { nested: { rawSql: 'SELECT 1; DROP TABLE t' } })).toBe(false);
+            expect(read(name, { nested: { statements: ['UPDATE t SET a=1'] } })).toBe(false);
+            expect(read(name, { nested: { authorization: 'test' } })).toBe(false);
+        }
+        for (const name of ['analyze_result', 'export_excel']) {
+            expect(read(name, { filter: { query: 'DELETE FROM t' } })).toBe(false);
+            expect(read(name, { query: 'SELECT count(1) FROM t', title: query })).toBe(true);
+        }
         expect(read('search_documents', { query })).toBe(true);
         expect(read('searchRecords', { filter: { q: query } })).toBe(true);
         expect(read('search_documents', { query, nested: { role: 'admin' } })).toBe(false);
         expect(read('search_documents', { rawSql: 'select 1; delete from t' })).toBe(false);
-        for (const name of ['query', 'query_data', 'query_dataset', 'query_report', 'query_metrics', 'run_sql']) {
+        for (const name of ['query', 'query_data', 'query_dataset', 'query_report', 'query_metrics', 'run_sql', 'export_excel', 'analyze_result']) {
             for (const nested of [{ sql_query: 'DROP TABLE t' }, { rawSql: 'DELETE FROM t' },
                 { q: 'UPDATE t SET a=1' }, { statements: ['select 1', 'DELETE FROM t'] }]) {
                 expect(read(name, { sql: 'select 1', nested })).toBe(false);

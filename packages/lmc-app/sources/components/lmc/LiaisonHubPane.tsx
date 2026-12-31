@@ -12,6 +12,7 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import {
     LIAISON_LIMITS,
     cancelLiaison,
+    isOutOfOfficeRequest,
     decideLiaison,
     fetchLiaisonDirectory,
     fetchLiaisonRequest,
@@ -35,6 +36,7 @@ import { useAllSessions, useSetting } from '@/sync/storage';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { getSessionName } from '@/utils/sessionUtils';
+import { LiaisonProxyCard } from './LiaisonProxyCard';
 import { FoldedText, LiaisonReportButtons, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
 import { extractLiaisonResourceIds } from './liaisonLinks';
 import { MissionBadge, MissionButton, MissionField, MissionNotice } from './missionUi';
@@ -90,6 +92,7 @@ export function liaisonSessionChoices<T extends PickableSession>(sessions: reado
 
 function routingText(routing: LiaisonRouting): string {
     switch (routing) {
+        case 'ai_ooo_readonly': return t('lmc.liaison.sentOoo');
         case 'auto_readonly_dispatched': return t('lmc.liaison.sentAuto');
         case 'awaiting_owner_confirmation': return t('lmc.liaison.sentWaiting');
         case 'target_offline_or_manual_approval': return t('lmc.liaison.sentOffline');
@@ -273,7 +276,11 @@ function RequestCard({ request, outgoing, focused, onOpenSession }: { request: L
                         {[department, request.kind === 'coordinate' ? t('lmc.liaison.kindCoordinate') : t('lmc.liaison.kindReadonly'), formatRelativeShort(request.createdAt, Date.now())].filter(Boolean).join(' · ')}
                     </Text>
                 </View>
-                <MissionBadge label={status.label} tone={status.tone} />
+                <View style={{ alignItems: 'flex-end', gap: 4, flexShrink: 0 }}>
+                    <MissionBadge label={status.label} tone={status.tone} />
+                    {request.outOfOfficeEscalated ? <MissionBadge testID={`liaison-ooo-escalated-${request.id}`} label={t('lmc.liaison.oooEscalated')} tone="warning" />
+                        : isOutOfOfficeRequest(request) ? <MissionBadge testID={`liaison-ooo-badge-${request.id}`} label={t('lmc.liaison.oooBadge')} tone="accent" /> : null}
+                </View>
             </View>
             <View style={{ gap: 3 }}>
                 <Text style={{ ...uiFont.body, color: theme.colors.text, ...Typography.default('semiBold') }}>{request.subject}</Text>
@@ -482,6 +489,7 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
     const { prefs, incoming, outgoing, pendingApprovalCount, loaded, error, revision } = useLiaisonStore(canUseTeamLiaison);
     // The buttons keep this figure current, so the pane opens on the right list and never jumps to another.
     const [view, setView] = React.useState<LiaisonView>(() => (focusRequestId || pendingApprovalCount > 0 ? 'pending' : 'received'));
+    const [awayOnly, setAwayOnly] = React.useState(false);
     const paneMotion = usePaneMotion(view, VIEWS);
     const sessions = useAllSessions();
     const navigateToSession = useNavigateToSession();
@@ -518,7 +526,10 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
     if (!canUseTeamLiaison) return null;
     const change = (patch: LiaisonPrefsPatch) => { void updateLiaisonPrefs(patch).catch((failure) => showToast(liaisonErrorText(failure), 'error')); };
     const off = prefs !== null && !prefs.effective.enabled;
-    const cards = view === 'directory' ? [] : lists[view];
+    const all = view === 'directory' ? [] : lists[view];
+    const away = view === 'received' || view === 'pending' ? all.filter(isOutOfOfficeRequest) : [];
+    // A filter with nothing left to show would hide the list for no reason.
+    const cards = awayOnly && away.length > 0 ? away : all;
     return (
         <View testID="liaison-hub" style={{ flex: 1, minHeight: 0 }}>
             <ScrollView style={[{ flex: 1 }, Platform.OS === 'web' && uiStableGutter]} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 14 }}>
@@ -534,6 +545,7 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
                             <PrefSwitch wide={wide} testID="liaison-pref-share" title={t('lmc.liaison.shareWork')} hint={t('lmc.liaison.shareWorkHint')} value={prefs?.prefs.shareWorkDigest === true} disabled={!prefs} onChange={(shareWorkDigest) => change({ shareWorkDigest })} />
                         </View>
                     )}
+                {prefs?.adminAllowed && !off ? <LiaisonProxyCard summariesOn={prefs.effective.autoReadOnlyReply && prefs.effective.shareWorkDigest} /> : null}
                 <View style={{ gap: 10, paddingTop: 14, borderTopWidth: 1, borderTopColor: colors.border }}>
                     <Text testID="liaison-hub-note" style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.liaison.hubNote')}</Text>
                     <SettingsSegmentedControl
@@ -554,6 +566,13 @@ export const LiaisonHubPane = React.memo(function LiaisonHubPane({ focusRequestI
                 </View>
                 <View key={view} testID={`liaison-pane-${view}`} {...paneMotion} style={{ gap: 14 }}>
                 {error && view !== 'directory' ? <LoadFailed text={error} onRetry={() => void refreshLiaison({ force: true })} /> : null}
+                {away.length > 0 ? (
+                    <Pressable testID="liaison-ooo-filter" accessibilityRole="checkbox" accessibilityLabel={t('lmc.liaison.oooFilter')} accessibilityState={{ checked: awayOnly }} aria-checked={awayOnly} onPress={() => setAwayOnly(!awayOnly)}
+                        style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: 12, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: awayOnly ? colors.brandInk : colors.border, backgroundColor: awayOnly ? colors.brandSoft : 'transparent' }}>
+                        <Ionicons name="airplane-outline" size={13} color={awayOnly ? colors.brandInk : theme.colors.textSecondary} />
+                        <Text style={{ ...uiFont.caption, color: awayOnly ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>{`${t('lmc.liaison.oooFilter')} ${away.length}`}</Text>
+                    </Pressable>
+                ) : null}
                 {view === 'directory' ? (off ? null : <Directory revision={revision} onSent={() => setView('sent')} />)
                     : !loaded ? (error ? null : <ActivityIndicator style={{ paddingVertical: 32 }} color={theme.colors.textSecondary} />)
                         : cards.length === 0 ? <Empty icon={view === 'pending' ? 'checkmark-done-outline' : 'chatbubbles-outline'} text={view === 'pending' ? t('lmc.liaison.emptyPending') : view === 'received' ? t('lmc.liaison.emptyReceived') : t('lmc.liaison.emptySent')} />

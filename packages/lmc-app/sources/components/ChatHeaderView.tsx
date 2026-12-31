@@ -9,7 +9,8 @@ import { Typography } from '@/constants/Typography';
 import { isRunningOnMac } from '@/utils/platform';
 import { useHeaderHeight, useIsTablet } from '@/utils/responsive';
 import { layout } from '@/components/layout';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { useShellTheme } from './lmc/shellSkinContext';
 import { MobileGlassSurface } from './MobileGlass';
 import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
 import { BubblePressable } from './BubblePressable';
@@ -104,7 +105,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     isConnected = true,
     backdropVisible = false,
 }) => {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('header');
     const motion = usePersonalizationMotion();
     const insets = useSafeAreaInsets();
     const headerHeight = useHeaderHeight();

@@ -651,6 +651,35 @@ export function useSpecialistsPendingCount(enabled = true): number {
     return enabled ? count : 0;
 }
 
+// ---------------------------------------------------------------------------
+// Knowledge from the members' own work: offered one chat at a time by whoever owns it.
+// ---------------------------------------------------------------------------
+
+/** One of this person's own chats that the specialist may learn from. */
+export interface SpecialistKnowledgeSubscription { id: string; sessionId: string; createdAt: number }
+export interface SpecialistKnowledgeEntry { id: string; text: string; createdAt: number; mine: boolean; canDelete: boolean }
+export interface SpecialistKnowledge {
+    /** Only one's own; of the others the server tells no more than how many there are. */
+    subscriptions: SpecialistKnowledgeSubscription[];
+    entries: SpecialistKnowledgeEntry[];
+    subscriptionCount: number;
+    entryCount: number;
+    canManage: boolean;
+}
+
+const knowledgePath = (specialistId: string) => `${BASE}/${id(specialistId)}/knowledge`;
+async function knowledgeRequest(path: string, init?: RequestInit): Promise<SpecialistKnowledge> {
+    const answer = await accountRequest<Partial<SpecialistKnowledge> | null>(path, init);
+    const subscriptions = Array.isArray(answer?.subscriptions) ? answer.subscriptions : [];
+    const entries = Array.isArray(answer?.entries) ? answer.entries : [];
+    return { subscriptions, entries, subscriptionCount: answer?.subscriptionCount ?? subscriptions.length, entryCount: answer?.entryCount ?? entries.length, canManage: answer?.canManage === true };
+}
+export const fetchSpecialistKnowledge = (specialistId: string) => knowledgeRequest(knowledgePath(specialistId));
+export const subscribeSpecialistKnowledge = (specialistId: string, sessionId: string) => knowledgeRequest(`${knowledgePath(specialistId)}/subscriptions`, json('POST', { sessionId }));
+export const unsubscribeSpecialistKnowledge = (specialistId: string, sessionId: string) => knowledgeRequest(`${knowledgePath(specialistId)}/subscriptions`, json('DELETE', { sessionId }));
+export const distillSpecialistKnowledge = (specialistId: string) => knowledgeRequest(`${knowledgePath(specialistId)}/distill`, slow(json('POST', {})));
+export const deleteSpecialistKnowledgeEntry = (specialistId: string, entryId: string) => knowledgeRequest(`${knowledgePath(specialistId)}/entries/${id(entryId)}`, { method: 'DELETE' });
+
 export function resetSpecialistsStoreForTests(): void {
     useStore.setState(INITIAL, true);
     owner = null;

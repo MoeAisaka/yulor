@@ -79,6 +79,8 @@ import { buildMobileToolboxItems, resolveMobileToolboxDotTone, type MobileHeader
 import { openLmcSettings } from '@/components/lmc/settings/LmcSettingsDialog';
 import { ChatList } from '@/components/ChatList';
 import { SessionContentEnter, SessionContentSkeleton } from '@/components/lmc/SessionContentEnter';
+import { MainShellBackdrop } from '@/components/lmc/MainShellSkin';
+import { useShellSkinVars } from '@/components/lmc/shellSkinContext';
 import { SESSION_PANE_DATASET, useSessionReveal } from '@/components/lmc/useSessionReveal';
 import { Deferred } from '@/components/Deferred';
 import { EmptyMessages } from '@/components/EmptyMessages';
@@ -205,6 +207,8 @@ const ALL_SWITCHABLE_ENGINES: readonly SwitchableEngine[] = ['claude', 'codex', 
 
 /** The inset SidebarView gives its cards, top and sides. */
 const STATUS_CARD_INSET = 8;
+/** Where a skin's bottom sticker ends: above the composer at its resting height. */
+const SHELL_STICKER_BOTTOM = 132;
 /** How much of the gutter a status card may take, and how little is worth it. */
 const STATUS_CARD_MIN_WIDTH = 300;
 const STATUS_CARD_MAX_WIDTH = 420;
@@ -1121,6 +1125,11 @@ export const SessionView = React.memo((props: { id: string }) => {
     const mobileBannerTopInset = !paneHasGutter && mobileBannerHeight > 0
         ? mobileBannerHeight + 16 + (inChatSearchOpen ? 56 : 0)
         : 0;
+    const headerShown = !(isLandscape && deviceType === 'phone' && Platform.OS !== 'web');
+    const shellCanvasRef = React.useRef<View>(null);
+    const shellHeaderRef = React.useRef<View>(null);
+    useShellSkinVars(shellCanvasRef, 'canvas');
+    useShellSkinVars(shellHeaderRef, 'header', headerShown);
     const mainContent = (
         <ChatWidthContext.Provider value={chatColumnWidth}>
             <MobileGlassBackdrop enabled={deviceType === 'phone' && Platform.OS !== 'web'} />
@@ -1147,6 +1156,7 @@ export const SessionView = React.memo((props: { id: string }) => {
 
             {/* Content based on state */}
             <View
+                ref={shellCanvasRef}
                 style={{
                     flex: 1,
                     paddingTop: !(isLandscape && deviceType === 'phone' && Platform.OS !== 'web')
@@ -1156,6 +1166,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         : 0,
                 }}
             >
+                <MainShellBackdrop contentWidth={chatColumnWidth} topInset={effectiveTopInset + mobileHeaderHeight} bottomInset={SHELL_STICKER_BOTTOM} />
                 {!isDataReady ? (
                     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
                         <ActivityIndicator size="small" color={theme.colors.textSecondary} />
@@ -1216,8 +1227,8 @@ export const SessionView = React.memo((props: { id: string }) => {
             {/* Render the overlay header after the dynamic list so native blur samples its content.
                 Floating banners, the new-version pill, and overlays render after and above it (zIndex > 1000)
                 so the header's frosted webScrim never blurs them. */}
-            {!(isLandscape && deviceType === 'phone' && Platform.OS !== 'web') && (
-                <View {...(Platform.OS === 'web' ? { dataSet: { lmcSessionHeader: 'true' } } : {})} style={{
+            {headerShown && (
+                <View ref={shellHeaderRef} {...(Platform.OS === 'web' ? { dataSet: { lmcSessionHeader: 'true' } } : {})} style={{
                     // Browsers can pan a page while restoring focus. The
                     // navigation must stay at the viewport edge, independent of
                     // the transcript and the absolute status cards below it.
@@ -2854,6 +2865,7 @@ export function SessionViewLoaded({
     // Opening from the list grows this pane out of the pressed row (web).
     const revealRef = React.useRef<View>(null);
     useSessionReveal(revealRef, sessionId);
+    useShellSkinVars(revealRef, 'canvas');
 
     let content = (
         <>
@@ -3110,6 +3122,7 @@ export function SessionViewLoaded({
                     ? 0
                     : safeArea.bottom + ((isRunningOnMac() || Platform.OS === 'web') ? 8 : 0),
             }}>
+                {embedded ? <MainShellBackdrop contentWidth={chatColumnWidth} topInset={effectiveTopInset} bottomInset={SHELL_STICKER_BOTTOM} /> : null}
                 <AgentContentView
                     content={content}
                     input={input}

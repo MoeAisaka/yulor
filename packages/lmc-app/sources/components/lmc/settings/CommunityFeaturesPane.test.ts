@@ -59,6 +59,7 @@ vi.mock('../honors/PointsTransfer', () => ({ openPointsTransfer: spies.gift, ope
 vi.mock('../honors/WorkshopVersions', () => ({ VersionChip: 'VersionChip' }));
 vi.mock('../honors/WorkshopPanels', () => ({ MyWorkshopPanel: 'MyWorkshopPanel' }));
 vi.mock('../honors/ShopItemPreview', () => ({ ShopItemPreview: 'ShopItemPreview', illustratedPreviewFit: (_id: string, height: number, preferred: number) => ({ size: Math.min(preferred, Math.floor(height / 2.3)), shift: 4 }) }));
+vi.mock('../honors/ShellSkinResetBar', () => ({ ShellSkinResetBar: 'ShellSkinResetBar' }));
 vi.mock('../honors/ShopRarityPill', () => ({ ShopRarityPill: 'ShopRarityPill' }));
 vi.mock('../honors/HonorBadgePill', () => ({ HonorBadgePill: 'HonorBadgePill', HonorBadgeTile: 'HonorBadgeTile' }));
 vi.mock('../honors/MemberFramedAvatar', () => ({ MemberFramedAvatar: 'MemberFramedAvatar' }));
@@ -196,7 +197,13 @@ describe('CommunityFeaturesPane', () => {
         expect(byId(shop, 'community-shop-shop_item:custom_kept')).toHaveLength(1);
         expect(byId(shop, 'community-shop-shop_item:custom_gone')).toHaveLength(0);
         const filter = shop.root.findAll((n: any) => n.type === 'Segmented' && n.props.testID === 'community-shop-filter')[0];
-        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'bubble', 'title', 'workshop']);
+        expect(filter.props.options.map((o: any) => o.value)).toEqual(['all', 'frame', 'banner', 'bubble', 'title', 'shell_skin', 'workshop']);
+        // What the shell wears is told, with the way back, where skins are and where they are made.
+        expect(shop.root.findAllByType('ShellSkinResetBar' as any)).toHaveLength(0);
+        for (const view of ['shell_skin', 'workshop']) {
+            act(() => filter.props.onChange(view));
+            expect(shop.root.findAllByType('ShellSkinResetBar' as any)).toHaveLength(1);
+        }
         act(() => filter.props.onChange('title'));
         expect(byId(shop, 'community-shelf-frame')).toHaveLength(0);
         expect(byId(shop, 'community-shop-shop_item:nick')).toHaveLength(1);

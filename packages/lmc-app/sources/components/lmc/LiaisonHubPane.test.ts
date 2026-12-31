@@ -38,6 +38,7 @@ vi.mock('@/sync/apiLiaison', () => ({
     LIAISON_LIMITS: { subject: 120, question: 2000, message: 4000, search: 120 },
     useLiaisonStore: (enabled: boolean) => { state.enabled.push(enabled); return state.store; },
     decideLiaison: state.decide, cancelLiaison: state.cancel, sendLiaisonRequest: state.send, updateLiaisonPrefs: state.prefs, fetchLiaisonDirectory: state.directory, fetchLiaisonRequest: state.one, refreshLiaison: vi.fn(),
+    isOutOfOfficeRequest: (request: any) => request.answerSource === 'ai_ooo_readonly' || request.outOfOfficeEscalated === true,
 }));
 vi.mock('@/sync/storage', () => ({ useAllSessions: () => state.sessions, useSetting: () => ['locked'] }));
 vi.mock('@/sync/apiNativeHub', () => ({ useNativeHubStore: (sel: any) => sel({ library: { resources: [{ id: 'res_demo1234', name: 'Demo SEO Audit' }] } }) }));
@@ -47,6 +48,7 @@ vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => (id
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/utils/sessionUtils', () => ({ getSessionName: (session: any) => `Chat ${session.id}` }));
+vi.mock('./LiaisonProxyCard', () => ({ LiaisonProxyCard: ({ summariesOn }: any) => React.createElement('div', { 'data-testid': 'liaison-proxy-card', 'data-summaries': String(summariesOn) }) }));
 vi.mock('./Toast', () => ({ showToast: state.toast }));
 vi.mock('./settings/settingsPrimitives', () => ({
     SettingsSegmentedControl: ({ testIDPrefix, options, value, onChange }: any) => React.createElement('div', {}, options.map((option: any) => React.createElement('button', { key: option.value, 'data-testid': `${testIDPrefix}-${option.value}`, 'aria-selected': option.value === value, onClick: () => onChange(option.value) }, option.label, option.count))),
@@ -138,6 +140,20 @@ describe('LiaisonHubPane', () => {
         expect(state.toast).toHaveBeenCalledWith('doneApproved', 'success');
     });
 
+    it('marks what the out-of-office proxy answered or passed on, and shows only those on request', async () => {
+        state.store.incoming = [request('r1', { outOfOfficeEscalated: true }), request('r2', { status: 'answered', answer: 'Fine', answerSource: 'ai_auto_readonly' }), request('r3', { status: 'answered', answer: 'Done', answerSource: 'ai_ooo_readonly' })];
+        await render();
+        expect($('liaison-proxy-card')!.dataset.summaries).toBe(String(own.autoReadOnlyReply && own.shareWorkDigest));
+        expect($('liaison-request-r1')!.textContent).toContain('oooEscalated');
+        await press('liaison-tab-received');
+        expect($('liaison-request-r3')!.textContent).toContain('oooBadge');
+        expect($('liaison-request-r2')!.textContent).not.toContain('oooBadge');
+        await press('liaison-ooo-filter');
+        expect($('liaison-request-r3')).not.toBeNull();
+        expect($('liaison-request-r2')).toBeNull();
+        await press('liaison-ooo-filter');
+        expect($('liaison-request-r2')).not.toBeNull();
+    });
     it('will not hand over without a running chat', async () => {
         state.sessions = [];
         await render();

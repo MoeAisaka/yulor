@@ -1,3 +1,4 @@
+import { retainKnowledgeAfterEdit, subscriptionSchema, type Subscription } from './knowledge';
 import { applyRoomCommand, MAX_ROOMS, roomsSchema, type Room } from '../collabRoom/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -115,6 +116,7 @@ function sanitizePublishReview(raw: unknown): SpecialistPublishReviewRecord | nu
 }
 
 interface StoredSpecialistsFile {
+    knowledge: Subscription[];
     rooms: Room[];
     version: 1;
     updatedAt: number;
@@ -220,6 +222,7 @@ function emptyFile(): StoredSpecialistsFile {
     return {
         version: 1,
         updatedAt: 0,
+        knowledge: [],
         rooms: [],
         nextBadgeNumber: 1,
         specialists: [],
@@ -660,6 +663,7 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
         }
         const nextBadgeNumber = assignSequentialBadgeNumbers(specialists, parsed.nextBadgeNumber);
         const data: StoredSpecialistsFile = {
+            knowledge: subscriptionSchema.array().max(2048).parse(parsed.knowledge ?? []),
             rooms,
             version: 1,
             updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
@@ -700,6 +704,7 @@ function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
     return {
         version: 1,
         updatedAt: src.updatedAt,
+        knowledge: structuredClone(src.knowledge),
         rooms: structuredClone(src.rooms),
         nextBadgeNumber: src.nextBadgeNumber,
         specialists: src.specialists.map(cloneSpecialist),
@@ -955,6 +960,20 @@ function cancelRunInDraft(state: StoredSpecialistsFile, input: {
 }
 
 export const specialistStore = {
+    knowledge(id: string) {
+        return structuredClone(readFileState(true).knowledge.filter(r => r.specialistId === id));
+    },
+    saveKnowledge(id: string, rows: Subscription[], now: number) {
+        const state = cloneFileState(readFileState(true));
+        if (!state.specialists.some(s => s.id === id) || rows.some(r => r.specialistId !== id))
+            throw new AccessError(404, 'specialist_not_found', '专员不存在');
+        const others = state.knowledge.filter(r => r.specialistId !== id);
+        if (rows.length > 32 || others.length + rows.length > 2048)
+            throw new AccessError(409, 'knowledge_limit', '知识订阅已达上限');
+        state.knowledge = others.concat(subscriptionSchema.array().parse(rows));
+        state.updatedAt = now;
+        writeFileState(state);
+    },
     roomCommand(actor: Parameters<typeof applyRoomCommand>[1], input: Parameters<typeof applyRoomCommand>[2],
         visible: Parameters<typeof applyRoomCommand>[3], nowMs = Date.now()) {
         const state = cloneFileState(readFileState(true));
@@ -1316,6 +1335,7 @@ export const specialistStore = {
             updatedAt: nowMs,
         };
 
+        state.knowledge = retainKnowledgeAfterEdit(state.knowledge, cur, updated);
         state.specialists[idx] = updated;
         state.updatedAt = nowMs;
         writeFileState(state);
@@ -1378,6 +1398,7 @@ export const specialistStore = {
             publishReview: nextReview,
             updatedAt: nowMs,
         };
+        state.knowledge = retainKnowledgeAfterEdit(state.knowledge, cur, updated);
         state.specialists[idx] = updated;
         state.updatedAt = nowMs;
         writeFileState(state);
@@ -1387,6 +1408,7 @@ export const specialistStore = {
     deleteSpecialist(id: string, nowMs = Date.now()): { deleted: boolean; cancelledRuns: SpecialistRun[] } {
         const state = cloneFileState(readFileState(true));
         const before = state.specialists.length;
+        state.knowledge = state.knowledge.filter(r => r.specialistId !== id);
         state.specialists = state.specialists.filter((s) => s.id !== id);
         if (state.specialists.length === before) return { deleted: false, cancelledRuns: [] };
         const cancelledRuns: SpecialistRun[] = [];

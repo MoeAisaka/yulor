@@ -1,3 +1,4 @@
+import { proxySchema } from './workSafety';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -27,7 +28,7 @@ export const LIAISON_REQUEST_STATUSES = [
 ] as const;
 export type LiaisonRequestStatus = (typeof LIAISON_REQUEST_STATUSES)[number];
 
-export const LIAISON_ANSWER_SOURCES = ['ai_auto_readonly', 'ai_owner_approved', 'owner_manual', 'owner_declined'] as const;
+export const LIAISON_ANSWER_SOURCES = ['ai_ooo_readonly', 'ai_auto_readonly', 'ai_owner_approved', 'owner_manual', 'owner_declined'] as const;
 export type LiaisonAnswerSource = (typeof LIAISON_ANSWER_SOURCES)[number];
 
 export const LIAISON_MAX_HOPS = 2;
@@ -52,6 +53,7 @@ export interface MemberLiaisonPrefs {
     autoReadOnlyReply: boolean;
     /** Whether non-private open work sessions publish sanitized work digests for colleagues & executives (default true). */
     shareWorkDigest: boolean;
+    outOfOfficeProxy?: typeof proxySchema._output;
     updatedAt: number;
 }
 
@@ -100,6 +102,8 @@ export interface LiaisonRequestRecord {
     escalatedReason: string | null;
     answer: string | null;
     answerSource: LiaisonAnswerSource | null;
+    outOfOfficeProxy?: boolean;
+    outOfOfficeEscalated?: boolean;
     answeredBySessionId: string | null;
     /** Session that claimed this inbound task (required to submit `/reply`). */
     inboundClaimedBySessionId: string | null;
@@ -238,6 +242,7 @@ function sanitizePrefs(raw: unknown): MemberLiaisonPrefs | null {
         enabled: obj.enabled !== false,
         autoReadOnlyReply: obj.autoReadOnlyReply !== false,
         shareWorkDigest: obj.shareWorkDigest !== false,
+        outOfOfficeProxy: proxySchema.safeParse(obj.outOfOfficeProxy).data ?? { enabled: false },
         updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt >= 0
             ? Math.floor(obj.updatedAt)
             : 0,
@@ -323,6 +328,8 @@ function sanitizeRequest(raw: unknown): LiaisonRequestRecord | null {
         fallbackDigestSessionId,
         escalatedReason: typeof obj.escalatedReason === 'string' ? (scrubLiaisonText(obj.escalatedReason, 240, false) || null) : null,
         answer: typeof obj.answer === 'string' ? (scrubLiaisonText(obj.answer, 4_000, true) || null) : null,
+        outOfOfficeProxy: obj.outOfOfficeProxy === true,
+        outOfOfficeEscalated: obj.outOfOfficeEscalated === true,
         answerSource: typeof obj.answerSource === 'string' && VALID_ANSWER_SOURCES.has(obj.answerSource)
             ? (obj.answerSource as LiaisonAnswerSource)
             : null,
@@ -511,6 +518,8 @@ export function presentLiaisonRequestForViewer(
         escalatedReason: isTarget ? rec.escalatedReason : null,
         answer: rec.answer,
         answerSource: rec.answerSource,
+        outOfOfficeProxy: !!rec.outOfOfficeProxy,
+        outOfOfficeEscalated: !!rec.outOfOfficeEscalated,
         answeredBySessionId: isTarget ? rec.answeredBySessionId : null,
         deliveredToTargetAt: rec.deliveredToTargetAt,
         replyDeliveredToSenderAt: rec.replyDeliveredToSenderAt,
@@ -627,12 +636,13 @@ export const teamLiaisonStore = {
 
     patchPrefs(
         accountId: string,
-        patch: Partial<Pick<MemberLiaisonPrefs, 'enabled' | 'autoReadOnlyReply' | 'shareWorkDigest'>>,
+        patch: Partial<Pick<MemberLiaisonPrefs, 'enabled' | 'autoReadOnlyReply' | 'shareWorkDigest' | 'outOfOfficeProxy'>>,
         nowMs = Date.now(),
     ): { prefs: MemberLiaisonPrefs; escalated: LiaisonRequestRecord[] } {
         const next = cloneState(readFileState(true));
         const prev = next.prefsByAccount[accountId] ?? { ...DEFAULT_MEMBER_LIAISON_PREFS };
         const updated: MemberLiaisonPrefs = {
+            outOfOfficeProxy: patch.outOfOfficeProxy ?? prev.outOfOfficeProxy ?? { enabled: false },
             enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
             autoReadOnlyReply: patch.autoReadOnlyReply !== undefined ? Boolean(patch.autoReadOnlyReply) : prev.autoReadOnlyReply,
             shareWorkDigest: patch.shareWorkDigest !== undefined ? Boolean(patch.shareWorkDigest) : prev.shareWorkDigest,
@@ -779,6 +789,7 @@ export const teamLiaisonStore = {
     },
 
     createRequest(input: {
+        offline?: { answer: string | null };
         clientRequestId?: string | null;
         kind: LiaisonRequestKind;
         status: LiaisonRequestStatus;
@@ -838,8 +849,10 @@ export const teamLiaisonStore = {
             fallbackDigest,
             fallbackDigestSessionId: fallbackDigest ? (input.fallbackDigestSessionId ?? input.targetSessionId ?? null) : null,
             escalatedReason: null,
-            answer: null,
-            answerSource: null,
+            answer: input.offline?.answer ?? null,
+            answerSource: input.offline?.answer ? 'ai_ooo_readonly' : null,
+            outOfOfficeProxy: !!input.offline,
+            outOfOfficeEscalated: !!input.offline && !input.offline.answer,
             answeredBySessionId: null,
             inboundClaimedBySessionId: null,
             inboundFirstClaimedAt: null,
@@ -852,7 +865,7 @@ export const teamLiaisonStore = {
             replyDeliveredToSenderAt: null,
             createdAt: nowMs,
             updatedAt: nowMs,
-            resolvedAt: null,
+            resolvedAt: input.offline?.answer ? nowMs : null,
         };
         next.requests.unshift(record);
         next.updatedAt = nowMs;

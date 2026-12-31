@@ -37,6 +37,9 @@ function flattenLeaves(obj: Record<string, any>, prefix = ''): Map<string, strin
 
 const SAMPLE_ARGS: Record<string, unknown> = {
     duty: 'Checks the build',
+    scheme: 'Dark',
+    ink: 'Main text',
+    ground: 'Sidebar',
     slots: 6,
     project: 'Atlas',
     count: 2,

@@ -33,7 +33,7 @@ import {
 } from '@/utils/lmc/liaisonMessage';
 import { FoldedText, LiaisonLinkText, LiaisonReportButtons, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
 import { extractLiaisonResourceIds } from './liaisonLinks';
-import { MissionButton } from './missionUi';
+import { MissionBadge, MissionButton } from './missionUi';
 import { quietPillTones } from './quietPill';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import { showToast } from './Toast';
@@ -91,7 +91,8 @@ function dividerView(item: LiaisonTranscriptItem, colleague: string): { label: s
     const body = STOCK_BODY.test(item.body) ? '' : item.body;
     if (item.outcome === 'declined') return { label: t('lmc.liaison.declinedBy', { name }), body, context: null, source: null };
     if (item.outcome === 'expired') return { label: t('lmc.liaison.noReplyFrom', { name }), body, context: null, source: null };
-    const source = item.sourceLabel === 'auto read-only AI reply' ? liaisonAnswerLabel('ai_auto_readonly')
+    const source = item.sourceLabel === 'out-of-office read-only proxy reply' ? liaisonAnswerLabel('ai_ooo_readonly')
+        : item.sourceLabel === 'auto read-only AI reply' ? liaisonAnswerLabel('ai_auto_readonly')
         : item.sourceLabel === 'owner-approved AI reply' ? liaisonAnswerLabel('ai_owner_approved')
             : item.sourceLabel === 'direct human reply' ? liaisonAnswerLabel('owner_manual') : null;
     return { label: t('lmc.liaison.replyFrom', { name }), body, context: null, source };
@@ -378,6 +379,7 @@ function ApprovalCard({ item, more, sessionId, maxWidth, onHold }: { item: Sessi
                         <FoldedText lines={2} color={tones.mute} actionColor={tones.ink}>{request.contextSnippet}</FoldedText>
                     </View>
                 ) : null}
+                {request.outOfOfficeEscalated ? <View style={{ flexDirection: 'row' }}><MissionBadge testID="liaison-approval-ooo" label={t('lmc.liaison.oooEscalated')} tone="warning" /></View> : null}
                 {request.escalatedReason ? <FoldedText lines={2} color={tones.mute} actionColor={tones.ink}>{request.escalatedReason}</FoldedText> : null}
                 {elsewhere && !ended ? <Text testID="liaison-approval-elsewhere" style={caption(tones.mute)}>{t('lmc.liaison.askedElsewhere')}</Text> : null}
                 {replying ? (

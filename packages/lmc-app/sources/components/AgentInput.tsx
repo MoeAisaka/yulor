@@ -36,6 +36,7 @@ import { FloatingOverlay } from './FloatingOverlay';
 import { MultiTextInputHandle } from './MultiTextInput';
 import { applySuggestion } from './autocomplete/applySuggestion';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useMainShellSkin, useShellSkinVars, useShellTheme } from './lmc/shellSkinContext';
 import { storage, useMachine, useSession, useSetting, useSharedMachines } from '@/sync/storage';
 import { fetchSharedMachines } from '@/sync/apiAccounts';
 import { useRouter } from 'expo-router';
@@ -1153,7 +1154,11 @@ const AgentInputContextChips = React.memo(function AgentInputContextChips(p: Con
 export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, AgentInputProps>((props, ref) => {
     const chatMaxWidth = useChatMaxWidth();
     const styles = stylesheet;
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('composer');
+    const skin = useMainShellSkin()?.tokens;
+    const skinRef = React.useRef<View>(null);
+    useShellSkinVars(skinRef, 'composer');
+    const skinSend = skin ? { backgroundColor: skin.accent } : null;
     const screenWidth = useWindowDimensions().width;
     React.useEffect(installLmcRainbow, []);
     // The compact action row is deliberately limited to the narrow native
@@ -1181,9 +1186,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // while still occupying its slot. The composer's own popup pickers below render
     // identically and work, so Android uses those instead of the native menu.
     const useNativeSettingsMenus = shouldUseExpoNativeSettingsMenu(Platform.OS, runningOnMac);
-    const activeSendIconColor = compactMobileComposer ? theme.colors.text : (theme.dark ? '#111111' : theme.colors.button.primary.tint);
-    const sendActiveIconColor = theme.dark ? '#111111' : theme.colors.button.primary.tint;
-    const sendInactiveIconColor = theme.dark ? '#8E8E93' : theme.colors.button.primary.tint;
+    const activeSendIconColor = skin ? skin.accentText : compactMobileComposer ? theme.colors.text : (theme.dark ? '#111111' : theme.colors.button.primary.tint);
+    const sendActiveIconColor = skin ? skin.accentText : theme.dark ? '#111111' : theme.colors.button.primary.tint;
+    const sendInactiveIconColor = skin ? skin.canvasTextMuted : theme.dark ? '#8E8E93' : theme.colors.button.primary.tint;
     const isSendBlocked = props.blockSend ?? false;
 
     // `hasText` drives only the send-button appearance/enabled state. It's
@@ -2039,7 +2044,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         : isSendBlocked
                                             ? styles.sendButtonLocked
                                             : desktopPrimarySendActive
-                                                ? styles.sendButtonActive
+                                                ? [styles.sendButtonActive, skinSend]
                                                 : styles.sendButtonInactive,
                                 ]}
                             >
@@ -2353,7 +2358,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             <View {...({ dataSet: { lmcRainbow: 'true' } } as any)} />
                         </View>
                     )}
-                    <View style={[
+                    <View ref={skinRef} style={[
                         // Messages inset 16pt inside the chat column; the composer
                         // matches so both edges line up down the page.
                         styles.composerGutter,
@@ -2370,8 +2375,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 styles.unifiedPanel,
                                 compactMobileComposer && styles.mobileUnifiedPanel,
                                 Platform.OS === 'web' && styles.lmcPanel,
+                                skin && { backgroundColor: skin.composerBg, borderColor: skin.composerBorder },
                                 props.agentWorking && Platform.OS === 'web' && ({
-                                    borderColor: theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.09)',
+                                    borderColor: skin ? skin.composerBorder : theme.dark ? 'rgba(255,255,255,0.09)' : 'rgba(15,23,42,0.09)',
                                     backgroundClip: 'padding-box',
                                     transform: 'translateZ(0)',
                                 } as any),
@@ -2616,7 +2622,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     // abortable, and it must not look locked.
                                     shouldShowStopButton ? styles.mobileStopButton
                                         : isSendBlocked ? styles.sendButtonLocked
-                                            : canSendMessage || props.isSending || showSentCheck || shouldShowVoiceButton ? styles.mobilePrimaryButtonActive
+                                            : canSendMessage || props.isSending || showSentCheck || shouldShowVoiceButton ? [styles.mobilePrimaryButtonActive, skinSend]
                                                 : styles.mobilePrimaryButtonInactive,
                                 ]}
                             >

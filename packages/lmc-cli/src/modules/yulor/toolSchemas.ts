@@ -1,7 +1,7 @@
 import { GROUP_RESOURCE_ACTIONS, GROUP_SPECIALIST_ACTIONS } from './groupActions';
 import { collabRoomTool } from './collabRoom';
 import { z } from 'zod';
-import { AgentPersonaIconSchema } from 'lmc-wire';
+import { AgentPersonaIconSchema, ShellSkinConfigSchema } from 'lmc-wire';
 
 export const hrCreationArgs = z.object({
     name: z.string().trim().min(2).max(48),
@@ -501,8 +501,9 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
                 .describe('Target historical version integer to roll back to (required for action="rollback").'),
             change_note: z.string().max(160).optional()
                 .describe('Optional short version changelog note for submit, update, or rollback (max 160 chars).'),
-            kind: z.enum(['frame', 'banner', 'title', 'bubble']).optional()
-                .describe('Cosmetic kind (required for submit; optional filter for list_workshop / admin_list). Unified pricing: frame/banner/title = 300 pts (60 pt royalty/sale), bubble = 500 pts (100 pt royalty/sale).'),
+            shell_skin_config: ShellSkinConfigSchema.optional().describe('Required for shell_skin submission. Use image_path and sticker_path for new assets.'),
+            kind: z.enum(['frame', 'banner', 'title', 'bubble', 'shell_skin']).optional()
+                .describe('Cosmetic kind (required for submit; optional filter for list_workshop / admin_list). Unified pricing: frame/banner/title = 300 pts (60 pt royalty/sale), bubble/shell_skin = 500 pts (100 pt royalty/sale).'),
             status: z.enum(['pending', 'published', 'rejected']).optional()
                 .describe('Optional review status filter for admin_list.'),
             slug: z.string().min(2).max(40).optional()

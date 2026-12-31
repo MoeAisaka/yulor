@@ -25,6 +25,7 @@ import { specialistIcon } from './specialistIcons';
 import { SpecialistAvatarField, SpecialistPosterField } from './SpecialistAvatarField';
 import { SpecialistGovernanceCard } from './SpecialistGovernanceCard';
 import { businessLineLabel, memoryScopeLabel, shareTierLabel } from './specialistLabels';
+import { SpecialistKnowledgePanel } from './SpecialistKnowledgePanel';
 import { SpecialistPicker } from './SpecialistPicker';
 import {
     AGENT_NAMES, CRON_PRESETS, awaitsPublishReview, formFor, formProblem, inputFrom, isMemoryScopeAllowedForTier, localTimezone, mayLeadWorkers, memberInputFrom, memberPatchFrom, pickMachine, pickTier, specialistErrorText,
@@ -324,6 +325,9 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 <MissionSegmented<SpecialistMemoryScope> testID="specialist-memory" value={form.memoryScope} onChange={(memoryScope) => set({ memoryScope })} options={SPECIALIST_MEMORY_SCOPES.map((scope) => ({ value: scope, label: memoryScopeLabel(scope), disabled: !isMemoryScopeAllowedForTier(scope, form.shareTier) }))} />
                             </Labelled>
                         </Section>
+
+                        {/* Saved by its own buttons, one chat at a time; the dialog's Save has nothing to do with it. */}
+                        {stored ? <Section title={t('lmc.specialists.knowledgeTitle')} hint={t('lmc.specialists.knowledgeHint')}><SpecialistKnowledgePanel specialistId={stored.id} enabled={stored.enabled} /></Section> : null}
 
                         <Section title={t('lmc.specialists.sectionExecution')} hint={t('lmc.specialists.sectionExecutionHint')}>
                             {pair(

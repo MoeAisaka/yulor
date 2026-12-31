@@ -9,6 +9,7 @@ import { deflateRawSync } from 'node:zlib';
 import { invokeLanCompanionAction, YULOR_COMPANION_VERSION, type LanCompanionAction } from '@/daemon/lanCompanion';
 import {
     mergeMachineQuotaSnapshots,
+    ShellSkinConfigSchema,
     sanitizeAgentPersonaText,
     type AccountQuotaProvider,
     type AccountQuotaWindow,
@@ -2869,7 +2870,8 @@ export async function runManageShopWorkshop(
         item_id?: string;
         target_version?: number;
         change_note?: string;
-        kind?: 'frame' | 'banner' | 'title' | 'bubble';
+        kind?: 'frame' | 'banner' | 'title' | 'bubble' | 'shell_skin';
+        shell_skin_config?: import('lmc-wire').ShellSkinConfig;
         status?: 'pending' | 'published' | 'rejected';
         slug?: string;
         name_zh?: string;
@@ -2895,6 +2897,8 @@ export async function runManageShopWorkshop(
     },
 ): Promise<YulorToolResponse> {
     try {
+        if (args.shell_skin_config !== undefined && !ShellSkinConfigSchema.safeParse(args.shell_skin_config).success)
+            return { isError: true, text: 'Invalid shell_skin_config. Check the light and dark surfaces and text contrast.' };
         switch (args.action) {
             case 'guide': {
                 // Pull authoritative rules from the live server when reachable; fall back to defaults offline.
@@ -2932,6 +2936,7 @@ export async function runManageShopWorkshop(
                                 banner: pricing.banner?.cost ?? 300,
                                 title: pricing.title?.cost ?? 300,
                                 bubble: pricing.bubble?.cost ?? 500,
+                                shell_skin: pricing.shell_skin?.cost ?? 500,
                             },
                             creatorRoyaltyRate: `${Math.round(royaltyRate * 100)}%`,
                             creatorRoyaltyPerSale: {
@@ -2939,6 +2944,7 @@ export async function runManageShopWorkshop(
                                 banner: pricing.banner?.royaltyPerSale ?? 60,
                                 title: pricing.title?.royaltyPerSale ?? 60,
                                 bubble: pricing.bubble?.royaltyPerSale ?? 100,
+                                shell_skin: pricing.shell_skin?.royaltyPerSale ?? 100,
                             },
                             settlement: 'Credited immediately to creator spendable shop balance (royaltyPoints). Never affects leaderboard points, tier, or ranking. Self-redemption never pays royalties.',
                         },
@@ -2959,6 +2965,7 @@ export async function runManageShopWorkshop(
                                 ],
                                 safeZone: 'Rendered with resizeMode="cover" centered + subtle top/bottom theme readability gradient. Keep character faces, eyes, and focal subjects strictly inside vertical y=20%..80% (never touch top or bottom edges!) and prefer x=28%..92% because the circular avatar overlaps the bottom-left corner (x<25%, y>55%) on profile cards.',
                             },
+                            shell_skin: { params: 'shell_skin_config: light and dark #RRGGBB palettes, text contrast >= 4.5:1. Optional image_path and sticker_path.' },
                             bubble: {
                                 background: 'Optional `image_path`: 900x360 (~5:2) PNG/WebP/JPEG (<= 4 MiB). Rendered with resizeMode="cover" behind a theme-adaptive readability scrim (`bubble_scrim`, 0.45..0.92, default 0.72: soft light veil in Light mode, deep dark veil in Dark mode). Use subtle ambient textures/gradients rather than rigid perimeter borders (bubbles vary dynamically from 1 short word to multi-line paragraphs). Use lower scrim (0.50..0.62) for soft low-contrast art or higher scrim (0.72..0.84) for busy art.',
                                 sticker: 'Optional `sticker_path`: 256x256 square transparent PNG or WebP (<= 4 MiB). Rendered unclipped at 42x42px in chat (26x26px compact preview) popping off the TOP-RIGHT corner of the bubble. Ideal for chibi mascots or crisp emblems with bold silhouettes; avoid tiny details or text.',
@@ -3014,7 +3021,8 @@ export async function runManageShopWorkshop(
                 return { isError: false, text: compactJson(res) };
             }
             case 'submit': {
-                if (!args.kind) return { isError: true, text: 'submit requires kind (frame | banner | title | bubble).' };
+                if (!args.kind) return { isError: true, text: 'submit requires kind (frame | banner | title | bubble | shell_skin).' };
+                if (args.kind === 'shell_skin' && !args.shell_skin_config) return { isError: true, text: 'submit requires shell_skin_config.' };
                 if (!args.name_zh?.trim()) return { isError: true, text: 'submit requires name_zh.' };
                 const image = args.image_path
                     ? readLocalWorkshopImage(args.image_path, { isSharedRuntime: port.isSharedRuntime })
@@ -3043,6 +3051,7 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_scale === 'number' ? { frameScale: args.frame_scale } : {}),
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint ? { bubbleTint: args.bubble_tint } : {}),
+                    ...(args.shell_skin_config ? { shellSkinConfig: args.shell_skin_config } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
                     ...(args.title_palette ? { titlePalette: args.title_palette } : {}),
                     ...(args.title_effect ? { titleEffect: args.title_effect } : {}),
@@ -3081,6 +3090,7 @@ export async function runManageShopWorkshop(
                     ...(typeof args.frame_scale === 'number' ? { frameScale: args.frame_scale } : {}),
                     ...(typeof args.frame_offset_y === 'number' ? { frameOffsetY: args.frame_offset_y } : {}),
                     ...(args.bubble_tint !== undefined ? { bubbleTint: args.bubble_tint } : {}),
+                    ...(args.shell_skin_config ? { shellSkinConfig: args.shell_skin_config } : {}),
                     ...(typeof args.bubble_scrim === 'number' ? { bubbleScrim: args.bubble_scrim } : {}),
                     ...(args.title_palette !== undefined ? { titlePalette: args.title_palette } : {}),
                     ...(args.title_effect !== undefined ? { titleEffect: args.title_effect } : {}),

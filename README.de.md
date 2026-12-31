@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.234` · `Agent 1.2.374`** — Spezialisten können freigegebene Werkzeuge für eine einzelne Aufgabe nutzen. DingTalk zeigt den Fortschritt im Chat an und liefert Dateien und mobil lesbare Berichte direkt dort.
+> **`v2.10.235` · `Agent 1.2.375`** — Gestalte die Chatansicht in der Werkstatt. In deiner Abwesenheit kann deine KI anhand von Arbeitszusammenfassungen antworten. Du entscheidest, aus welchen Chats ein Spezialist lernen darf.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

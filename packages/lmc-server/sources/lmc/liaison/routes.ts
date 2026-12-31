@@ -1,3 +1,4 @@
+import { activeProxy, proxySchema, requiresOwner, sensitiveWork, workSensitivity } from './workSafety';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError, type AccountRole } from '../access/policy';
@@ -164,6 +165,8 @@ export interface ExecutiveMemberSessionTranscriptResult {
 }
 
 export interface LiaisonAndExecutiveRouteDeps {
+    readOfflineWork?: (owner: string, pinned: string | undefined, publishedIds: string[]) => Promise<Array<{ sessionId: string }>>;
+    hasOnlineSession?: (owner: string) => Promise<boolean>;
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     multiAccountEnabled: () => boolean;
@@ -219,6 +222,7 @@ export interface LiaisonAndExecutiveRouteDeps {
 const SAFE_ID = z.string().min(1).max(191).regex(/^[A-Za-z0-9._:@/-]+$/);
 
 const prefsPatchSchema = z.object({
+    outOfOfficeProxy: proxySchema.optional(),
     enabled: z.boolean().optional(),
     autoReadOnlyReply: z.boolean().optional(),
     shareWorkDigest: z.boolean().optional(),
@@ -245,7 +249,7 @@ const createRequestSchema = z.object({
     toAccountId: SAFE_ID,
     targetSessionId: SAFE_ID.optional(),
     fromSessionId: SAFE_ID.optional(),
-    kind: z.enum(['readonly_query', 'coordinate']).default('readonly_query'),
+    kind: z.enum(['readonly_query', 'coordinate', 'action_request']).default('readonly_query'),
     subject: z.string().min(1).max(120),
     question: z.string().min(1).max(2_000),
     contextSnippet: z.string().max(600).optional(),
@@ -571,6 +575,20 @@ export function registerLiaisonAndExecutiveRoutes(
             };
         };
 
+        scope.get('/v1/lmc/liaison/policy', async req => {
+            const actor = await requireActor(req);
+            const prefs = store.getPrefs(actor.id);
+            return { ...prefs, outOfOfficeProxy: prefs.outOfOfficeProxy ?? { enabled: false } };
+        });
+        scope.put('/v1/lmc/liaison/policy', { bodyLimit: 16384 }, async req => {
+            const actor = await requireActor(req, { webOnly: true });
+            const { prefs, escalated } = store.patchPrefs(actor.id, parseInput(prefsPatchSchema, req.body), now());
+            flushStaleResults({ escalated, expired: [] });
+            void deps.audit?.({ actorId: actor.id, targetId: actor.id, action: 'liaison.policy.update',
+                after: { enabled: prefs.outOfOfficeProxy?.enabled, expiresAt: prefs.outOfOfficeProxy?.expiresAt } }).catch(() => {});
+            return { ...prefs, outOfOfficeProxy: prefs.outOfOfficeProxy ?? { enabled: false } };
+        });
+
         // 1. Member self-service preferences (read: Web/Device/Session; write: Web ONLY)
         scope.get('/v1/lmc/liaison/prefs', async (req) => {
             const actor = await requireActor(req);
@@ -595,7 +613,8 @@ export function registerLiaisonAndExecutiveRoutes(
                 actorId: actor.id,
                 targetId: actor.id,
                 action: 'liaison.prefs.update',
-                after: { ...prefs },
+                after: { enabled: prefs.enabled, autoReadOnlyReply: prefs.autoReadOnlyReply, shareWorkDigest: prefs.shareWorkDigest,
+                    outOfOfficeProxy: prefs.outOfOfficeProxy?.enabled, expiresAt: prefs.outOfOfficeProxy?.expiresAt },
             }).catch(() => {});
             return {
                 adminAllowed: actor.teamLiaisonEnabled,
@@ -785,14 +804,61 @@ export function registerLiaisonAndExecutiveRoutes(
                 { engine: resolvedTargetDigest?.engine ?? null, actorRole: target.role },
             );
 
-            const kind: LiaisonRequestKind = body.kind;
+            const kind: LiaisonRequestKind = body.kind === 'action_request' ? 'coordinate' : body.kind;
+            const offlineEnabled = activeProxy(targetPrefs.outOfOfficeProxy, now());
+            const query = [body.subject, body.question, body.contextSnippet].join(' ');
+            const online = () => deps.hasOnlineSession ? deps.hasOnlineSession(target.id)
+                : deps.listLiveSessionIds([target.id]).then(ids => ids.size > 0);
+            let offline: { answer: string | null } | undefined;
+            if (offlineEnabled && !pinnedSessionLive && !await online()) {
+                const sensitivity = workSensitivity(query);
+                if (sensitivity === 'hard') {
+                    void deps.audit?.({ actorId: actor.id, targetId: target.id, action: 'liaison.proxy.blocked',
+                        after: { outOfOfficeProxy: true, kind } }).catch(() => {});
+                    throw new AccessError(403, 'sensitive_proxy_query', '离线代答不处理敏感信息');
+                }
+                offline = { answer: null };
+                if (kind === 'readonly_query' && sensitivity === 'safe' && !requiresOwner(query, body.question)
+                    && targetPrefs.shareWorkDigest && targetPrefs.autoReadOnlyReply) {
+                    const publishedIds = store.listDigests(now()).filter(d => d.accountId === target.id
+                        && (!body.targetSessionId || body.targetSessionId === d.sessionId)).map(d => d.sessionId);
+                    const eligible = publishedIds.length
+                        ? await deps.readOfflineWork?.(target.id, body.targetSessionId, publishedIds).catch(() => []) ?? [] : [];
+                    // Recheck live presence, account access and current policy after the asynchronous source reads.
+                    const [active, liveTarget] = await Promise.all([online(), deps.loadActor(target.id)]);
+                    if (!liveTarget?.enabled || !liveTarget.teamLiaisonEnabled || (liveTarget.role !== 'admin' && liveTarget.approvalPending))
+                        throw new AccessError(403, 'target_unavailable', '目标同事当前不可用');
+                    const publishedById = new Map(store.listDigests(now()).filter(d => d.accountId === target.id).map(d => [d.sessionId, d]));
+                    const lines: string[] = [];
+                    for (const { sessionId } of eligible) {
+                        const digest = publishedById.get(sessionId);
+                        if (!digest || !publishedIds.includes(sessionId)) continue;
+                        const text = [digest.title, digest.summary].filter(Boolean).join('：');
+                        if (!text || sensitiveWork(text)) continue;
+                        const safe = scrubLiaisonText(text, 420);
+                        if (safe && !sensitiveWork(safe)) lines.push(safe);
+                    }
+                    const terms = query.toLowerCase().match(/[a-z0-9]{2,}|[\u4e00-\u9fff]{2}/g) ?? [];
+                    const score = (s: string) => terms.filter(t => s.toLowerCase().includes(t)).length;
+                    const best = lines.sort((a,b) => score(b) - score(a))[0];
+                    const current = store.getPrefs(target.id);
+                    if (best && !active && current.enabled && current.shareWorkDigest && current.autoReadOnlyReply
+                        && activeProxy(current.outOfOfficeProxy, now())) {
+                        const answer = ['离线代答（工作摘要）', current.outOfOfficeProxy?.note, best].filter(Boolean).join('\n');
+                        if (!sensitiveWork(answer)) {
+                            screenLiaisonPrompt([{ raw: answer, maxChars: 4000, allowNewlines: true }], { actorRole: actor.role });
+                            offline.answer = answer;
+                        }
+                    }
+                }
+            }
             const canAutoReadOnly =
                 kind === 'readonly_query'
                 && targetPrefs.autoReadOnlyReply
                 && resolvedTargetDigest !== null
                 && pinnedSessionLive;
-            const initialStatus = canAutoReadOnly ? 'pending_auto' : 'awaiting_owner_approval';
-            const fallbackDigest = resolvedTargetDigest
+            const initialStatus = offline?.answer ? 'answered' : canAutoReadOnly ? 'pending_auto' : 'awaiting_owner_approval';
+            const fallbackDigest = !offline && resolvedTargetDigest
                 ? `${resolvedTargetDigest.title}${resolvedTargetDigest.project ? `（${resolvedTargetDigest.project}）` : ''}${resolvedTargetDigest.summary ? `：${resolvedTargetDigest.summary}` : ''}`
                 : null;
 
@@ -800,6 +866,7 @@ export function registerLiaisonAndExecutiveRoutes(
                 clientRequestId: body.clientRequestId ?? null,
                 kind,
                 status: initialStatus,
+                offline,
                 hop: derivedHop,
                 fromAccountId: actor.id,
                 fromSessionId,
@@ -818,6 +885,10 @@ export function registerLiaisonAndExecutiveRoutes(
 
             if (!duplicate) {
                 deps.notifyRealtime?.([actor.id, target.id]);
+                if (record.answerSource === 'ai_ooo_readonly') {
+                    void deps.onAutoAnswered?.(record).catch(() => {});
+                    void deps.onReplyReceived?.(record).catch(() => {});
+                }
                 if (record.status === 'awaiting_owner_approval') {
                     void deps.onApprovalRequired?.(record).catch((err) => {
                         log(`[liaison] approval notify failed: ${err instanceof Error ? err.message : 'unknown'}`);
@@ -827,14 +898,15 @@ export function registerLiaisonAndExecutiveRoutes(
                     actorId: actor.id,
                     targetId: target.id,
                     action: 'liaison.request.create',
-                    after: { id: record.id, kind: record.kind, status: record.status, hop: record.hop },
+                    after: { id: record.id, kind: record.kind, status: record.status, hop: record.hop, answerSource: record.answerSource,
+                        outOfOfficeProxy: record.outOfOfficeProxy, outOfOfficeEscalated: record.outOfOfficeEscalated },
                 }).catch(() => {});
             }
 
             return {
                 request: await viewRequest(record, actor.id),
                 duplicate,
-                routing: record.status === 'pending_auto'
+                routing: record.answerSource === 'ai_ooo_readonly' ? 'ai_ooo_readonly' : record.status === 'pending_auto'
                     ? 'auto_readonly_dispatched'
                     : (kind === 'coordinate' ? 'awaiting_owner_confirmation' : 'target_offline_or_manual_approval'),
             };

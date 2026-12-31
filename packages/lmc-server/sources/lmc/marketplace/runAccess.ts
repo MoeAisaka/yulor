@@ -25,7 +25,10 @@ export function groupBusinessRead(body: unknown): boolean {
     if (!tool.success || !businessReads.has(tool.data.name)) return false;
     const args = tool.data.arguments ?? {};
     if (tool.data.name === 'run_sql' && typeof args.sql !== 'string') return false;
-    const databaseTool = /(?:^|_)(?:sql|query|select|execute)(?:_|$)/i.test(tool.data.name);
+    // Query tools can take arbitrary aliases. Other tools often accept ordinary
+    // prose, so only SQL-bearing fields inherit the SQL checks there.
+    const databaseTool = /^(?:run_sql$|query|execute)/i.test(tool.data.name);
+    const acceptsQuery = ['export_excel', 'analyze_result'].includes(tool.data.name);
     const writeSql = /;|\/\*|--|\b(?:insert|update|delete|merge|alter|create|replace|drop|truncate|grant|revoke|into|call|load_file|outfile|execute|copy|set|lock|attach|detach|pragma|exec)\b/i;
     let remaining = 1024;
     const safe = (value: unknown, depth: number, scanSql = databaseTool): boolean => {
@@ -38,10 +41,11 @@ export function groupBusinessRead(body: unknown): boolean {
             const nested = (value as Record<string, unknown>)[key];
             const field = key.replace(/[-_]/g, '').toLowerCase();
             if (/^(?:accountid|userid|role|impersonate|credentials?|headers?|authorization|command|action|method|url|endpoint|accesstoken|apikey|password|secret)$/.test(field)) return false;
-            const sqlField = ['sql', 'statement', 'sqlquery', 'rawsql'].includes(field);
+            const sqlField = ['sql', 'statement', 'sqlquery', 'rawsql', 'sqltext', 'sqlstatement', 'querysql'].includes(field);
             if (sqlField
                 && (typeof nested !== 'string' || !/^\s*(?:select|with)\b/i.test(nested))) return false;
-            return safe(nested, depth + 1, scanSql || sqlField || field === 'statements');
+            const queryField = acceptsQuery && ['q', 'query', 'queries'].includes(field);
+            return safe(nested, depth + 1, scanSql || sqlField || field === 'statements' || field === 'sqlstatements' || queryField);
         });
     };
     return safe(args, 0) && safe(tool.data._meta, 0);

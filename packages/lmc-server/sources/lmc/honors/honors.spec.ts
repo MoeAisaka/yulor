@@ -1390,6 +1390,68 @@ describe('honors catalog, store, and routes', () => {
         await app.close();
     });
 
+    it('validates both shell palettes, publishes and gates equip/reset by ownership', async () => {
+        const app = createApp({ withLeaderboardSync: false });
+        const request = (method: 'POST' | 'PUT' | 'GET' | 'PATCH', path: string, payload?: object, account = 'acct_alice') =>
+            app.inject({ method, url: '/v1/lmc/honors/' + path, headers: { authorization: 'Bearer ' + account }, payload });
+        const white = '#FFFFFF', black = '#000000';
+        const light = { canvasBg: white, canvasText: black, canvasTextMuted: black, sidebarBg: white,
+            sidebarActiveBg: black, sidebarActiveText: white, accent: black, accentText: white, composerBg: white,
+            composerBorder: black, headerBg: white, headerTint: black };
+        const dark = { ...light, canvasBg: black, canvasText: white, canvasTextMuted: white,
+            sidebarBg: black, composerBg: black, headerBg: black, headerTint: white };
+        const config = { light, dark, cornerStickerSize: 72, backgroundOpacity: 0.18, readabilityScrim: 0.45 };
+        const submit = (over: object) => request('POST', 'workshop/items', {
+            kind: 'shell_skin', nameZh: 'Paper', shellSkinConfig: { ...config, ...over },
+        });
+        for (const bad of [{ dark: light }, { light: dark }, { dark: { ...dark, accentText: black } }, { light: { ...light, canvasTextMuted: '#999999' } },
+            { cornerStickerPosition: 'left' }, { cornerStickerSize: 23 }, { backgroundOpacity: 0.19 }, { readabilityScrim: 0.46 },
+            { extra: 'css' }, { backgroundImageFile: '../file.jpg' }, { cornerStickerFile: 'a'.repeat(32) + '.png' }])
+            expect((await submit(bad)).statusCode).toBe(400);
+        expect((await request('POST', 'workshop/items', { kind: 'shell_skin', nameZh: 'Missing' })).statusCode).toBe(400);
+        const res = await submit({});
+        expect(res.statusCode, res.body).toBeLessThan(300);
+        const item = res.json().item;
+        expect(item).toMatchObject({ cost: 500, royaltyPerSale: 100, shellSkinConfig: config });
+        const equip = (shellSkinId: string | null, actor = 'acct_alice') => request('PUT', 'me/cosmetics', { shellSkinId }, actor);
+        expect((await equip(item.cosmeticId)).statusCode).toBe(403);
+        const approved = await request('POST', 'admin/workshop/' + item.id + '/review',
+            { decision: 'approve', expectedUpdatedAt: item.updatedAt }, 'acct_admin');
+        expect(approved.statusCode, approved.body).toBe(200);
+        expect((await equip(item.cosmeticId, 'acct_bob')).statusCode).toBe(403);
+        expect((await equip(item.cosmeticId)).statusCode).toBe(200);
+        resetHonorsStoreCacheForTests();
+        expect((await request('GET', 'me')).json()).toMatchObject({ equippedShellSkinId: item.cosmeticId, equippedShellSkin: config });
+        const VALID_PNG = Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        ]);
+        const VALID_GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])]);
+        const update = await request('PATCH', 'workshop/items/' + item.id, {
+            shellSkinConfig: { ...config, cornerStickerSize: 36, cornerStickerPosition: 'bottom-right' },
+            image: { mimeType: 'image/png', base64: VALID_PNG.toString('base64') },
+            stickerImage: { mimeType: 'image/gif', base64: VALID_GIF.toString('base64') },
+        });
+        expect(update.statusCode, update.body).toBe(200);
+        const pending = update.json().item.pendingRevision;
+        expect((await request('GET', 'me')).json().equippedShellSkin.cornerStickerSize).toBe(72);
+        const review = await request('POST', 'admin/workshop/' + item.id + '/review',
+            { decision: 'approve', expectedUpdatedAt: pending.updatedAt }, 'acct_admin');
+        expect(review.statusCode, review.body).toBe(200);
+        resetHonorsStoreCacheForTests();
+        expect((await request('GET', 'me')).json().equippedShellSkin).toMatchObject({
+            cornerStickerSize: 36, backgroundImageFile: expect.stringMatching(/\.png$/), cornerStickerFile: expect.stringMatching(/\.gif$/),
+        });
+        const rollback = await request('POST', 'workshop/items/' + item.id + '/rollback', { targetVersion: 1 });
+        expect(rollback.statusCode, rollback.body).toBe(200);
+        expect((await request('GET', 'me')).json().equippedShellSkin).toMatchObject({
+            cornerStickerSize: 72, backgroundImageFile: null, cornerStickerFile: null,
+        });
+        expect((await equip(null)).statusCode).toBe(200);
+        expect((await request('GET', 'me')).json().equippedShellSkin).toBeNull();
+        await app.close();
+    });
+
     it('supports Creative Workshop MCP lifecycle: submit, private pending assets, admin review, 20% spendable-only royalties, withdraw & clawback', async () => {
         const submittedEvents: any[] = [];
         const reviewedEvents: any[] = [];

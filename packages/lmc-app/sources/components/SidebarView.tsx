@@ -24,7 +24,8 @@ import { resolveWebTopSafeAreaInset } from './navigation/headerMetrics';
 import { openReflectDialog } from './lmc/ReflectDialog';
 import { openWiki } from './lmc/wiki/WikiDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { useMainShellSkin, useShellTheme } from './lmc/shellSkinContext';
 import { Text } from './StyledText';
 import { Typography } from '@/constants/Typography';
 import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
@@ -134,8 +135,9 @@ function BrandAction({ testID, icon, label, tooltip, active = false, count = 0, 
     dot?: 'accent' | 'success' | null;
     onPress: () => void;
 }) {
-    const { theme } = useUnistyles();
-    const accent = uiTones(theme).accent;
+    const theme = useShellTheme('sidebar');
+    const skin = useMainShellSkin()?.tokens;
+    const accent = skin ? { bg: skin.sidebarActiveBg, fg: skin.sidebarActiveText } : uiTones(theme).accent;
     return (
         <Pressable
             testID={testID}
@@ -158,7 +160,7 @@ function BrandAction({ testID, icon, label, tooltip, active = false, count = 0, 
 
 export const SidebarView = React.memo(() => {
     const styles = stylesheet;
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const safeArea = useSafeAreaInsets();
     const topInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
     const accountCardRef = React.useRef<View>(null);

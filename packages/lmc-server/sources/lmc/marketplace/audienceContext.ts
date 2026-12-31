@@ -6,9 +6,9 @@ import type { AccountAudienceContext } from './types';
  * Loads the normalized directory department IDs (including every parent ancestor across
  * all direct departments, or strictly the admin override when set) for `accountId`.
  */
-export async function loadAccountAudienceContext(accountId: string): Promise<AccountAudienceContext> {
+export async function loadAccountAudienceContext(accountId: string): Promise<AccountAudienceContext & { lookupIncomplete?: true }> {
     const [resolvedMap, dtBinding, knownDepts] = await Promise.all([
-        resolveAccountDepartments([accountId]).catch(() => new Map()),
+        resolveAccountDepartments([accountId]).catch(() => null),
         db.lmcDingtalkBinding.findUnique({
             where: { accountId },
             select: {
@@ -20,9 +20,13 @@ export async function loadAccountAudienceContext(accountId: string): Promise<Acc
                 deptAncestorIds: true,
             },
         }),
-        prismaDepartmentStore().listDepartments().catch(() => []),
+        prismaDepartmentStore().listDepartments().catch(() => null),
     ]);
-    const resolved = resolvedMap.get(accountId) ?? null;
+    // A failed lookup cannot establish that prior department access was revoked;
+    // still return any directly bound departments alongside lookupIncomplete so
+    // non-revocation callers keep working without widening access.
+    const lookupIncomplete = !resolvedMap || !knownDepts;
+    const resolved = resolvedMap?.get(accountId) ?? null;
     const deptSet = new Set<string>();
     const add = (v: unknown) => {
         const s = typeof v === 'number' && Number.isFinite(v)
@@ -33,7 +37,7 @@ export async function loadAccountAudienceContext(accountId: string): Promise<Acc
         if (s && s !== '1') deptSet.add(s);
     };
     const parentByDept = new Map<string, string | null>();
-    for (const d of knownDepts) {
+    for (const d of (knownDepts ?? [])) {
         if (!dtBinding?.corpId || d.corpId === dtBinding.corpId) {
             parentByDept.set(d.deptId, d.parentId);
         }
@@ -73,5 +77,5 @@ export async function loadAccountAudienceContext(accountId: string): Promise<Acc
             addWithAncestors(dtBinding.leafDeptId);
         }
     }
-    return { deptIds: [...deptSet] };
+    return lookupIncomplete ? { deptIds: [...deptSet], lookupIncomplete: true } : { deptIds: [...deptSet] };
 }

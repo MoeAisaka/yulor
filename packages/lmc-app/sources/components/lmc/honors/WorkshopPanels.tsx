@@ -16,12 +16,16 @@ import {
     type WorkshopRulesSummary,
 } from '@/sync/apiHonors';
 import { refreshMyHonors, useHonorAssetUrl } from '@/sync/useMemberHonors';
+import { t } from '@/text';
+import { lowestShellSkinContrast, shellSkinIssues } from '@/utils/lmc/shellSkin';
 import { SettingsBadge, SettingsButton, SettingsCard, useSettingsTokens, type SettingsTone } from '../settings/settingsPrimitives';
 import { CUSTOM_FRAME_OFFSET, CUSTOM_FRAME_SCALE } from './CustomCosmeticImage';
 import type { HonorCopy } from './honorCopy';
 import { BUBBLE_PREVIEW_CANVAS, BUBBLE_TINT_PALETTES } from './honorFramePalettes';
 import { MemberFramedAvatar } from './MemberFramedAvatar';
+import { MiniShellPreview } from './MiniShellPreview';
 import { ProfileBannerArt } from './ProfileBannerArt';
+import { openShellSkinCreator } from './ShellSkinCreatorDialog';
 import { ShopItemPreview } from './ShopItemPreview';
 import { TitleDualPreview } from './TitleStyleFields';
 import { UserMessageBubbleShell, clampBubbleScrim } from './UserMessageBubbleShell';
@@ -291,6 +295,31 @@ function WorkshopReviewInspector({ item, copy, zh, avatar }: {
         );
     }
 
+    if (item.kind === 'shell_skin') {
+        const config = item.shellSkinConfig;
+        const broken = shellSkinIssues(config).length > 0;
+        const ratio = config && !broken ? Math.min(lowestShellSkinContrast(config.light), lowestShellSkinContrast(config.dark)) : 0;
+        const file = (name: string | null | undefined) => (name ? `/v1/lmc/honors/assets/${name}` : null);
+        return (
+            <View testID={`workshop-review-preview-${item.id}`} style={{ gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {(['light', 'dark'] as const).map((scheme) => (
+                        <View key={scheme} style={{ flexGrow: 1, flexBasis: 280, minWidth: 0, borderRadius: tokens.radius.control, borderWidth: 1, borderColor: tokens.border, overflow: 'hidden' }}>
+                            <MiniShellPreview testID={`workshop-review-shell-${scheme}-${item.id}`} config={config} scheme={scheme} />
+                        </View>
+                    ))}
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    <RawAssetTile testID={`workshop-review-raw-bg-${item.id}`} assetUrl={file(config?.backgroundImageFile)} label={t('lmc.shellSkin.picture')} zoomHint={copy.workshopZoomRaw} aspectRatio={1.6} />
+                    <RawAssetTile testID={`workshop-review-raw-sticker-${item.id}`} assetUrl={file(config?.cornerStickerFile)} label={t('lmc.shellSkin.sticker')} zoomHint={copy.workshopZoomRaw} aspectRatio={1} />
+                </View>
+                <Text testID={`workshop-review-params-${item.id}`} style={[text.meta, broken && { color: tokens.tones.danger.fg }]}>
+                    {broken ? t('lmc.shellSkin.fallback') : t('lmc.shellSkin.lowestContrast', { ratio: (Math.floor(ratio * 10) / 10).toFixed(1) })}
+                </Text>
+            </View>
+        );
+    }
+
     const titleZh = item.titleZh || item.nameZh;
     const titleEn = item.titleEn || item.nameEn;
     const titleLabel = zh ? titleZh : titleEn;
@@ -359,6 +388,9 @@ export function MyWorkshopPanel({ myHonors, copy, zh, run, avatar }: {
             <View style={{ gap: 2 }}>
                 <Text accessibilityRole="header" style={text.title}>{copy.myWorkshop}</Text>
                 <Text testID="community-my-workshop-guide" style={text.meta}>{copy.myWorkshopGuide(terms.percent, terms.royalties.join(' / '))}</Text>
+            </View>
+            <View style={{ flexDirection: 'row' }}>
+                <SettingsButton testID="community-my-workshop-new-skin" size="sm" icon="color-palette-outline" label={t('lmc.shellSkin.create')} onPress={openShellSkinCreator} />
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 24 }}>
                 {([['royalty', copy.workshopTotalRoyalty, royalty], ['sales', copy.workshopTotalSales, totals.sales]] as const).map(([key, label, value]) => (

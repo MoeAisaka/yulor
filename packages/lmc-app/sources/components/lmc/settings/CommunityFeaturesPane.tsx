@@ -41,6 +41,7 @@ import { openMemberMiniProfile } from '../honors/MemberIdentityChip';
 import { MyWorkshopPanel } from '../honors/WorkshopPanels';
 import { openPointsLedger, openPointsTransfer } from '../honors/PointsTransfer';
 import { VersionChip } from '../honors/WorkshopVersions';
+import { ShellSkinResetBar } from '../honors/ShellSkinResetBar';
 import { ShopItemPreview } from '../honors/ShopItemPreview';
 import { UserMessageBubbleShell } from '../honors/UserMessageBubbleShell';
 import { AdminCustomShopSection } from './AdminCustomShopSection';
@@ -575,6 +576,7 @@ const SHELVES: ReadonlyArray<{ kind: PointsShopItemKind; min: number; max: numbe
     { kind: 'banner', min: 280, max: 2, least: 1 },
     { kind: 'bubble', min: 200, max: 3, least: 1 },
     { kind: 'title', min: 168, max: 4, least: 2 },
+    { kind: 'shell_skin', min: 280, max: 2, least: 1 },
 ];
 
 const PERSONAL_KINDS: readonly PersonalCustomKind[] = ['title', 'banner', 'bubble'];
@@ -584,6 +586,7 @@ const EQUIP: Record<PointsShopItemKind, (cosmeticId: string) => UpdateMyCosmetic
     banner: (bannerId) => ({ bannerId }),
     title: (titleId) => ({ titleId }),
     bubble: (bubbleId) => ({ bubbleId }),
+    shell_skin: (shellSkinId) => ({ shellSkinId }),
 };
 
 function PointsShop({ myHonors, run, save, copy, zh, width }: {
@@ -617,7 +620,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
         ['received', 'neutral', 'gift-outline', wallet.transferInPoints ?? 0, copy.receivedPill],
         ['sent', 'neutral', 'arrow-up-outline', wallet.transferOutPoints ?? 0, copy.sentPill],
     ] as const).filter(([, , , points]) => points > 0);
-    const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle, bubble: copy.shopBubble };
+    const shelfLabel: Record<PointsShopItemKind, string> = { frame: copy.shopFrame, banner: copy.shopBanner, title: copy.shopTitle, bubble: copy.shopBubble, shell_skin: copy.shopShellSkin };
     const shelves = SHELVES
         .filter(({ kind }) => filter === 'all' || workshop || filter === kind)
         .map((shelf) => ({ ...shelf, items: myHonors.shopItems.filter((item) => item.kind === shelf.kind && (!item.hidden || item.owned) && (!workshop || item.source === 'workshop')) }))
@@ -667,10 +670,12 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                     { value: 'banner', label: copy.shopBanner },
                     { value: 'bubble', label: copy.shopBubble },
                     { value: 'title', label: copy.shopTitle },
+                    { value: 'shell_skin', label: copy.shopShellSkin },
                     { value: 'workshop', label: copy.shopWorkshop },
                 ]}
             />
             <View ref={goods} testID="community-shop-goods" style={{ gap: uiSpace.md }}>
+            {workshop || filter === 'shell_skin' ? <ShellSkinResetBar testID="community-shell-skin-worn" /> : null}
             {workshop ? <MyWorkshopPanel myHonors={myHonors} copy={copy} zh={zh} run={run} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} /> : null}
             <PersonalCustomShop kinds={personal} width={width} myHonors={myHonors} zh={zh} run={run} save={save} avatar={{ name: own.fallbackInitial, avatarUrl: own.avatarUrl }} />
             <View testID="community-shop-items" style={{ gap: uiSpace.lg }}>
@@ -684,7 +689,7 @@ function PointsShop({ myHonors, run, save, copy, zh, width }: {
                                     key={item.id}
                                     item={item}
                                     myHonors={myHonors}
-                                    equipped={item.owned && (kind === 'frame' ? cosmetics.frameId : kind === 'banner' ? cosmetics.bannerId : kind === 'bubble' ? cosmetics.bubbleId : cosmetics.titleId) === item.cosmeticId}
+                                    equipped={item.owned && (kind === 'shell_skin' ? (myHonors.equippedShellSkinId === item.id ? item.cosmeticId : myHonors.equippedShellSkinId) : kind === 'frame' ? cosmetics.frameId : kind === 'banner' ? cosmetics.bannerId : kind === 'bubble' ? cosmetics.bubbleId : cosmetics.titleId) === item.cosmeticId}
                                     busy={busy === item.id}
                                     locked={Boolean(busy)}
                                     copy={copy}

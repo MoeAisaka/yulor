@@ -38,6 +38,7 @@ vi.mock('../SmoothCollapsible', () => ({ SmoothChevron: () => null, SmoothCollap
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./openDeliverable', () => ({ deliverableIcon: () => 'link', openDeliverable: vi.fn(), openRunSession: vi.fn() }));
 vi.mock('./SpecialistDispatchDialog', () => ({ openSpecialistDispatch: state.dispatch }));
+vi.mock('./SpecialistKnowledgePanel', () => ({ openSpecialistKnowledge: vi.fn() }));
 vi.mock('./SpecialistEditorDialog', () => ({ openSpecialistEditor: state.edit }));
 
 import { badgeCode, badgeLook, barcodePath, staffNumber } from '@/utils/lmc/cyberBadge';

@@ -86,7 +86,8 @@ describe('desktop sidebar toggle & focus mode contract', () => {
     it('stands on the page\'s own ground with no line between them', () => {
         const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
         const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
-        expect(navigator).toContain('const canvas = useDesktopShellCanvas();');
+        expect(navigator).toContain('const pageCanvas = useDesktopShellCanvas();');
+        expect(navigator).toContain('sidebarBg ?? pageCanvas');
         expect(navigator).toContain('backgroundColor: canvas,');
         expect(navigator).toContain('borderRightWidth: 0');
         expect(navigator).not.toMatch(/borderRightColor|groupped/);

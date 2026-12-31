@@ -57,6 +57,8 @@ describe('explicit business context authorization', () => {
             expect((await patch({ description: 'Updated', boundContextSessionIds: ['business'] })).statusCode).toBe(200);
             expect(readBusinessSummary).not.toHaveBeenCalled();
             if (route === 'admin') {
+                for (const payload of [{ execution: { model: 'other' } }, { triggers: { manualEnabled: true } }, { memoryScope: 'personal_only' }])
+                    expect((await patch(payload)).json().code).toBe('context_detach_required');
                 expect((await patch({ accessScope: 'public' })).statusCode).toBe(403);
                 expect((await patch({ ownerAccountId: 'admin', boundContextSessionIds: ['business'] })).statusCode).toBe(403);
             }
@@ -65,7 +67,9 @@ describe('explicit business context authorization', () => {
             expect(specialistStore.getSpecialist(id)).toMatchObject({ enabled: false, boundContextSessionIds: ['business'] });
             expect((await request('POST', id + '/dispatch', { title: 'Review', prompt: 'Review work' })).statusCode).toBe(403);
             expect(dispatchSpecialistSession).not.toHaveBeenCalled();
-            expect((await patch({ boundContextSessionIds: [] })).statusCode).toBe(200);
+            const detached = await patch({ boundContextSessionIds: [], ...(route === 'admin' ? { execution: { model: 'other' } } : {}) });
+            expect(detached.statusCode, detached.body).toBe(200);
+            expect(specialistStore.getSpecialist(id)?.boundContextSessionIds).toEqual([]);
         } finally {
             await app.close();
             rmSync(dir, { recursive: true, force: true });

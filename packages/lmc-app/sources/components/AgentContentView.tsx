@@ -5,7 +5,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { ScrollView } from 'react-native-gesture-handler';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useUnistyles } from 'react-native-unistyles';
+import { useMainShellSkin, useShellTheme } from './lmc/shellSkinContext';
 import { installWebComposerViewport } from '@/utils/webComposerViewport';
 
 interface AgentContentViewProps {
@@ -34,7 +34,8 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
     visibleDockHeight,
     placeholderTopInset = 0,
 }) => {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('canvas');
+    const skinGround = useMainShellSkin()?.tokens.canvasBg;
     // Fade into the chat surface instead of painting black bands over the
     // desktop's graphite background. Native retains its black surface.
     const darkFadeRgb = Platform.OS === 'web' ? '33, 33, 33' : '0, 0, 0';
@@ -110,7 +111,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                         }}
                     >
                         <LinearGradient
-                            colors={theme.dark
+                            colors={skinGround ? [`${skinGround}00`, `${skinGround}2E`, `${skinGround}${webDock ? 'E0' : 'BD'}`] : theme.dark
                                 ? [`rgba(${darkFadeRgb}, 0)`, `rgba(${darkFadeRgb}, 0.20)`, `rgba(${darkFadeRgb}, ${webDock ? 0.84 : 0.66})`]
                                 : ['rgba(255, 255, 255, 0)', 'rgba(255, 255, 255, 0.18)', `rgba(255, 255, 255, ${webDock ? 0.88 : 0.74})`]}
                             locations={[0, 0.42, 1]}

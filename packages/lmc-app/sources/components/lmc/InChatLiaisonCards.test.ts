@@ -56,7 +56,7 @@ vi.mock('@/text', async () => {
     return { getDateLocale: () => 'en-US', t: (key: string, params: any) => { const value = key.split('.').reduce((at: any, part) => at[part], en as any); return typeof value === 'function' ? value(params) : value; } };
 });
 vi.mock('./SmoothCollapsible', () => ({ SmoothCollapsible: ({ expanded, children }: any) => (expanded ? children : null), SmoothChevron: 'SmoothChevron' }));
-vi.mock('./missionUi', () => ({ MissionButton: 'MissionButton' }));
+vi.mock('./missionUi', () => ({ MissionButton: 'MissionButton', MissionBadge: 'MissionBadge' }));
 vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: state.hub }));
 vi.mock('./Toast', () => ({ showToast: state.toast }));
 
@@ -103,6 +103,10 @@ describe('InChatLiaisonDivider', () => {
         await press('liaison-divider-toggle');
         expect(all()).toContain('All merged.');
         expect(words('liaison-divider-source')).toBe('Sam · Answered by AI after approval');
+        act(() => tree.unmount()); tree = null;
+        await show(divider(fenced('[colleague-liaison · answered · id=lr_5 · out-of-office read-only proxy reply]', ['Colleague: Sam', 'Subject: Icons', '', 'Half way.'], 'Report.')));
+        await press('liaison-divider-toggle');
+        expect(words('liaison-divider-source')).toBe('Sam · Out-of-office proxy');
         act(() => tree.unmount()); tree = null;
         await show(divider(fenced('[colleague-liaison · declined · id=lr_3 · owner declined]', ['Colleague: Sam', 'Subject: Icons', '', 'Colleague declined this request.'], 'Report.')));
         expect(words('liaison-divider-label')).toBe('Sam declined');
@@ -216,6 +220,17 @@ describe('SessionLiaisonApprovalBar', () => {
         await press('liaison-approval-approve');
         expect(state.decide).toHaveBeenCalledWith('r1', { decision: 'approve_ai', targetSessionId: 's1' });
         expect(state.toast).toHaveBeenCalledWith('Handed to your AI', 'success');
+    });
+
+    it('says that the out-of-office proxy passed the request on, with a reason or without', async () => {
+        for (const escalatedReason of [null, '', 'SAMPLE_REASON']) {
+            wait(request('r1', { outOfOfficeEscalated: true, escalatedReason }));
+            await show(bar());
+            expect($('liaison-approval-ooo').props).toMatchObject({ label: 'Passed on by your proxy', tone: 'warning' });
+        }
+        wait(request('r1', { escalatedReason: 'SAMPLE_REASON' }));
+        await show(bar());
+        expect(tree.root.findAllByProps({ testID: 'liaison-approval-ooo' })).toHaveLength(0);
     });
 
     it('stays out of a chat when another running one was asked about, and says so when that one is gone', async () => {

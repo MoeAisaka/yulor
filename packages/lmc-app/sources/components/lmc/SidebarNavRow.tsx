@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useUnistyles } from 'react-native-unistyles';
+import { useShellTheme } from './shellSkinContext';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { uiTones } from '@/components/ui/tokens';
@@ -20,7 +20,7 @@ export const SidebarNavRow = React.memo(function SidebarNavRow({ testID, icon, l
     dot?: 'accent' | 'success' | null;
     onPress: () => void;
 }) {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const accent = uiTones(theme).accent;
     return (
         <Pressable

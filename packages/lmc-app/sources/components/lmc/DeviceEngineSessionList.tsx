@@ -8,7 +8,9 @@ import { captureRowPositions, playListSwap, playRowMove, type RowPositions } fro
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { SessionRecencyLabel } from './SessionRecencyLabel';
+import { shellListColors, useMainShellSkin, useShellTheme } from './shellSkinContext';
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -41,7 +43,7 @@ import { useSpecialistsStore } from '@/sync/apiSpecialists';
 import { resolveSessionModelDisplay } from './sessionModelDisplay';
 import { groupSessionsByPinnedProjects, resolveSessionListViewMode, type PinnedProjectGroup } from '@/sync/pinnedProjects';
 import { getSessionActivityAt } from '@/utils/sessionActivity';
-import { getSessionRecencyCopy, localDayNumber, resolveSessionRecency, type SessionRecency } from '@/utils/lmc/sessionRecency';
+import { localDayNumber, resolveSessionRecency } from '@/utils/lmc/sessionRecency';
 import { AddProjectIconButton, PinnedProjectGroups, PinnedProjectsEmptyGuide, SessionListViewTabs } from './PinnedProjectSection';
 import { openPinnedProjectModal } from './PinnedProjectModal';
 
@@ -234,8 +236,6 @@ const styles = StyleSheet.create((theme) => ({
     // The list's type scale: titles 14, meta 11, pills 10.5. Three steps and no others.
     rowLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
     metaText: { fontSize: 11, lineHeight: 15, ...Typography.default() },
-    recencyTodayText: { fontSize: 11, lineHeight: 15, flexShrink: 0, ...Typography.default('semiBold') },
-    recencyText: { fontSize: 11, lineHeight: 15, flexShrink: 0, ...Typography.default() },
     suffix: { fontSize: 11, maxWidth: 120, ...Typography.default() },
     toggle: { flexDirection: 'row', alignItems: 'center', gap: 2, minWidth: 20, minHeight: 20, paddingHorizontal: 3, borderRadius: 6 },
     hubGroup: { marginTop: 8, marginHorizontal: 2, borderRadius: 12, borderWidth: 1, borderColor: 'transparent' },
@@ -269,8 +269,8 @@ export interface SessionSearchRowProps {
 
 /** Search field plus the new-session button; the sidebar renders it in its own capsule. */
 export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, focusRequest = 0 }: SessionSearchRowProps) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     const router = useRouter();
     // Search is an occasional act; starting a session is the daily one. So the
     // field collapses to its glyph and hands the row over to the new-session
@@ -410,29 +410,6 @@ function useTicker(active: boolean): number {
     return now;
 }
 
-/**
- * Quiet inline recency word ("Today", "Yesterday", "2d ago") without a pill box or row wash,
- * so recent sessions stay easy to scan without competing with the selected row.
- */
-function SessionRecencyLabel({ bucket, trailingDot = false }: { bucket: SessionRecency; trailingDot?: boolean }) {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
-    const today = bucket === 'today';
-    const color = today ? colors.brandInk : bucket === 'yesterday' ? theme.colors.textSecondary : colors.tertiary;
-    return (
-        <View
-            testID="session-row-recency-badge"
-            {...(Platform.OS === 'web' ? { dataSet: { recency: bucket } } : {})}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}
-        >
-            <Text numberOfLines={1} style={[today ? styles.recencyTodayText : styles.recencyText, { color }]}>
-                {getSessionRecencyCopy(getCurrentLanguage())[bucket]}
-            </Text>
-            {trailingDot ? <Text style={[styles.metaText, { color: colors.tertiary }]}>·</Text> : null}
-        </View>
-    );
-}
-
 type RowMeta = {
     /** Device name, drawn with a laptop mark; omitted when the row sits under its device already. */
     device?: string | null;
@@ -453,8 +430,9 @@ type RowMeta = {
  * worker how many tasks it has.
  */
 const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge = false, suffix, alert = false, hasWorkingWorker = false, meta, indent = 24, isArchived = false }: { session: Session; selected: boolean; now: number; onNavigate?: () => void; engineBadge?: boolean; suffix?: string | null; /** One of this worker's tasks is waiting on a person. Shown by the task rows, never by the session's own mark. */ alert?: boolean; /** True when this Hub session currently has at least one bound worker running. */ hasWorkingWorker?: boolean; meta?: RowMeta | null; indent?: number; /** Archived rows never count as recent. */ isArchived?: boolean }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const skin = useMainShellSkin();
+    const colors = shellListColors(lmcColors(theme), skin, selected);
     const navigate = useNavigateToSession();
     const splitSessionId = useLocalSetting('splitSessionId');
     const isSplitTarget = Platform.OS === 'web' && splitSessionId === session.id;
@@ -523,8 +501,8 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                 {contextHitOverlay}
                 <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={[{ flex: 1, minWidth: 0, gap: 3 }, hasNestedToggle ? ({ zIndex: 2 } as any) : null]}>
                     <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={styles.rowLine}>
-                        {engineBadge && !meta && <EngineBadge session={session} />}
-                        <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), (selected || tone === 'attention') && styles.titleStrong, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
+                        {engineBadge && !meta && <EngineBadge session={session} selected={selected} />}
+                        <Text numberOfLines={1} style={[styles.title, { flexShrink: 1 }, bracketTrim(title), (selected || tone === 'attention') && styles.titleStrong, selected && skin && { color: skin.tokens.sidebarActiveText }, tone === 'offline' && { color: colors.placeholder }]}>{title}</Text>
                         {isStarred && (
                             <View ref={(node: any) => { if (Platform.OS === 'web' && node) node.title = starredBadgeLabel; }} accessibilityLabel={starredBadgeLabel} testID="session-row-starred">
                                 <Ionicons name="star" size={12} color={tones.warning.fg} />
@@ -540,13 +518,13 @@ const SessionRow = React.memo(({ session, selected, now, onNavigate, engineBadge
                             </View>
                         )}
                         <View style={{ flex: 1 }} />
-                        {recency && !secondLine ? <SessionRecencyLabel bucket={recency} /> : null}
+                        {recency && !secondLine ? <SessionRecencyLabel bucket={recency} selected={selected} /> : null}
                         {!!suffix && !meta && <Text numberOfLines={1} style={[styles.suffix, { color: colors.tertiary }]}>{suffix}</Text>}
                     </View>
                     {secondLine && (
                         <View pointerEvents={hasNestedToggle ? 'box-none' : undefined} style={styles.rowLine}>
                             <View pointerEvents={hasNestedToggle ? 'none' : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
-                                {recency ? <SessionRecencyLabel bucket={recency} trailingDot={Boolean(meta!.device || meta!.engine || (meta!.extras && meta!.extras.length) || meta!.fastMode)} /> : null}
+                                {recency ? <SessionRecencyLabel bucket={recency} selected={selected} trailingDot={Boolean(meta!.device || meta!.engine || (meta!.extras && meta!.extras.length) || meta!.fastMode)} /> : null}
                                 {!!meta!.device && <><Ionicons name="laptop-outline" size={12} color={colors.tertiary} /><Text numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, maxWidth: 96 }]}>{meta!.device}</Text></>}
                                 {!!meta!.engine && <ProviderIcon kind={meta!.engine} size={12} />}
                                 {(meta!.extras ?? []).map((extra, index) => <Text key={index} numberOfLines={1} style={[styles.metaText, { color: colors.tertiary, flexShrink: 1 }]}>{extra}</Text>)}
@@ -596,7 +574,7 @@ function buildSessionRowMeta(
 }
 
 const SessionFastModeIcon = () => {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     return (
         <Ionicons
             name="flash"
@@ -615,9 +593,9 @@ const ENGINE_ICONS: Record<string, number> = {
 };
 
 /** The engine, when there is no engine header above the row to say it. */
-const EngineBadge = React.memo(({ session }: { session: Session }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+const EngineBadge = React.memo(({ session, selected = false }: { session: Session; selected?: boolean }) => {
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin(), selected);
     const source = ENGINE_ICONS[engineKeyForSession(session)];
     return source
         ? <Image source={source} style={{ width: 14, height: 14, borderRadius: 4 }} contentFit="cover" />
@@ -630,8 +608,8 @@ const EngineBadge = React.memo(({ session }: { session: Session }) => {
  * directly without click/hover states or a grey backdrop box.
  */
 const MemberEngineHeader = React.memo(({ engine }: { engine: LmcEngineGroup }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     return (
         <View style={styles.engineHeader} testID={`member-engine-header-${engine.key}`}>
             <View style={styles.engineAvatar}>
@@ -652,8 +630,8 @@ const MemberHeaderAvatar = React.memo(({ sectionId, title, icon, avatarUrl, isSe
     avatarUrl?: string | null;
     isSelf?: boolean;
 }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     const [imageError, setImageError] = React.useState(false);
 
     React.useEffect(() => {
@@ -717,8 +695,8 @@ const ArchivedSection = React.memo(({ sessions, open, onToggle, selectedSessionI
     nested?: boolean;
     buildRowMeta?: (session: Session) => RowMeta;
 }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     const [mounted, setMounted] = React.useState(open);
     const [bodyHeight, setBodyHeight] = React.useState(0);
     const [openSettled, setOpenSettled] = React.useState(open);
@@ -832,8 +810,8 @@ const AccountSessionsSection = React.memo(({
     /** Given for one of the digital staff: its portrait, its badge number and who answers for it. */
     identity?: AccountIdentityFields;
 }) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     const agentDefaultOverrides = useSetting('agentDefaultOverrides');
     const groupByEngine = useSetting('sessionListGroupByEngine');
     const specialistAvatar = useBriefingAssetUrl(identity?.specialistAvatarUrl);
@@ -1026,8 +1004,8 @@ const AccountSessionsSection = React.memo(({
  * Shared by the desktop sidebar and the phone floating drawer.
  */
 export const DeviceEngineSessionList = React.memo(({ onNavigate, accountMenuPanelRef, hideSearch, hideAccount, query: controlledQuery, contentPaddingBottom = 8, searchPlacement = 'top' }: DeviceEngineSessionListProps) => {
-    const { theme } = useUnistyles();
-    const colors = lmcColors(theme);
+    const theme = useShellTheme('sidebar');
+    const colors = shellListColors(lmcColors(theme), useMainShellSkin());
     const sessions = useAllSessions();
     const machines = useAllMachines({ includeOffline: true });
     const profile = useProfile();

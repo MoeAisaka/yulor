@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
-import { useUnistyles } from 'react-native-unistyles';
+import { useMainShellSkin, useShellSkinVars, useShellTheme } from './shellSkinContext';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { uiTones } from '@/components/ui/tokens';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -48,8 +48,9 @@ const RailButton = React.memo(function RailButton({ testID, icon, label, tooltip
     onPress: (event?: unknown) => void;
     children?: React.ReactNode;
 }) {
-    const { theme } = useUnistyles();
-    const accent = uiTones(theme).accent;
+    const theme = useShellTheme('sidebar');
+    const skin = useMainShellSkin()?.tokens;
+    const accent = skin ? { bg: skin.sidebarActiveBg, fg: skin.sidebarActiveText } : uiTones(theme).accent;
     return (
         <Pressable
             testID={testID}
@@ -76,7 +77,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     topInset: number;
     bottomInset: number;
 }) {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const railRef = React.useRef<View>(null);
     useInert(railRef, !visible);
     const router = useRouter();
@@ -109,7 +110,9 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
         return () => ro.disconnect();
     }, [visible, account.canViewBriefings, account.resourceHub, measureMiddle]);
     const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
-    const canvas = useDesktopShellCanvas();
+    const pageCanvas = useDesktopShellCanvas();
+    const canvas = useMainShellSkin()?.tokens.sidebarBg ?? pageCanvas;
+    useShellSkinVars(railRef, 'sidebar');
 
     const search = React.useCallback(() => {
         setCollapsed(false);
@@ -218,7 +221,7 @@ const RailLogo = React.memo(function RailLogo() {
 });
 
 const RailAccountButton = React.memo(function RailAccountButton({ active }: { /** One of the pages its menu leads to is open. */ active: boolean }) {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const ref = React.useRef<View>(null);
     const profile = useProfile();
     const account = useCurrentLmcAccount();

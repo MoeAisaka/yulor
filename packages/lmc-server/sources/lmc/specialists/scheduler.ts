@@ -4,6 +4,7 @@ import type { DigitalSpecialist, SpecialistRun } from './types';
 
 export interface SpecialistSchedulerDeps {
     dispatchRun: (specialist: DigitalSpecialist, run: SpecialistRun) => Promise<void>;
+    distillKnowledge?: (id: string) => Promise<void>;
     onReapedRuns?: (runs: SpecialistRun[]) => Promise<void>;
     withSpecialistLock?: <T>(specialistId: string, fn: () => Promise<T>) => Promise<T>;
     intervalMs?: number;
@@ -20,6 +21,7 @@ export interface SpecialistSchedulerHandle {
 export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): SpecialistSchedulerHandle {
     let timer: ReturnType<typeof setInterval> | null = null;
     let ticking = false;
+    let nextDistillation = 0;
     const now = deps.now ?? Date.now;
     const intervalMs = Math.max(5_000, deps.intervalMs ?? 30_000);
     const runLocked = deps.withSpecialistLock ?? (async <T>(_id: string, fn: () => Promise<T>) => fn());
@@ -48,6 +50,13 @@ export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): Specia
             } catch (err) {
                 deps.log?.(`[specialists.scheduler] store unavailable: ${err instanceof Error ? err.message : String(err)}`);
                 return { evaluated: 0, triggered: 0, reaped: reapedCount };
+            }
+            if (deps.distillKnowledge && nowMs >= nextDistillation) {
+                nextDistillation = nowMs + 15 * 60_000;
+                for (const spec of specialists) {
+                    if (!spec.enabled || !specialistStore.knowledge(spec.id).length) continue;
+                    await deps.distillKnowledge(spec.id).catch(() => deps.log?.('[specialists] knowledge refresh unavailable'));
+                }
             }
             for (const spec of specialists) {
                 if (!spec.enabled || !spec.triggers.schedule?.enabled) continue;

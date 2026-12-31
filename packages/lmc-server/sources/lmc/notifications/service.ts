@@ -747,7 +747,8 @@ export async function notifyWorkshopSubmitted(
     ].filter(Boolean).join(' · ');
     const kindLabel = input.kind === 'frame' ? '头像框'
         : input.kind === 'banner' ? '名片背景'
-            : input.kind === 'bubble' ? '聊天气泡' : '称号';
+            : input.kind === 'bubble' ? '聊天气泡'
+                : input.kind === 'shell_skin' ? '主界面皮肤' : '称号';
     const pushTitle = '创意工坊有新投稿待审核';
     const pushBody = '有成员通过创意工坊提交了新装扮，请打开 Yulor 积分商店审核';
     const lines = [
