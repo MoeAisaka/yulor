@@ -3,7 +3,8 @@ import { Text } from '@/components/StyledText';
 import { useChatMaxWidth } from './ChatWidthContext';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { EdgePressable } from '@/components/EdgePressable';
+import { PROCESS_CONTENT_INSET, PROCESS_SURFACE_FRAME } from '@/components/processSurface';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { openSessionArtifact, openSessionFile, openToolDetail } from '@/components/lmc/toolOverlayStore';
 import {
@@ -275,7 +276,7 @@ function CollapseHeader(props: {
     }
 
     return (
-        <Pressable
+        <EdgePressable
             ref={headerRef}
             accessibilityRole="button"
             accessibilityLabel={props.label}
@@ -283,16 +284,14 @@ function CollapseHeader(props: {
             aria-expanded={props.expanded}
             collapsable={false}
             onPress={handlePress}
-            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+            style={[
                 styles.header,
                 props.timeline && styles.timelineHeader,
                 props.quiet && styles.quietHeader,
-                hovered && styles.headerHovered,
-                pressed && styles.headerPressed,
             ]}
         >
             {content}
-        </Pressable>
+        </EdgePressable>
     );
 }
 
@@ -401,15 +400,9 @@ function ToolSummaryRow(props: {
     }
 
     return (
-        <Pressable
-            onPress={handlePress}
-            style={({ pressed }) => [
-                styles.toolSummaryRow,
-                pressed && styles.toolSummaryRowPressed,
-            ]}
-        >
+        <EdgePressable onPress={handlePress} style={styles.toolSummaryRow}>
             {content}
-        </Pressable>
+        </EdgePressable>
     );
 }
 
@@ -475,20 +468,17 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: 6,
         alignSelf: 'stretch',
-        marginHorizontal: 8,
-        paddingHorizontal: 8,
+        marginHorizontal: PROCESS_SURFACE_FRAME.marginHorizontal,
+        paddingHorizontal: PROCESS_CONTENT_INSET,
         minHeight: 28,
         paddingVertical: 4,
-        borderRadius: 8,
+        borderRadius: PROCESS_SURFACE_FRAME.borderRadius,
     },
-    timelineHeader: { marginHorizontal: 0, minHeight: 28, gap: 8, marginBottom: 4, borderRadius: 8, paddingHorizontal: 8 },
+    // Fills the top of the process card, which clips it to the card's corners.
+    timelineHeader: { marginHorizontal: 0, minHeight: 44, paddingVertical: 12, gap: 8, borderRadius: 0 },
     timelineSummary: { flex: 1, fontSize: 13, lineHeight: 20, ...Typography.default() },
     headerDetail: { fontSize: 13, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
-    headerPressed: {
-        opacity: 0.6,
-    },
-    quietHeader: { marginBottom: 0 },
-    headerHovered: { backgroundColor: theme.colors.surfaceHigh },
+    quietHeader: { minHeight: 28, paddingVertical: 4 },
     headerIcon: {
         width: 14,
         height: 18,
@@ -512,14 +502,11 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: 10,
         minHeight: 32,
-        marginHorizontal: 8,
-        paddingHorizontal: 8,
+        marginHorizontal: PROCESS_SURFACE_FRAME.marginHorizontal,
+        paddingHorizontal: PROCESS_CONTENT_INSET,
         paddingVertical: 5,
-        borderRadius: 8,
+        borderRadius: PROCESS_SURFACE_FRAME.borderRadius,
         overflow: 'hidden',
-    },
-    toolSummaryRowPressed: {
-        opacity: 0.65,
     },
     toolSummaryIcon: {
         width: 20,

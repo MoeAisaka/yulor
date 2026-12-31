@@ -1,3 +1,4 @@
+import { allowsGroupAction } from '@/modules/yulor/groupActions';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -928,9 +929,13 @@ export function isGroupSafeMcpPermissionRequest(
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
   readOnlyNmem = false,
-  opts?: { agyHomeDir?: string; workspaceRoot?: string },
+  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean },
 ): boolean {
-  if (allowedServers.size === 0 && directSqlServers.size === 0 && !readOnlyNmem) return false;
+  if (opts?.groupSafeOnly) {
+    const call = parseMcpToolCall(asPlainObject(params.toolCall));
+    if (call?.server === 'lmc' && allowsGroupAction(call.tool, call.args.action)) return true;
+  }
+  if (!opts?.groupSafeOnly && allowedServers.size === 0 && directSqlServers.size === 0 && !readOnlyNmem) return false;
   const toolCall = asPlainObject(params.toolCall);
   if (isSafeUpdateStepsPermissionRequest(toolCall)) return true;
   if (isSafeMcpResourcePermissionRequest(toolCall, { allowedServers, readOnlyNmem })) return true;
@@ -942,6 +947,7 @@ export function isGroupSafeMcpPermissionRequest(
       agyHomeDir: opts?.agyHomeDir,
       workspaceRoot: opts?.workspaceRoot,
       mcpSchemasOnly: true,
+      groupSafeOnly: opts?.groupSafeOnly,
     });
   }
   const call = parseMcpToolCall(toolCall);
@@ -995,6 +1001,7 @@ function isSpecialistSafeReadFileRequest(
     workspaceRoot?: string;
     agyHomeDir?: string;
     mcpSchemasOnly?: boolean;
+    groupSafeOnly?: boolean;
   },
 ): boolean {
   if (toolCall.name !== 'read_file') return false;
@@ -1060,7 +1067,9 @@ function isSpecialistSafeReadFileRequest(
         } else {
           const hasSql = (opts.directSqlServers?.size ?? 0) > 0;
           serverAllowed = fileLower === 'instructions.md'
-            || (fileLower.endsWith('.json') && (toolStem === 'change_title' || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
+            || (fileLower.endsWith('.json') && (toolStem === 'change_title'
+              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'team_specialist' || toolStem === 'resource_hub_sync'))
+              || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
         }
       } else {
         serverAllowed = opts.allowedServers.has(serverSeg);
@@ -3360,6 +3369,7 @@ export class AgyAcpSession {
               this.groupSafeReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
               {
                 agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
+                groupSafeOnly: this.groupSafeOnly,
                 workspaceRoot: this.cwd,
               },
             )

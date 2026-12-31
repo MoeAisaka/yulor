@@ -1202,7 +1202,7 @@ export interface MarketplaceRuntimeBundle {
     /**
      * Compact, audience-filtered digest of enabled, manually dispatchable team Digital Specialists
      * so human sessions know who is on duty from Turn 1 and can proactively delegate via `team_specialist`.
-     * Absent on restricted (`groupSafeOnly` / `quickAskOnly` / `specialistServiceOnly`) and confidential bundles.
+     * Group bundles use a separate public-only roster. Absent on Quick Ask, specialist and confidential bundles.
      */
     activeSpecialistsDigest?: MarketplaceActiveSpecialistDigestItem[];
     aiPersonalization?: StoredAiPersonalization;

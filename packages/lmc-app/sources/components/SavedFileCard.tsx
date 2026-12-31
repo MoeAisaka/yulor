@@ -514,7 +514,7 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                             accessibilityRole="link"
                             accessibilityLabel={zh ? '在资源中心打开' : 'Open in Resource Hub'}
                             onPress={hubAction.openInHub}
-                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: pressed ? 0.65 : 1 })}
+                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 3, marginVertical: -3, borderRadius: 6, opacity: pressed ? 0.65 : 1 })}
                         >
                             <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', color: theme.colors.text }}>
                                 {zh ? '在资源中心打开' : 'Open in Hub'}
@@ -529,7 +529,7 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                             accessibilityRole="button"
                             accessibilityLabel={zh ? '复制资源链接' : 'Copy resource link'}
                             onPress={hubAction.copyHubLink}
-                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: pressed ? 0.65 : 1 })}
+                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 6, paddingVertical: 3, marginVertical: -3, borderRadius: 6, opacity: pressed ? 0.65 : 1 })}
                         >
                             <Ionicons name="copy-outline" size={12} color={theme.colors.textSecondary} />
                             <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>

@@ -1,8 +1,14 @@
 import { frameUntrustedSpecialistInput } from './inputFrame';
-import type { DigitalSpecialist, SpecialistRun } from './types';
+import { groupReceipt } from './groupReceipt';
+import type { DigitalSpecialist, SpecialistRun, DingtalkGroupReplyTarget } from './types';
 import type { DingtalkBotBackend } from '../access/dingtalk/botBridge';
 
 type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserMessage'> & {
+    group?: {
+        origin: string;
+        isPublicReport(id: string): boolean;
+        sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
+    };
     ownsSession(accountId: string, sessionId: string): Promise<boolean>;
     alreadyDelivered(sessionId: string, localId: string): Promise<boolean>;
 };
@@ -13,6 +19,19 @@ const pending = new Set<string>();
 export async function deliverSpecialistReceipt(port: ReceiptPort, run: SpecialistRun,
     specialist?: Pick<DigitalSpecialist, 'avatarFile' | 'badgeNumber'> | null) {
     const { sourceSessionId: sessionId, triggeredByAccountId: accountId, status } = run;
+    if (run.dingtalkGroupReplyTarget) {
+        if (!port.group) return false;
+        const key = 'group-receipt:' + run.id;
+        if (pending.has(key)) return false;
+        pending.add(key);
+        try {
+            const message = groupReceipt(run, port.group.origin, port.group.isPublicReport);
+            if (!message) return false;
+            return await port.group.sendGroupMarkdown(run.dingtalkGroupReplyTarget, message.title, message.text);
+        } finally {
+            pending.delete(key);
+        }
+    }
     if (!accountId || !sessionId || sessionId === run.sessionId || !port.attachOrResumeSession
         || !['completed', 'failed', 'cancelled', 'needs_approval'].includes(status)) return false;
     const approval = status === 'needs_approval' ? run.pendingApproval : null;

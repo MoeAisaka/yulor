@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InChatSpecialistCard } from './InChatSpecialistCards';
+import { PROCESS_SURFACE_FRAME } from '@/components/processSurface';
 import type { SpecialistCard } from '@/utils/lmc/specialistMessage';
 
 const env = vi.hoisted(() => ({ badge: vi.fn(), report: vi.fn(), session: vi.fn(), decide: vi.fn(), fetch: vi.fn() }));
@@ -18,7 +19,7 @@ vi.mock('@/sync/apiSpecialists', () => ({
     awaitsMe: (run: any) => run.canApprove,
 }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
-vi.mock('./quietPill', () => ({ quietPillTones: () => ({}) }));
+vi.mock('./quietPill', () => ({ quietPillTones: () => ({ hover: 'hover' }) }));
 vi.mock('./missionUi', () => ({ MissionButton: 'Button', MissionBadge: 'Badge' }));
 vi.mock('./Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./specialists/cyberBadgeModel', () => ({ badgeOfSpecialist: vi.fn() }));
@@ -67,6 +68,32 @@ describe('specialist receipt actions', () => {
             expect(env.decide).toHaveBeenCalledWith(item.runId, { approvalId: id, decision: 'approve' });
             expect(root.root.findAllByType('Button')).toHaveLength(0);
         }
+    });
+
+    it('lights its whole header, on the same edges as the process cards', async () => {
+        env.fetch.mockResolvedValue({ run: { id: 'sr_other', deliverables: [] } });
+        act(() => { root = create(React.createElement(InChatSpecialistCard, { item })); });
+        const byId = (id: string) => root.root.findAll((n: any) => typeof n.type === 'string' && n.props.testID === id)[0];
+        const flat = (value: any) => Object.assign({}, ...[value].flat(9).filter(Boolean));
+        const header = (hovered: boolean) => flat(byId('specialist-card-toggle').props.style({ pressed: false, hovered }));
+        expect(flat(byId('specialist-card').props.style)).toMatchObject({
+            marginHorizontal: PROCESS_SURFACE_FRAME.marginHorizontal, borderRadius: PROCESS_SURFACE_FRAME.borderRadius, paddingHorizontal: 0, overflow: 'hidden',
+        });
+        for (const key of ['padding', 'paddingVertical', 'gap']) expect(flat(byId('specialist-card').props.style)).not.toHaveProperty(key);
+        expect(byId('specialist-card-toggle').props.interaction).toBe('none');
+        expect(header(true)).toEqual({ ...header(false), backgroundColor: 'hover' });
+        expect(header(true).borderBottomLeftRadius).toBe(header(true).borderTopLeftRadius);
+        await act(async () => byId('specialist-card-toggle').props.onPress());
+        expect(header(true)).toMatchObject({ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 });
+    });
+
+    it('keeps the portrait out of the toggle', () => {
+        act(() => { root = create(React.createElement(InChatSpecialistCard, { item })); });
+        const toggle = root.root.findByType('Pressable');
+        expect(toggle.findAllByType('Avatar')).toHaveLength(0);
+        act(() => root.root.findByType('Avatar').props.onOpen());
+        expect(env.badge).toHaveBeenCalledTimes(1);
+        expect(toggle.props.accessibilityState).toEqual({ expanded: false });
     });
 
     const buttons = () => root.root.findAllByType('Button');

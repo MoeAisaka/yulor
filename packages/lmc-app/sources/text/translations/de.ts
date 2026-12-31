@@ -5156,7 +5156,7 @@ export const de: TranslationStructure = {
             allowGroup: "@Erwähnungen in Gruppen erlauben",
             allowGroupHint: "Wenn aus, antwortet der Roboter nur auf Direktnachrichten. In Gruppen werden persönliche Erinnerungen und der Zugriff auf persönliche PCs nie verwendet.",
             allowedGroups: "Erlaubte Gruppen",
-            allowedGroupsHint: "Nur die hier aufgeführten Gruppen können den Roboter nutzen.",
+            allowedGroupsHint: "Nur gelistete Gruppen können den Bot nutzen. Bei Erwähnungen in anderen Gruppen erhalten Hauptadministratoren eine Freigabeanfrage. Freigegebene Gruppen können öffentliche Berichte lesen und öffentliche Fachkräfte beauftragen.",
             groupIdPlaceholder: "Konversations-ID",
             addGroup: "Hinzufügen",
             removeGroup: ({ id }: { id: string }) => `Gruppe ${id} entfernen`,

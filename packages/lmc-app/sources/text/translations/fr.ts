@@ -5156,7 +5156,7 @@ export const fr: TranslationStructure = {
             allowGroup: "Autoriser les @mentions dans les groupes",
             allowGroupHint: "Désactivé, le robot ne répond qu'aux messages directs. Les groupes n'utilisent jamais la mémoire personnelle ni l'accès au PC personnel.",
             allowedGroups: "Groupes autorisés",
-            allowedGroupsHint: "Seuls les groupes de cette liste peuvent utiliser le robot.",
+            allowedGroupsHint: "Seuls les groupes de la liste peuvent utiliser le robot. Les mentions dans les autres groupes déclenchent une demande auprès des administrateurs principaux. Les groupes autorisés peuvent consulter les rapports publics et confier des tâches aux spécialistes accessibles à tous.",
             groupIdPlaceholder: "ID de conversation",
             addGroup: "Ajouter",
             removeGroup: ({ id }: { id: string }) => `Retirer le groupe ${id}`,

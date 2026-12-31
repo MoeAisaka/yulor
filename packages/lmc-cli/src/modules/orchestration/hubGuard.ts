@@ -1,4 +1,5 @@
 import { HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
+import { specialistToolAllowed, specialistWorkerTool, type SpecialistBirthContext } from '@/modules/yulor/specialistRuntime';
 import type { Metadata } from '@/api/types';
 
 /**
@@ -35,7 +36,18 @@ export function hubCodexApprovalDenied(metadata: Metadata | null | undefined, tu
 /** Only the runner-owned bridge tools bypass Codex's MCP prompt layer.
  * Actual exec/patch/elicitation approvals still go through the hub denial.
  */
-export function hubCodexMcpTools(metadata: Metadata | null | undefined): Record<string, { approval_mode: 'approve' }> | undefined {
+export function hubCodexMcpTools(
+    metadata: Metadata | null | undefined,
+    birth?: SpecialistBirthContext | null,
+    offered: readonly string[] = HAPPY_MCP_TOOL_NAMES,
+): Record<string, { approval_mode: 'approve' }> | undefined {
+    // Specialist delegation comes from the launch envelope, never mutable orchestration metadata.
+    if (birth?.allowChildWorkers || birth?.specialistChildWorker) {
+        const delivery = ['team_specialist', 'collab_room', 'publish_file', 'resource_hub_sync', 'change_title'];
+        const names = HAPPY_MCP_TOOL_NAMES.filter(name => offered.includes(name) && specialistToolAllowed(name, birth)
+            && (specialistWorkerTool(name, birth) || delivery.includes(name)));
+        return Object.fromEntries(names.map(name => [name, { approval_mode: 'approve' as const }]));
+    }
     if (metadata?.orchestration?.role === 'worker') return { report_task: { approval_mode: 'approve' } };
     if (!isHub(metadata)) return undefined;
     return Object.fromEntries(HAPPY_MCP_TOOL_NAMES.map(name => [name, { approval_mode: 'approve' as const }]));

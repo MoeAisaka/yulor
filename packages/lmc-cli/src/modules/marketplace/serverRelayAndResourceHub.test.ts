@@ -351,8 +351,8 @@ describe('CLI blindMcpProxy serverRelay & tlsPinSha256 + resource_hub_sync tool'
         }
     });
 
-    it('excludes resource_hub_sync from group bots, blocks draft auto-sync, and posts finalized HTML safely', async () => {
-        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('resource_hub_sync')).toBe(true);
+    it('exposes resource_hub_sync to group bots, blocks draft auto-sync, and posts finalized HTML safely', async () => {
+        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('resource_hub_sync')).toBe(false);
 
         const htmlFile = path.join(tmpDir, 'weekly-report.html');
         fs.writeFileSync(htmlFile, '<!doctype html><html><body>Final Report</body></html>', 'utf8');

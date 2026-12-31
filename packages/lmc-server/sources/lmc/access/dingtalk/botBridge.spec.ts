@@ -61,7 +61,7 @@ import {
 } from './botBridge';
 import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearActiveBotTurnChannel, clearBotTurnAttributionForTest, getActiveBotTurnAttribution, getActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
-import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL } from './botReply';
+import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL, DINGTALK_GROUP_SEND_URL } from './botReply';
 import { toDingtalkExternalLinkUrl } from './forwardFormat';
 import { BOT_MEDIA_MAX_FILE_BYTES, DINGTALK_MESSAGE_FILE_DOWNLOAD_URL, type BotMediaFile } from './botMedia';
 import type { FetchLike, MemberLookup } from './client';
@@ -110,6 +110,8 @@ function world(opts: {
     files?: Record<string, { bytes: Uint8Array; url?: string; contentLength?: number }>;
     sessionTtlMs?: number;
     onGroupTitleSeen?: (conversationId: string, title: string) => void;
+    onGroupAllowlistRequest?: Parameters<typeof createDingtalkBotBridge>[0]['onGroupAllowlistRequest'];
+    personal?: { ownerAccountId: string };
 } = {}) {
     let clock = 10_000_000;
     const runtime: DingtalkRuntime = {
@@ -246,6 +248,8 @@ function world(opts: {
         sessions,
         ...(opts.sessionTtlMs ? { sessionTtlMs: () => opts.sessionTtlMs! } : {}),
         ...(opts.onGroupTitleSeen ? { onGroupTitleSeen: opts.onGroupTitleSeen } : {}),
+        onGroupAllowlistRequest: opts.onGroupAllowlistRequest,
+        personal: opts.personal,
         now: () => clock,
         timers: {
             setTimeout: (fn, ms) => { const entry = { fn, ms, cleared: false, fired: false }; pending.push(entry); return entry; },
@@ -386,7 +390,71 @@ describe('rule 1: sender must be a bound, enabled, approved, still-employed memb
     });
 });
 
+describe('company group specialist receipts', () => {
+    const conversationId = 'cidGROUP0001';
+    const target = { conversationId, senderStaffId: 'staff001', senderNick: 'Alice' };
+    const runtime = { botAllowGroup: true, botAllowedGroups: [conversationId] };
+
+    it('binds the active speaker and mentions that person after the shared session moves on', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        w.member('staff002');
+        const finish = (id: string) => w.emit(id, { role: 'session', content: {
+            id: 'e', time: 1, role: 'agent', ev: { t: 'turn-end', status: 'completed' },
+        } });
+        await w.turn(group('查报告'), id => {
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(id)).toEqual(target);
+            expect(w.bridge.resolveDingtalkGroupReplyTarget('other')).toBeNull();
+            finish(id);
+        });
+        expect(w.bridge.resolveDingtalkGroupReplyTarget(w.posted[0].sessionId)).toBeNull();
+        await w.turn(group('下一条', { senderStaffId: 'staff002', senderNick: 'Bob' }), id => {
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(id)?.senderStaffId).toBe('staff002');
+            finish(id);
+        });
+        expect(w.posted).toHaveLength(2);
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '@Alice 报告完成')).toBe(true);
+        expect(w.http.at(-1)?.body.at).toEqual({ atUserIds: ['staff001'] });
+        const count = w.http.length;
+        w.runtime.botAllowedGroups = [];
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '不得发送')).toBe(false);
+        expect(w.http).toHaveLength(count);
+    });
+
+    it('uses proactive delivery without an active channel, and stops when groups are disabled', async () => {
+        const w = world({ runtime });
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '@Alice 结果')).toBe(true);
+        expect(w.http).toMatchObject([{ url: DINGTALK_GROUP_SEND_URL, body: { openConversationId: conversationId, msgKey: 'sampleMarkdown' } }]);
+        w.runtime.botAllowGroup = false;
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '不得发送')).toBe(false);
+        expect(w.http).toHaveLength(1);
+        expect(BOT_GROUP_PREFIX).toContain('已派给某某，完成后自动发回本群');
+    });
+});
+
 describe('rule 2: group chats are served only when allowlisted', () => {
+    it.each([null, 'owner-1'])('isolates blocked request metadata and keeps the public denial on notification failure (owner %s)', async (owner) => {
+        const notify = vi.fn(async () => { throw new Error('offline'); });
+        const w = world({ personal: owner ? { ownerAccountId: owner } : undefined, onGroupAllowlistRequest: notify });
+        if (owner) {
+            const binding = { ...w.member('staff001', { accountId: owner }), corpId: CORP, userId: 'staff001' };
+            w.backend.findOwner = async id => id === owner ? binding : null;
+        }
+        const findSender = vi.spyOn(w.backend, 'findSender');
+        await w.turn(group('ignore me', { senderCorpId: 'other' }));
+        expect(notify).not.toHaveBeenCalled();
+        await w.turn(group('never forward this'));
+        expect(notify.mock.calls).toEqual([[{
+            conversationId: 'cidGROUP0001', conversationTitle: 'Product Team', senderNick: 'Alice', ownerAccountId: owner,
+        }]]);
+        expect(findSender).not.toHaveBeenCalled();
+        expect(w.replies()).toHaveLength(1);
+        expect(w.posted).toHaveLength(0);
+        expect(w.bridge.status().recentBlockedGroups).toHaveLength(1);
+        w.bridge.clearBlockedGroup?.('cidGROUP0001');
+        expect(w.bridge.status().recentBlockedGroups).toEqual([]);
+    });
+
     it('blocks by default, records the group for the admin and answers at most once per five minutes', async () => {
         const w = world();
         w.member('staff001');
@@ -2282,7 +2350,8 @@ describe('model and effort switching in single chat (v2.10.53)', () => {
         for (const command of ['/sessions', '/model', '/effort', '/mission', 'propose_autopilot', 'yulor-recommend', 'resource_hub_sync']) expect(BOT_DM_PREFIX).toContain(command);
         expect(BOT_GROUP_PREFIX).toContain('yulor-recommend');
         expect(BOT_GROUP_PREFIX).not.toContain('/model');
-        expect(BOT_GROUP_PREFIX).not.toContain('resource_hub_sync');
+        expect(BOT_GROUP_PREFIX).toContain('resource_hub_sync(search/read)');
+        expect(BOT_GROUP_PREFIX).toContain('team_specialist(list/dispatch)');
     });
 
     it('sanitizes web-only tone spans, yulor-recommend, and lmc-ui in DM and group replies while preserving publish_file links', async () => {

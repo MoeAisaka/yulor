@@ -8,11 +8,12 @@ import { requireSessionAction } from '../access/execution';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
 import { evaluateSpecialistCronDue, parseSpecialistCron } from './cron';
 import { registerSpecialistRoutes } from './routes';
+import { deliverSpecialistReceipt } from './receipts';
 import { canUseChildMachine } from './leadPolicy';
 import { canMintLead, requireLeadRun } from './leadWorkers';
-import { specialistWorkspacePolicy } from './workspace';
+import { specialistToolchainGrant, specialistWorkspacePolicy } from './workspace';
 import { specialistToolApprover, specialistStore } from './store';
-import { MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS } from './types';
+import { isSafeDeliverableUrl, MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS, type DigitalSpecialist } from './types';
 
 describe('Digital Specialists (v2.10.160)', () => {
     let tempDir: string;
@@ -26,6 +27,8 @@ describe('Digital Specialists (v2.10.160)', () => {
     let continuedPayloads: Array<{ allowChildWorkers?: boolean; sessionId: string; runId: string; prompt: string; machineId: string; allowedMarketplaceItemIds: string[] }>;
     let stoppedSessions: Array<{ machineId: string; sessionId: string }>;
     let approvalAlerts: Array<{ runId: string; recipients: string[] }>;
+    const sendGroupMarkdown = vi.fn(async () => true);
+    const attachOrResumeSession = vi.fn();
     let finishAlerts: Array<{ runId: string; status: string; recipients: string[] }>;
     let supportsIsolation: boolean;
     let missingDispatchMachine: boolean;
@@ -46,6 +49,9 @@ describe('Digital Specialists (v2.10.160)', () => {
         'spec-session-1': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_spec_1', machineId: 'mach_1' } },
         'other-session': { userId: 'acct_eng', kind: 'session', extras: { sessionId: 'sess_other', machineId: 'mach_1' } },
         'group-bot': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_group', machineId: 'mach_1', botMode: 'group' } },
+        'group-b': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_b', machineId: 'mach_1', botMode: 'group' } },
+        'unmapped': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_missing', machineId: 'mach_1', botMode: 'group' } },
+        'malformed-group': { userId: 'acct_admin', kind: 'session', extras: { sessionId: 'sess_group', botMode: 'group' } },
     };
 
     const ACCOUNTS: Record<string, { id: string; role: 'admin' | 'co_admin' | 'member'; enabled: boolean; displayName: string; username?: string }> = {
@@ -74,6 +80,8 @@ describe('Digital Specialists (v2.10.160)', () => {
         stoppedSessions = [];
         approvalAlerts = [];
         finishAlerts = [];
+        sendGroupMarkdown.mockClear();
+        attachOrResumeSession.mockClear();
         nowMs = Date.UTC(2026, 11, 26, 1, 30, 0); // 2026-12-26 09:30 Asia/Shanghai
         nextSessionSeq = 1;
 
@@ -93,6 +101,9 @@ describe('Digital Specialists (v2.10.160)', () => {
             onPublishReviewRequested: reviewRequested,
             origin: 'https://yulor.example.com',
             verifyToken: async (token) => TOKENS[token] ?? null,
+            resolveDingtalkGroupReplyTarget: id => id === 'sess_group'
+                ? { conversationId: 'cidA', senderStaffId: 'staff-A', senderNick: 'Nick-A' }
+                : id === 'sess_b' ? { conversationId: 'cidB' } : null,
             loadAccount: async (userId) => ACCOUNTS[userId] ?? null,
             loadAudienceContext: async (accountId) => AUDIENCE_CTX[accountId] ?? { deptIds: [] },
             ownsSession: async (_accountId, sessionId) => sessionId.startsWith('sess_spec_'),
@@ -145,6 +156,10 @@ describe('Digital Specialists (v2.10.160)', () => {
             },
             onRunFinished: async ({ run, recipientAccountIds }) => {
                 finishAlerts.push({ runId: run.id, status: run.status, recipients: recipientAccountIds });
+                if (run.dingtalkGroupReplyTarget) await deliverSpecialistReceipt({
+                    group: { origin: 'https://example.com', isPublicReport: id => id === 'public01', sendGroupMarkdown },
+                    postUserMessage: vi.fn(), attachOrResumeSession, ownsSession: vi.fn(), alreadyDelivered: vi.fn(),
+                }, run);
             },
             enableScheduler: false,
             now: () => nowMs,
@@ -295,6 +310,66 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect((await submitIntake()).json().code).toBe('specialist_isolation_unavailable');
     });
 
+    it('keeps public isolation in persisted room and schedule snapshots without publishing room work', async () => {
+        const { specialist: open } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+        const { specialist: restricted } = (await createSampleSpecialist({ name: 'Reviewer', slug: 'reviewer' })).json();
+        const scheduled = specialistStore.claimScheduleSlotAndCreateRun(open.id, 'slot');
+        expect(scheduled.created && scheduled.run.executionSnapshot?.groupPublicAtDispatch).toBe(true);
+        const post = (payload: Record<string, unknown>) => app.inject({
+            method: 'POST', url: '/v1/lmc/specialists/collab-room',
+            headers: { authorization: 'Bearer admin-web', origin: 'https://yulor.example.com' }, payload,
+        });
+        const room = await post({ action: 'create', title: 'Project', members: [open.id, restricted.id] });
+        expect(room.statusCode, room.body).toBe(200);
+        const start = await post({ action: 'interrupt', roomId: room.json().result.roomId, text: 'Start' });
+        expect(start.statusCode, start.body).toBe(200);
+        specialistStore.resetCacheForTests();
+        const jobs = start.json().runs.map(({ id }: { id: string }) => specialistStore.getRun(id));
+        expect(jobs).toHaveLength(2);
+        for (const job of jobs) {
+            expect(job.groupPublicAtDispatch).toBeUndefined();
+            expect(job.executionSnapshot.groupPublicAtDispatch).toBe(job.specialistId === open.id ? true : undefined);
+        }
+    });
+
+    it.each(['claude', 'codex', 'agy'] as const)('attests only private admin launches and direct children on %s', async agent => {
+        const run = { specialistId: 'sp_12345678', triggerKind: 'manual' as const };
+        const username = '__specialist__' + run.specialistId;
+        const policy = (role: 'admin' | 'co_admin' | 'member' = 'admin', requester = 'owner',
+            machineOwner = 'owner', audience: DigitalSpecialist['audience'] = exclusive,
+            boundary?: Parameters<typeof specialistWorkspacePolicy>[4]) =>
+            specialistWorkspacePolicy({
+                loadAccount: async id => ({ id, displayName: id, enabled: true, role: 'admin', storedRole: role }),
+            }, {
+                ownerAccountId: 'owner', slug: 'assistant', audience,
+                execution: { agent, machineId: 'node', directory: '/project', useWorktree: false, permissionMode: 'yolo',
+                    allowedMarketplaceItemIds: [], systemInstructions: '' },
+            }, { id: 'node', accountId: machineOwner }, requester, boundary);
+        const own = await policy();
+        expect(specialistToolchainGrant(own, run, username)).toEqual({ specialistAdminExclusive: true, specialistAdminToolchain: true });
+        for (const restricted of [
+            await policy('member'), await policy('co_admin'), await policy('admin', 'other'), await policy('admin', 'owner', 'other'),
+            await policy('admin', 'owner', 'owner', { ...exclusive, mode: 'all' }),
+            await policy('admin', 'owner', 'owner', { ...exclusive, deptIds: ['dept'] }),
+            await policy('admin', 'owner', 'owner', { ...exclusive, accountIds: ['other'] }),
+            { isolated: true, adminExclusive: true },
+        ]) expect(specialistToolchainGrant(restricted, run, username)).toEqual({});
+        expect(specialistToolchainGrant(own, { ...run, triggerKind: 'schedule' }, username)).toEqual({ specialistAdminExclusive: true, specialistAdminToolchain: true });
+        expect(specialistToolchainGrant(own, { ...run, triggerKind: 'webhook' }, username)).toEqual({ specialistAdminExclusive: true });
+        for (const boundary of [
+            { dingtalkGroupReplyTarget: { conversationId: 'group' } },
+            { groupPublicAtDispatch: true as const },
+            { executionSnapshot: { groupPublicAtDispatch: true as const, machineId: 'node',
+                permissionMode: 'yolo' as const, allowedMarketplaceItemIds: [] } },
+        ]) {
+            expect(await policy('admin', 'owner', 'owner', exclusive, boundary)).toMatchObject({ isolated: true, adminExclusive: false });
+            expect(specialistToolchainGrant(own, { ...run, ...boundary }, username)).toEqual({});
+        }
+        expect(specialistToolchainGrant(own, run, 'other')).toEqual({});
+        expect(specialistToolchainGrant(own, { ...run, groupPublicAtDispatch: true }, username)).toEqual({});
+        expect(specialistToolchainGrant(own, { ...run, dingtalkGroupReplyTarget: { conversationId: 'group' } }, username)).toEqual({});
+    });
+
     it('isolates public and shared admin yolo roles even on the admin device', async () => {
         const machine = { id: 'node', accountId: 'admin' };
         const deps = { loadAccount: async () => ({ enabled: true, storedRole: 'admin' }) } as any;
@@ -311,10 +386,10 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect((await policy('targeted', [], ['dept'])).isolated).toBe(true);
         expect((await policy('targeted', ['other'], [])).isolated).toBe(true);
         for (const dir of ['/repo', '/data/specialists/other', '/data/../specialists/designer']) {
-            expect(await policy('all', [], [], dir)).toEqual({ isolated: true, managedDirectory: undefined });
+            expect(await policy('all', [], [], dir)).toEqual({ isolated: true, adminExclusive: false, managedDirectory: undefined });
         }
         const managedDirectory = '/data/specialists/designer';
-        expect(await policy('all', [], [], managedDirectory)).toEqual({ isolated: true, managedDirectory });
+        expect(await policy('all', [], [], managedDirectory)).toEqual({ isolated: true, adminExclusive: false, managedDirectory });
     });
 
     it('defaults admin and HR to autonomous mode and rejects forged posters', async () => {
@@ -892,13 +967,136 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         expect(opsDispatch.statusCode).toBe(404);
 
-        // Group bot is strictly denied on all specialist routes.
+        // Hosting the bot as admin does not make a department specialist public.
         const groupList = await app.inject({
             method: 'GET',
             url: '/v1/lmc/specialists',
             headers: { authorization: 'Bearer group-bot' },
         });
-        expect(groupList.statusCode).toBe(403);
+        expect(groupList.statusCode).toBe(200);
+        expect(groupList.json().specialists).toEqual([]);
+    });
+
+    const groupHeaders = { authorization: 'Bearer group-bot' };
+    const groupOrder = (id: string, token = 'group-bot', extra: Record<string, unknown> = {}) => app.inject({
+        method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch', headers: { authorization: 'Bearer ' + token },
+        payload: { title: '公开核验', prompt: 'untrusted-request', ...extra },
+    });
+
+    const groupModes = ['claude', 'codex'].flatMap(agent => ['yolo', 'default', 'read-only'].map(permissionMode => ({ agent, permissionMode })));
+    it.each(groupModes)('permits public $agent $permissionMode dispatch without host identity', async ({ agent, permissionMode }) => {
+        const { specialist } = (await createSampleSpecialist({
+            audience: { mode: 'all' }, ownerAccountId: 'acct_admin',
+            execution: { machineId: 'mach_1', directory: '/private', agent, permissionMode, systemInstructions: 'private-config' },
+        })).json();
+        const list = await app.inject({ method: 'GET', url: '/v1/lmc/specialists', headers: groupHeaders });
+        expect(list.json()).toMatchObject({ canManage: false, specialists: [{ id: specialist.id, canDispatch: true }] });
+        expect(list.body).not.toMatch(/private-config|acct_admin|mach_1|approver|webhook|recentRuns|hrSpecialistId/);
+        const created = await groupOrder(specialist.id, 'group-bot', { sourceSessionId: 'sess_group' });
+        expect(created.statusCode).toBe(201);
+        expect(created.body).not.toMatch(/cidA|staff-A|Nick-A|untrusted-request|sess_|acct_admin|machineId|executionSnapshot|ReplyTarget/);
+        const runId = created.json().run.id;
+        specialistStore.resetCacheForTests();
+        const stored = specialistStore.getRun(runId)!;
+        expect(stored.dingtalkGroupReplyTarget).toEqual({ conversationId: 'cidA', senderStaffId: 'staff-A', senderNick: 'Nick-A' });
+        expect(stored.triggeredByAccountId).toBeNull();
+        expect(stored.sourceSessionId).toBeUndefined();
+        expect(stored.executionSnapshot?.permissionMode).toBe(permissionMode);
+        expect(stored.executionSnapshot?.groupPublicAtDispatch).toBe(true);
+        expect(dispatchedPayloads[0].prompt).not.toMatch(/主管理员|staff-A|Nick-A|cidA/);
+        stored.dingtalkGroupReplyTarget!.conversationId = 'cidB';
+        expect(specialistStore.getRun(runId)?.dingtalkGroupReplyTarget?.conversationId).toBe('cidA');
+        for (const suffix of ['', '/runs', '/runs/' + runId]) {
+            const admin = await app.inject({ method: 'GET', url: '/v1/lmc/specialists' + suffix, headers: adminHeaders });
+            expect(admin.statusCode).toBe(200);
+            expect(admin.body).not.toMatch(/dingtalkGroupReplyTarget|cidA|staff-A|Nick-A|groupPublicAtDispatch/);
+        }
+    });
+
+    it('accepts only a single local report id without traversal, query or fragments', () => {
+        expect(isSafeDeliverableUrl('/resources/report_01')).toBe(true);
+        for (const url of ['/resources/../session/x', '/resources/%2e%2e', '/resources/id?secret', '/resources/id#part', '//resources/id']) {
+            expect(isSafeDeliverableUrl(url)).toBe(false);
+        }
+    });
+
+    it.each(['complete', 'fail'])('routes %s after a group order and store reload to the original speaker', async action => {
+        const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+        const run = (await groupOrder(specialist.id)).json().run;
+        expect(dispatchedPayloads[0].prompt).toContain('自动发回原群');
+        specialistStore.resetCacheForTests();
+        const result = await app.inject({
+            method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+            headers: { authorization: 'Bearer spec-session-1' },
+            payload: { sessionId: 'sess_spec_1', action, ...(action === 'complete' ? {
+                summary: '已完成核验', deliverables: [{ label: '简报', url: '/resources/public01', kind: 'resource_hub' }],
+            } : { error: '资料暂缺' }) },
+        });
+        expect(result.statusCode).toBe(200);
+        expect(sendGroupMarkdown).toHaveBeenCalledTimes(1);
+        expect(sendGroupMarkdown).toHaveBeenCalledWith(
+            { conversationId: 'cidA', senderStaffId: 'staff-A', senderNick: 'Nick-A' }, expect.any(String),
+            expect.stringContaining(action === 'complete' ? '[简报](https://example.com/resources/public01)' : '资料暂缺'),
+        );
+        expect(attachOrResumeSession).not.toHaveBeenCalled();
+        expect(finishAlerts[0].recipients).not.toContain('acct_admin');
+    });
+
+    it('blocks non-public dispatch and forged bindings even if the runtime middleware is bypassed', async () => {
+        const audience = { mode: 'all' };
+        const { specialist: open } = (await createSampleSpecialist({ audience })).json();
+        for (const overrides of [{}, { audience: { mode: 'targeted', accountIds: ['acct_admin'], deptIds: [] } },
+            { audience, enabled: false }, { audience, isHrSpecialist: true }, { audience, name: 'Bound' }]) {
+            const { specialist } = (await createSampleSpecialist(overrides)).json();
+            if (specialist.name === 'Bound') specialistStore.updateSpecialist(specialist.id, { boundContextSessionIds: ['sess_private'] });
+            expect((await groupOrder(specialist.id)).statusCode).toBe(404);
+        }
+        const list = await app.inject({ method: 'GET', url: '/v1/lmc/specialists', headers: groupHeaders });
+        expect(list.json().specialists).toMatchObject([{ id: open.id }]);
+        expect((await groupOrder(open.id, 'unmapped')).statusCode).toBe(403);
+        expect((await groupOrder(open.id, 'malformed-group')).statusCode).toBe(403);
+        expect((await groupOrder(open.id, 'group-bot', { sourceSessionId: 'sess_b' })).statusCode).toBe(403);
+        for (const extra of [{ dingtalkGroupReplyTarget: { conversationId: 'cidB' } }, { triggeredByAccountId: 'acct_admin' },
+            { groupPublicAtDispatch: true }, { sessionId: 'sess_b' }, { conversationId: 'cidB' }]) {
+            expect((await groupOrder(open.id, 'group-bot', extra)).statusCode).toBe(400);
+        }
+        for (const suffix of ['context-query', 'collab-room', 'hr-intake', 'runs/sr_1234567890/report', 'admin']) {
+            const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + suffix, headers: groupHeaders, payload: {} });
+            expect(res.statusCode, suffix).toBe(403);
+        }
+        expect(dispatchedPayloads).toHaveLength(0);
+        const web = await groupOrder(open.id, 'admin-web', { dingtalkGroupReplyTarget: { conversationId: 'cidB' } });
+        expect(web.statusCode).toBe(201);
+        expect(specialistStore.getRun(web.json().run.id)?.dingtalkGroupReplyTarget).toBeUndefined();
+    });
+
+    it('isolates two groups sharing an admin and never publishes a private run after an audience change', async () => {
+        const { specialist: open } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+        const { specialist: closed } = (await createSampleSpecialist()).json();
+        const first = (await groupOrder(open.id)).json().run.id;
+        const other = (await groupOrder(open.id, 'group-b')).json().run.id;
+        const publicRun = (await groupOrder(open.id, 'admin-web', { contextSummary: 'admin-context' })).json().run.id;
+        const hidden = (await groupOrder(closed.id, 'admin-web')).json().run.id;
+        specialistStore.updateSpecialist(closed.id, { accessScope: 'public' });
+        specialistStore.reportFromSession({ runId: publicRun, sessionId: specialistStore.getRun(publicRun)!.sessionId!, action: 'complete',
+            summary: '可公开结论\n[debug] internal-log', deliverables: [{ kind: 'link', label: 'private', url: 'https://private.test' }] }, nowMs);
+        specialistStore.resetCacheForTests();
+        const get = (suffix = '', token = 'group-bot') => app.inject({
+            method: 'GET', url: '/v1/lmc/specialists/runs' + suffix, headers: { authorization: 'Bearer ' + token },
+        });
+        const list = await get();
+        expect(list.json().runs.map((r: { id: string }) => r.id).sort()).toEqual([first, publicRun].sort());
+        expect(list.body).not.toMatch(/cidA|cidB|staff-A|untrusted-request|acct_admin|admin-context|internal-log|private.test|sess_|executionSnapshot/);
+        expect((await get('?mine=1')).json().runs).toMatchObject([{ id: first }]);
+        expect((await get('?mine=1', 'group-b')).json().runs).toMatchObject([{ id: other }]);
+        expect((await get('/' + first)).statusCode).toBe(200);
+        expect((await get('/' + publicRun)).json().run).toMatchObject({ summary: '可公开结论', deliverables: [], canApprove: false });
+        expect((await get('/' + first, 'unmapped')).statusCode).toBe(404);
+        expect((await get('/' + other)).statusCode).toBe(404);
+        expect((await get('/' + hidden)).statusCode).toBe(404);
+        specialistStore.updateSpecialist(open.id, { enabled: false });
+        expect((await get('/' + publicRun)).statusCode).toBe(404);
+        expect((await get('/' + first)).statusCode).toBe(200);
     });
 
     it('runs full manual dispatch -> progress -> escalate -> Web owner approval -> complete lifecycle with strict auth', async () => {
@@ -1163,7 +1361,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(dispatchedPayloads).toHaveLength(0);
     });
 
-    it('enforces runtimeScope allowlist for session tokens and blocks group bots', async () => {
+    it('enforces runtimeScope allowlist for session tokens and blocks group callbacks', async () => {
         const normalScope = { sessionId: 'sess_spec_1', machineId: 'mach_1' };
         const groupScope = { sessionId: 'sess_group', machineId: 'mach_1', botMode: 'group' as const };
 
@@ -1177,9 +1375,8 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/specialists/runs/sr_1234567890abcdef/cancel')).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/specialists/admin')).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'GET', '/v1/lmc/specialists/admin/options')).toBe(false);
-        // Group bots denied on ALL specialist routes.
-        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/specialists')).toBe(false);
-        expect(await allowsRuntimeHttp(groupScope, 'POST', '/v1/lmc/specialists/sp_abcdef123456/dispatch')).toBe(false);
+        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/specialists')).toBe(true);
+        expect(await allowsRuntimeHttp(groupScope, 'POST', '/v1/lmc/specialists/sp_abcdef123456/dispatch')).toBe(true);
         expect(await allowsRuntimeHttp(groupScope, 'POST', '/v1/lmc/specialists/runs/sr_1234567890abcdef/report', { sessionId: 'sess_group' })).toBe(false);
     });
 

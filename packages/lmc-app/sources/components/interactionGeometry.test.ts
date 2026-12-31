@@ -51,7 +51,7 @@ describe('Yulor hotspot overlay geometry contract', () => {
         expect(listSrc).not.toContain('hovered ? styles.rowPressed');
         expect(accountRowSrc).toMatch(/row:\s*\{[^}]*paddingHorizontal:\s*10/);
         expect(toolViewSrc).not.toMatch(/compactHeader:\s*\{[^}]*paddingHorizontal:\s*0\b/);
-        expect(toolGroupSrc).toMatch(/toolSummaryRow:\s*\{[^}]*paddingHorizontal:\s*8[^}]*borderRadius:\s*8/);
+        expect(toolGroupSrc).toMatch(/toolSummaryRow:\s*\{[^}]*paddingHorizontal:\s*PROCESS_CONTENT_INSET[^}]*borderRadius:\s*PROCESS_SURFACE_FRAME\.borderRadius/);
         expect(paletteSrc).not.toContain('#F8F8F8');
     });
 });

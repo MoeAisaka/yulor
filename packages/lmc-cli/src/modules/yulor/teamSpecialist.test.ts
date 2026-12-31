@@ -127,10 +127,10 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         }
     });
 
-    it('registers team_specialist properly and excludes it from group-bot sandboxes and ambient env leaks', () => {
+    it('registers team_specialist properly and prevents ambient env leaks', () => {
         expect((YULOR_COMMON_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
         expect((YULOR_ACCOUNT_TOKEN_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
-        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('team_specialist')).toBe(true);
+        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('team_specialist')).toBe(false);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_ID')).toBe(true);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_RUN_ID')).toBe(true);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_ALLOWED_ITEMS')).toBe(true);

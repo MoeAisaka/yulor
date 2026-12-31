@@ -429,7 +429,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
     async function authenticateActorCore(
         req: FastifyRequest,
         reply: FastifyReply,
-        opts?: { allowSessionToken?: boolean },
+        opts?: { allowSessionToken?: boolean; allowPublicGroupRead?: boolean },
     ): Promise<ResourceHubActor | null> {
         const headerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
         if (headerOrigin && headerOrigin !== deps.origin) {
@@ -460,8 +460,9 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
             reply.code(403).send({ error: 'approval_pending', message: '当前账号待管理员审核通过后方可使用' });
             return null;
         }
-        if (actor.isGroupBot) {
-            reply.code(403).send({ error: 'group_session_forbidden', message: '群机器人只读会话不允许访问资源中心接口' });
+        if (actor.isGroupBot && (!opts?.allowPublicGroupRead || req.method !== 'GET'
+            || verified.kind !== 'session' || actor.tokenKind !== 'session' || !actor.sessionId)) {
+            reply.code(403).send({ error: 'group_session_forbidden', message: '群聊机器人仅可检索和阅读已审核的公开资源' });
             return null;
         }
         if (!opts?.allowSessionToken && actor.tokenKind === 'session') {
@@ -497,7 +498,7 @@ export function registerResourceHubRoutes(app: FastifyInstance, deps: ResourceHu
     async function authenticateNative(
         req: FastifyRequest,
         reply: FastifyReply,
-        opts?: { allowSessionToken?: boolean },
+        opts?: { allowSessionToken?: boolean; allowPublicGroupRead?: boolean },
     ): Promise<ResourceHubActor | null> {
         const actor = await authenticateActorCore(req, reply, opts);
         if (!actor) return null;

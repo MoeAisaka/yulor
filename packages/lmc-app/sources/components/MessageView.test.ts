@@ -174,6 +174,38 @@ describe('MessageView engine turn errors', () => {
         expect(host(tree, 'turn-error-callout')).toHaveLength(0);
         act(() => tree.unmount());
     });
+
+    it('draws one card for everything thought in a turn', () => {
+        const message = (id: string, text: string) => ({ kind: 'agent-text', id, localId: null, createdAt: 1, text, isThinking: true });
+        let tree: any;
+        act(() => {
+            tree = create(React.createElement(MessageView, {
+                message: message('a', '*First*') as any, metadata: null, sessionId: 's1',
+                thinking: [message('a', '*First*'), message('b', '*Second*')] as any,
+            }));
+        });
+        expect(host(tree, 'thinking-card')).toHaveLength(1);
+        expect(host(tree, 'thinking-card-preview')[0].props.children).toBe('已完成思考');
+        act(() => tree.unmount());
+    });
+
+    it.each(['CodexReasoning', 'thinking'])('draws a %s call as a thinking card', (name) => {
+        const tree = render('', { kind: 'tool-call', children: [], tool: { name, state: 'completed', input: {}, result: { content: 'Plan it' } } });
+        expect(host(tree, 'thinking-card')).toHaveLength(1);
+        expect(tree.root.findAllByType('ToolView')).toHaveLength(0);
+        act(() => tree.unmount());
+    });
+
+    it.each(['CodexReasoning', 'think'])('hands a %s call with a decision attached to the tool view', (name) => {
+        for (const status of ['pending', 'denied', 'canceled', 'approved']) {
+            const tool = { name, state: 'running', input: { title: 'Plan' }, result: { content: 'Plan it' }, permission: { id: 'p', status } };
+            const tree = render('', { kind: 'tool-call', children: [], tool });
+            const asTool = status !== 'approved';
+            expect(tree.root.findAllByType('ToolView').map((n: any) => n.props.tool), status).toEqual(asTool ? [tool] : []);
+            expect(host(tree, 'thinking-card'), status).toHaveLength(asTool ? 0 : 1);
+            act(() => tree.unmount());
+        }
+    });
 });
 
 describe('user bubble with attachments', () => {

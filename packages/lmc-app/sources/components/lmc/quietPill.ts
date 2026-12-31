@@ -13,6 +13,8 @@ export function quietPillTones(theme: PillTheme) {
     const fill = mixHex(surface, toward, dark ? 0.08 : 0.035);
     return {
         fill,
+        /** The fill while the pointer is on it: a step further the same way. */
+        hover: mixHex(surface, toward, dark ? 0.125 : 0.07),
         line: mixHex(surface, toward, dark ? 0.17 : 0.11),
         ink: ensureMinContrast(text, [surface, fill], dark, 7),
         mute: ensureMinContrast(textSecondary, [surface, fill], dark, 4.8),

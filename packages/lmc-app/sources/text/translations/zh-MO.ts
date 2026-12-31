@@ -5156,7 +5156,7 @@ export const zhMO: TranslationStructure = {
             allowGroup: "允許在群組中 @機器人",
             allowGroupHint: "關閉時只回覆單獨聊天。群組中一律不使用個人記憶，也不能存取個人電腦。",
             allowedGroups: "允許的群組",
-            allowedGroupsHint: "只有列在這裡的群組可以使用機器人。",
+            allowedGroupsHint: "只有清單內的群組可以使用機器人。其他群組首次提及時，系統會通知主管理員審批。開通後可查閱已核准的公開報告，也可向公開業務專員派單並在群組內接收結果。",
             groupIdPlaceholder: "群組會話 ID",
             addGroup: "新增",
             removeGroup: ({ id }: { id: string }) => `移除群組 ${id}`,

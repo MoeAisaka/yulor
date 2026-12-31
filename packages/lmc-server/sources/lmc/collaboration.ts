@@ -99,6 +99,19 @@ function specialistStatusRank(status: SpecialistRunStatus): number {
     }
 }
 
+/** Terminal outcomes share equal priority when picking one specialist's primary run so a newer completion replaces an older failure. */
+function specialistPrimaryRunRank(status: SpecialistRunStatus): number {
+    switch (status) {
+        case 'needs_approval': return 0;
+        case 'running': return 1;
+        case 'queued': return 2;
+        case 'failed':
+        case 'completed':
+        case 'cancelled':
+            return 3;
+    }
+}
+
 function isSpecialistStatusActive(status: SpecialistRunStatus): boolean {
     return status === 'running' || status === 'queued' || status === 'needs_approval';
 }
@@ -122,6 +135,17 @@ function colleagueStatusRank(status: SessionCollaborationColleagueStatus): numbe
         case 'answered': return 2;
         case 'declined': return 3;
         case 'expired': return 4;
+    }
+}
+
+function colleaguePrimaryRank(status: SessionCollaborationColleagueStatus): number {
+    switch (status) {
+        case 'needs_approval': return 0;
+        case 'active': return 1;
+        case 'answered':
+        case 'declined':
+        case 'expired':
+            return 2;
     }
 }
 
@@ -181,10 +205,10 @@ export function buildSessionCollaborationView(
 
     const specialists: SessionCollaborationSpecialistItem[] = [];
     for (const [specialistId, runs] of specGroups.entries()) {
-        // Pick the highest-priority run (needs_approval > running > queued > most recent)
+        // Pick the highest-priority run (needs_approval > running > queued > most recent terminal outcome)
         const sorted = [...runs].sort((a, b) => {
-            const ra = specialistStatusRank(a.status);
-            const rb = specialistStatusRank(b.status);
+            const ra = specialistPrimaryRunRank(a.status);
+            const rb = specialistPrimaryRunRank(b.status);
             if (ra !== rb) return ra - rb;
             return b.updatedAt - a.updatedAt;
         });
@@ -312,8 +336,8 @@ export function buildSessionCollaborationView(
     const colleagues: SessionCollaborationColleagueItem[] = [];
     for (const acc of colleagueMap.values()) {
         const sorted = [...acc.requests].sort((a, b) => {
-            const ra = colleagueStatusRank(mapLiaisonStatus(a.status));
-            const rb = colleagueStatusRank(mapLiaisonStatus(b.status));
+            const ra = colleaguePrimaryRank(mapLiaisonStatus(a.status));
+            const rb = colleaguePrimaryRank(mapLiaisonStatus(b.status));
             if (ra !== rb) return ra - rb;
             return b.updatedAt - a.updatedAt;
         });

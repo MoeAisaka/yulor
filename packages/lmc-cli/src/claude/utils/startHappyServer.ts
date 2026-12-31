@@ -47,6 +47,7 @@ import {
     YULOR_ACCOUNT_TOKEN_TOOL_NAMES,
     YULOR_ADMIN_TOOL_NAMES,
     YULOR_PLATFORM_TOOL_DEFS,
+    GROUP_TOOL_DEFS,
     YULOR_PLATFORM_TOOL_NAMES,
     type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
@@ -115,7 +116,7 @@ export const HAPPY_MCP_TOOL_NAMES = [
 /**
  * Tools a DingTalk group-bot session never gets: anything that spawns processes, writes the
  * workspace, schedules work, reaches other sessions/workers or touches LAN devices. The group
- * chat is a public read-only sandbox with nobody to answer a permission prompt.
+ * chat permits only public specialist actions and public report reads on the two scoped tools.
  */
 export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
     ...WORKSPACE_MUTATING_TOOL_NAMES,
@@ -130,10 +131,8 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_feedback',
     'manage_shop_workshop',
     'team_liaison',
-    'team_specialist',
     'collab_room',
     'executive_intel_search',
-    'resource_hub_sync',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
     // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
     'admin_manage_marketplace',
@@ -613,11 +612,12 @@ export function createMcpServer(
                 if (isCallerIsolated()) return { content: [{ type: 'text', text: 'Isolated sessions cannot join project rooms.' }], isError: true };
                 return wrapYulor(() => runCollabRoom(yulor, args))();
             });
-            if (offered('team_specialist')) mcp.registerTool('team_specialist', YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
+            const scopedPort = groupBot ? { ...yulor, isGroupBot: true } : yulor;
+            if (offered('team_specialist')) mcp.registerTool('team_specialist', groupBot ? GROUP_TOOL_DEFS.team_specialist : YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
                 if (isCallerIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
                 }
-                const res = await wrapYulor(() => runTeamSpecialist(yulor, args as any))();
+                const res = await wrapYulor(() => runTeamSpecialist(scopedPort, args as any))();
                 const action = typeof (args as { action?: unknown })?.action === 'string' ? (args as { action: string }).action : '';
                 const runId = typeof (args as { run_id?: unknown })?.run_id === 'string' ? (args as { run_id: string }).run_id : undefined;
                 if (!res.isError && (action === 'report_complete' || action === 'report_fail' || action === 'request_approval')) {
@@ -631,14 +631,14 @@ export function createMcpServer(
                 }
                 return wrapYulor(() => runExecutiveIntelSearch(yulor, args as any))();
             });
-            if (offered('resource_hub_sync')) mcp.registerTool('resource_hub_sync', YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync, async (args) => {
+            if (offered('resource_hub_sync')) mcp.registerTool('resource_hub_sync', groupBot ? GROUP_TOOL_DEFS.resource_hub_sync : YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync, async (args) => {
                 if (isCallerPeerFlagIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot access the team Resource Hub.' }], isError: true };
                 }
                 if ((quickAsk || confidential) && args?.action !== 'search' && args?.action !== 'read') {
                     return { content: [{ type: 'text', text: 'Reading Room Quick Ask and confidential sessions are read-only and only permit action="search" or action="read".' }], isError: true };
                 }
-                return wrapYulor(() => runResourceHubSync(yulor, args as any))();
+                return wrapYulor(() => runResourceHubSync(scopedPort, args as any))();
             });
         }
         if (includeAdmin) {

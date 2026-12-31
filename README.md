@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.232` · `Agent 1.2.372`** — Expand dispatches and receipts in chat. Specialists can use redacted summaries of authorized sessions. In project rooms, you can interrupt a turn or stop all active tasks.
+> **`v2.10.233` · `Agent 1.2.373`** — Admins can approve DingTalk groups in one tap. Approved groups can request specialist replies and public reports. Thinking updates now share one collapsible card.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

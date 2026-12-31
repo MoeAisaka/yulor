@@ -4907,7 +4907,7 @@ export const en: TranslationStructure = {
             allowGroup: "Allow @mentions in groups",
             allowGroupHint: "When off, the robot only answers direct messages. Group chats never use personal memory or personal PC access.",
             allowedGroups: "Allowed groups",
-            allowedGroupsHint: "Only the groups listed here can use the robot.",
+            allowedGroupsHint: "Only listed groups can use the bot. Mentions from other groups send an approval request to primary administrators. Approved groups can read public reports and assign tasks to public business specialists.",
             groupIdPlaceholder: "Group conversation ID",
             addGroup: "Add",
             removeGroup: ({ id }: { id: string }) => `Remove group ${id}`,

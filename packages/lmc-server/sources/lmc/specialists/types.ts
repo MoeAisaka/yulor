@@ -108,7 +108,7 @@ export const DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE = [
     '请按你的岗位职责核查处理，完成后通过 team_specialist 回传简明结论与成果链接；若涉及高风险变更或需人工拍板，请调用 team_specialist(action="request_approval") 挂起等待负责人确认。',
 ].join('\n');
 
-const SAFE_RELATIVE_DELIVERABLE_RE = /^\/(?:saved-files|session)\/[A-Za-z0-9._-]+$/;
+const SAFE_RELATIVE_DELIVERABLE_RE = /^\/(?:saved-files|session|resources)\/[A-Za-z0-9._-]+$/;
 
 export function isSafeDeliverableUrl(raw: string): boolean {
     const trimmed = raw.trim();
@@ -248,6 +248,8 @@ export interface SpecialistApprovalRecord {
 }
 
 export interface SpecialistRunExecutionSnapshot {
+    /** Restricts execution only. Never grants group visibility. */
+    groupPublicAtDispatch?: true;
     hrAtDispatch?: true;
     memoryOwnerId?: string;
     memoryScope?: SpecialistMemoryScope;
@@ -261,7 +263,17 @@ export interface SpecialistRunExecutionSnapshot {
     allowedMarketplaceItemIds: string[];
 }
 
+/** Internal server binding, never accepted from a dispatch payload or serialized into a client view. */
+export interface DingtalkGroupReplyTarget {
+    conversationId: string;
+    senderStaffId?: string;
+    senderNick?: string;
+}
+
 export interface SpecialistRun {
+    dingtalkGroupReplyTarget?: DingtalkGroupReplyTarget;
+    /** A later audience expansion must not turn private work into a public group record. */
+    groupPublicAtDispatch?: true;
     id: string;
     specialistId: string;
     specialistName: string;

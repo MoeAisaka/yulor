@@ -245,6 +245,7 @@ interface PersistedNativeResourceHubState {
 }
 
 export interface NativeViewerContext {
+    publicGroupOnly?: boolean;
     accountId: string;
     role: AccountRole;
     isExecutive: boolean;
@@ -1001,12 +1002,21 @@ function viewerGroupIds(state: PersistedNativeResourceHubState, accountId: strin
     return out;
 }
 
+function isPublicGroupResource(state: PersistedNativeResourceHubState, record: NativeResourceRecord) {
+    return !record.archived && record.reviewStatus === 'approved' && resolveEffectivePermissions(state, record)?.read === 'all';
+}
+
 export function evaluateNativeResourceAccess(
     state: PersistedNativeResourceHubState,
     record: NativeResourceRecord,
     viewer: NativeViewerContext,
     precomputedGroupIds?: ReadonlySet<string>,
 ): { canRead: boolean; canDownload: boolean; restricted: boolean; effectivePermissions: ResourcePermissions | null } {
+    // Enforce before creator/admin overrides and before search filtering, ranking or pagination.
+    if (viewer.publicGroupOnly) {
+        const canRead = isPublicGroupResource(state, record);
+        return { canRead, canDownload: false, restricted: !canRead, effectivePermissions: null };
+    }
     const isAdmin = isHubAdmin(viewer);
     const isCreator = record.createdBy === viewer.accountId;
     const isPrivileged = isAdmin || isCreator || viewer.isExecutive;
@@ -1274,6 +1284,7 @@ function visibleRevisionsForViewer(
     record: NativeResourceRecord,
     viewer: NativeViewerContext,
 ): NativeResourceRevision[] {
+    if (viewer.publicGroupOnly) return [];
     const list = record.revisions ?? [];
     if (isHubAdmin(viewer) || record.createdBy === viewer.accountId) {
         return list;
@@ -1970,6 +1981,12 @@ export const nativeResourceHubStore = {
         });
         if (!client) return null;
         return { record, client };
+    },
+
+    isPublicGroupResource(id: string): boolean {
+        const state = readState();
+        const record = state.resources.find(r => r.id === id);
+        return !!record && isPublicGroupResource(state, record);
     },
 
     findRawResourceById(id: string): NativeResourceRecord | null {

@@ -28,6 +28,7 @@ import {
     shouldUseCompactToolRow,
 } from '@/utils/toolDisplay';
 import { useSetting } from '@/sync/storage';
+import { isThinkingPermission } from '@/utils/lmc/thinkingSegments';
 
 interface ToolViewProps {
     metadata: Metadata | null;
@@ -67,8 +68,9 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
 
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
 
-    // Internal Claude Code tools (e.g. ToolSearch) are completely hidden from the UI
-    if (knownTool?.hidden) {
+    // Internal Claude Code tools (e.g. ToolSearch) are completely hidden from the UI,
+    // unless hiding one would take its permission buttons with it.
+    if (knownTool?.hidden && !isThinkingPermission(tool)) {
         return null;
     }
 

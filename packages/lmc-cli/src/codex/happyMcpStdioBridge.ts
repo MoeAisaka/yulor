@@ -22,6 +22,7 @@ import {
   getYulorToolNamesForActor,
   LIST_SESSIONS_TOOL_DEF,
   YULOR_PLATFORM_TOOL_DEFS,
+  GROUP_TOOL_DEFS,
   type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
@@ -72,7 +73,7 @@ function resolveBridgeActor(parsed: {
     || process.env.LMC_USER_SSH_CONFIG
     || process.env.LMC_SESSION_RUNTIME_FILE,
   );
-  const role: YulorActorRole = parsed.role
+  const role: YulorActorRole = isSpecialistSessionEnv() ? 'member' : parsed.role
     ?? (envRole === 'member' || envRole === 'admin' ? envRole : (inferredShared ? 'member' : 'admin'));
   const includeAdmin = role === 'admin'
     && !parsed.noAdmin
@@ -219,7 +220,10 @@ async function main() {
 
   // Create STDIO MCP server
   const isSpecialist = isSpecialistSessionEnv();
-  const offered = (name: string): boolean => !isSpecialist || specialistToolAllowed(name);
+  const names = process.env.LMC_MCP_GROUP_TOOLS;
+  const groupTools = names === undefined ? null : new Set(names.split(','));
+  const offered = (name: string): boolean => (!groupTools || groupTools.has(name))
+    && (!isSpecialist || specialistToolAllowed(name));
   const server = new McpServer({
     name: 'Happy MCP Bridge',
     version: '1.0.0',
@@ -364,7 +368,14 @@ async function main() {
     ...actor,
     includeAdmin: isSpecialist ? false : actor.includeAdmin,
   })) {
-    if (offered(name)) server.registerTool(name, YULOR_PLATFORM_TOOL_DEFS[name], forward(name));
+    if (!offered(name)) continue;
+    if (groupTools && name === 'team_specialist') {
+      server.registerTool(name, GROUP_TOOL_DEFS.team_specialist, forward(name));
+    } else if (groupTools && name === 'resource_hub_sync') {
+      server.registerTool(name, GROUP_TOOL_DEFS.resource_hub_sync, forward(name));
+    } else {
+      server.registerTool(name, YULOR_PLATFORM_TOOL_DEFS[name], forward(name));
+    }
   }
 
   // Workspace tools (bidirectional interactive panels, worktrees, structured plan review).

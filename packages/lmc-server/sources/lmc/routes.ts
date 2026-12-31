@@ -75,6 +75,7 @@ import {
     notifyMarketplaceReviewOutcome,
     notifyMissionApprovalRequired,
     notifyNewProductFeedback,
+    notifyDingtalkGroupAllowlistRequest,
     notifyPendingMemberApproval,
     notifySessionEventDingtalk,
     notifyConsoleDm,
@@ -103,7 +104,7 @@ import { createDingtalkClient, type DingtalkCredentials, type DingtalkClient, ty
 import { dingtalkConfigView, rememberDingtalkAllowedGroupName, resolveDingtalkRuntime, updateDingtalkConfig } from './access/dingtalk/config';
 import { prismaDingtalkRepo } from './access/dingtalk/repo';
 import { createDingtalkService } from './access/dingtalk/service';
-import { dingtalkLoginOptions, registerDingtalkRoutes } from './access/dingtalk/routes';
+import { dingtalkLoginOptions, executeDingtalkGroupApproval, registerDingtalkRoutes } from './access/dingtalk/routes';
 import { registerDingtalkForwardRoutes } from './access/dingtalk/forwardRoutes';
 import { isNativeResourceHubEnabled, isResourceHubConfigured } from './resourceHub/config';
 import { extractReadableTextFromHtml, readNativeHtmlAsset } from './resourceHub/nativeHtmlAssets';
@@ -127,7 +128,7 @@ import { cleanupChildWorkers, retireChildWorker, stopSpecialistSession } from '.
 import { canMintLead, requireLeadRun } from './specialists/leadWorkers';
 import { canUseChildMachine, childSlots, reserveChildSlot, resolveChildPermissionMode } from './specialists/leadPolicy';
 import { deliverSpecialistReceipt } from './specialists/receipts';
-import { specialistWorkspacePolicy } from './specialists/workspace';
+import { specialistToolchainGrant, specialistWorkspacePolicy } from './specialists/workspace';
 import { registerSpecialistRoutes, type SpecialistRouteDeps } from './specialists/routes';
 import { isOwnerExclusiveSpecialist, SPECIALIST_EFFORTS } from './specialists/types';
 import { resolveSpecialistMemoryGrant } from './specialists/memoryPolicy';
@@ -145,11 +146,12 @@ import { accessTransaction } from './access/transaction';
 import type { DingtalkMediaFetchLike } from './access/dingtalk/botReply';
 import { readableFile } from './access/resources';
 import { readableSession, visibleSessionRows } from './access/sessions';
-import { createDingtalkBotBridge } from './access/dingtalk/botBridge';
+import { createDingtalkBotBridge, type DingtalkGroupAllowlistRequest } from './access/dingtalk/botBridge';
 import {
     buildResourceHubReviewCardDescriptor,
     buildSessionApprovalCardDescriptor,
     createDingtalkApprovalCardManager,
+    dingtalkGroupTargetKey,
     setSessionAgentStateObserver,
     type ApprovalCardActionOutcome,
 } from './access/dingtalk/approvalCards';
@@ -211,6 +213,7 @@ function checkRateBucket(
 // Specialist-only RPC fields are validated separately from the general shared-runtime wire contract.
 const specialistRuntimeSchema = SharedRuntimeSchema.extend({
     specialistAdminExclusive: z.literal(true).optional(),
+    specialistAdminToolchain: z.literal(true).optional(),
     managedDirectory: z.string().min(1).max(2048).optional(),
     isHrSpecialist: z.literal(true).optional(),
     allowChildWorkers: z.literal(true).optional(),
@@ -429,6 +432,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         ).catch(() => false);
     };
 
+    const auditDingtalk: Parameters<typeof registerDingtalkRoutes>[1]['audit'] = async (entry) => {
+        await db.lmcAccessAudit.create({ data: { actorId: entry.actorId, targetId: entry.targetId, kind: 'account', action: entry.action, ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}) } });
+    };
     const dingtalkApprovalCards = createDingtalkApprovalCardManager({
         fetch: fetch as unknown as FetchLike,
         resolveDeliveryChannel: async (accountId) => {
@@ -499,6 +505,17 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             };
         },
         executeAction: async ({ record, slot, actor }): Promise<ApprovalCardActionOutcome> => {
+            if (record.kind === 'dingtalk_group') {
+                if (!multiAccountEnabled()) return { outcome: 'forbidden', statusLine: '请在多账号模式下由主管理员处理' };
+                return executeDingtalkGroupApproval({ record, slot, actor }, {
+                    audit: auditDingtalk,
+                    personalAccess: personalBotAccess,
+                    clearBlockedGroup(owner, id) {
+                        if (owner === null) dingtalkBot.clearBlockedGroup?.(id);
+                        else personalBots.clearBlockedGroup(owner, id);
+                    },
+                });
+            }
             if (record.kind === 'member') {
                 if (actor.role !== 'admin') {
                     return { outcome: 'forbidden', statusLine: '仅主管理员可审批新成员' };
@@ -3292,8 +3309,23 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         corpId: () => resolveDingtalkRuntime().credentials?.corpId ?? null,
         onSuspended: onAccountSuspended,
     });
+    const onGroupAllowlistRequest = async (request: DingtalkGroupAllowlistRequest): Promise<void> => {
+        if (!multiAccountEnabled()) return;
+        const owner = request.ownerAccountId;
+        const isPending = dingtalkApprovalCards.reserveGroupRequest(dingtalkGroupTargetKey(owner, request.conversationId));
+        if (!isPending) return;
+        let ownerName = owner ? memberPolicyStore.getAdminNote(owner)?.trim() : null;
+        if (owner && !ownerName) {
+            const account = await db.account.findUnique({
+                where: { id: owner }, select: { username: true, firstName: true, lastName: true },
+            }).catch(() => null);
+            ownerName = [account?.firstName, account?.lastName].filter(Boolean).join(' ').trim() || account?.username;
+        }
+        await notifyDingtalkGroupAllowlistRequest(createUnifiedNotifierDeps(), { ...request, ownerName, isPending });
+    };
     const dingtalkBot = createDingtalkBotBridge({
         runtime: resolveDingtalkRuntime,
+        onGroupAllowlistRequest,
         backend: dingtalkBotBackend,
         fetch: fetch as unknown as FetchLike,
         origin,
@@ -3396,6 +3428,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     // Personal independent robots (v2.10.50): one per permitted member, on that member's own app credentials.
     const personalBots = createPersonalBotManager({
         backend: dingtalkBotBackend,
+        onGroupAllowlistRequest,
         isPermitted: async (accountId: string) => {
             const access = await personalBotAccess(accountId);
             return Boolean(access?.enabled && !access.approvalPending && access.personalBot);
@@ -3414,8 +3447,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         service: dingtalk,
         bot: dingtalkBot,
+        resolveByTargetKey: dingtalkApprovalCards.resolveByTargetKey,
         personalBots: {
             access: personalBotAccess,
+            clearBlockedGroup: personalBots.clearBlockedGroup,
             view: (accountId: string) => personalBots.view(accountId),
             update: (accountId, patch, actorId) => personalBotStore.update(accountId, patch, actorId),
             reconcile: (accountId: string) => personalBots.reconcileAccount(accountId),
@@ -3429,9 +3464,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         multiAccountEnabled,
         config: { view: dingtalkConfigView, update: updateDingtalkConfig },
-        audit: async (entry) => {
-            await db.lmcAccessAudit.create({ data: { actorId: entry.actorId, targetId: entry.targetId, kind: 'account', action: entry.action, ...(entry.after ? { after: entry.after as Prisma.InputJsonValue } : {}) } });
-        },
+        audit: auditDingtalk,
         sessionCookie: (token: string) => cookie(token, 30 * 86400),
     });
     const pendingResourceReviewNotifChains = new Map<string, Promise<void>>();
@@ -4526,6 +4559,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     liaisonDecisionBridge = liaisonRoutesHandle.applyOwnerDecision;
     const sendReceipt = (run: import('./specialists/types').SpecialistRun, specialist: import('./specialists/types').DigitalSpecialist | null) => {
         void deliverSpecialistReceipt({
+            group: {
+                origin,
+                isPublicReport: id => isNativeResourceHubEnabled() && nativeResourceHubStore.isPublicGroupResource(id),
+                sendGroupMarkdown: dingtalkBot.sendGroupMarkdown,
+            },
             attachOrResumeSession: dingtalkBotBackend.attachOrResumeSession,
             postUserMessage: dingtalkBotBackend.postUserMessage,
             ownsSession: specialistRunner.ownsSession,
@@ -4540,6 +4578,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         }) => ReturnType<SpecialistRouteDeps['dispatchSpecialistSession']>;
         stopSpecialistSession: NonNullable<SpecialistRouteDeps['stopSpecialistSession']>;
     } = {
+        resolveDingtalkGroupReplyTarget: dingtalkBot.resolveDingtalkGroupReplyTarget,
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
@@ -4885,7 +4924,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 return { ok: false, error: '目标执行宿主机当前离线或 Agent 未连接' };
             }
 
-            const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId);
+            const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run);
             if (isolated && (parentScope || !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-isolated-dispatch'))) {
                 return { ok: false, error: '请升级 Agent 并启用数字员工隔离工作区后重试' };
             }
@@ -5056,7 +5095,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 mintedSessionToken = prepared.token;
                 specialistRuntime = specialistRuntimeSchema.parse({
                     ...prepared.delegation,
-                    ...(adminExclusive && specialist.execution.agent === 'claude' ? { specialistAdminExclusive: true } : {}),
+                    ...specialistToolchainGrant({ adminExclusive, isolated }, run, svc.username),
                     ...(isolated ? { project: specialist.id, managedDirectory } : {}),
                     ...(!parentScope && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
                         && run.triggerKind === 'manual' && run.triggeredByAccountId ? { isHrSpecialist: true } : {}),
@@ -5218,7 +5257,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             // session) cleanly under the specialist's own service account.
             let specialistRuntime: z.infer<typeof SharedRuntimeSchema> | undefined;
             if (!specialist?.enabled || run.sessionId !== sessionId) return { ok: false, error: '数字员工会话已失效' };
-            const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId);
+            const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run);
             if (isolated && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-isolated-continue')) {
                 return { ok: false, error: '请升级 Agent 并启用数字员工隔离工作区后重试' };
             }
@@ -5254,9 +5293,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 ...(specialist?.enabled && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
                                     && run.triggerKind === 'manual' && run.triggeredByAccountId && run.sessionId === sessionRow.id
                                     && specialist.serviceAccountId === sessionRow.accountId ? { isHrSpecialist: true } : {}),
-                                ...(adminExclusive && flavor === 'claude' && specialist.serviceAccountId === sessionRow.accountId
-                                    && sessionRow.account.username === specialistServiceUsername(specialist.id)
-                                    ? { specialistAdminExclusive: true } : {}),
+                                ...(specialist.serviceAccountId === sessionRow.accountId
+                                    ? specialistToolchainGrant({ adminExclusive, isolated }, run, sessionRow.account.username) : {}),
                                 ...(isolated ? { project: specialist.id, managedDirectory } : {}),
                                 sessionId: sessionRow.id,
                                 accountId: sessionRow.accountId,

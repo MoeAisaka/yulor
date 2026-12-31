@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AccountRole } from '../policy';
-import { parseDingtalkCardCallback } from './botBridge';
+import { parseDingtalkCardCallback, type DingtalkGroupAllowlistRequest } from './botBridge';
 import { createAndDeliverInteractiveCard, updateInteractiveCard } from './botReply';
 import type { FetchLike } from './client';
 import { DINGTALK_USER_ID_RE } from './service';
@@ -35,6 +35,7 @@ export const APPROVAL_CARD_MAX_RECORDS = 500;
 export const APPROVAL_CARD_DEFAULT_TTL_MS = 72 * 60 * 60 * 1000;
 
 export type DingtalkApprovalCardKind =
+    | 'dingtalk_group'
     | 'liaison'
     | 'mission'
     | 'member'
@@ -88,6 +89,8 @@ export interface ApprovalCardDescriptor {
     buttons: ApprovalCardButtonSpec[];
     meta: Record<string, unknown>;
     ttlMs?: number;
+    /** A decision may arrive while the recipient's delivery channel is being looked up. */
+    isPending?: () => boolean;
 }
 
 export interface ApprovalCardDeliveryChannel {
@@ -177,7 +180,7 @@ function isValidRecord(raw: unknown): raw is ApprovalCardRecord {
     const r = raw as Record<string, unknown>;
     return (
         typeof r.outTrackId === 'string' && r.outTrackId.length > 0 && r.outTrackId.length <= 256
-        && typeof r.targetKey === 'string' && r.targetKey.length > 0 && r.targetKey.length <= 256
+        && typeof r.targetKey === 'string' && r.targetKey.length > 0 && r.targetKey.length <= (r.kind === 'dingtalk_group' ? 360 : 256)
         && typeof r.kind === 'string'
         && typeof r.staffId === 'string' && DINGTALK_USER_ID_RE.test(r.staffId)
         && typeof r.accountId === 'string' && r.accountId.length > 0 && r.accountId.length <= 191
@@ -200,11 +203,16 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
     const filePath = () => deps.storePath ?? join(process.env.DATA_DIR || './data', 'lmc-dingtalk-approval-cards.json');
 
     const records = new Map<string, ApprovalCardRecord>();
+    // Also covers requests delivered only via Markdown / Web, even across restarts.
+    const groupCooldowns = new Map<string, number>();
     const inFlightTargets = new Set<string>();
     let loadedPath: string | null = null;
 
     function prune(nowMs: number): boolean {
         let changed = false;
+        for (const [key, until] of groupCooldowns) {
+            if (until <= nowMs) groupCooldowns.delete(key);
+        }
         // Drop records older than expiresAt + 24h grace (keep recently expired/resolved records briefly so late clicks get a clean card update).
         const hardCutoff = nowMs - 24 * 60 * 60 * 1000;
         for (const [id, rec] of records.entries()) {
@@ -230,10 +238,16 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         const path = filePath();
         if (loadedPath === path) return;
         records.clear();
+        groupCooldowns.clear();
         loadedPath = path;
         if (!existsSync(path)) return;
         try {
-            const parsed = JSON.parse(readFileSync(path, 'utf8')) as { records?: unknown } | null;
+            const parsed = JSON.parse(readFileSync(path, 'utf8')) as { records?: unknown; groupCooldowns?: Record<string, unknown> } | null;
+            for (const [key, until] of Object.entries(parsed?.groupCooldowns ?? {})) {
+                if (key.startsWith('dingtalk_group:') && typeof until === 'number' && Number.isFinite(until)) {
+                    groupCooldowns.set(key, until);
+                }
+            }
             const list = Array.isArray(parsed?.records) ? parsed.records : [];
             for (const item of list) {
                 if (isValidRecord(item)) {
@@ -255,7 +269,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
             try {
                 writeFileSync(
                     tmp,
-                    JSON.stringify({ schemaVersion: 1, records: [...records.values()] }, null, 2),
+                    JSON.stringify({ schemaVersion: 1, records: [...records.values()], groupCooldowns: Object.fromEntries(groupCooldowns) }, null, 2),
                     { mode: 0o600, flag: 'wx' },
                 );
                 renameSync(tmp, path);
@@ -267,6 +281,21 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         } catch (err) {
             log(`[dingtalk-approval-cards] persist failed: ${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** Reserve before any async admin lookup. A stale send must not recreate buttons after a decision. */
+    function reserveGroupRequest(targetKey: string): (() => boolean) | null {
+        ensureLoaded();
+        const at = now();
+        if ((groupCooldowns.get(targetKey) ?? 0) > at) return null;
+        if (groupCooldowns.size >= 5000) {
+            prune(at);
+            if (groupCooldowns.size >= 5000) return null;
+        }
+        const until = at + 12 * 60 * 60_000;
+        groupCooldowns.set(targetKey, until);
+        persist();
+        return () => groupCooldowns.get(targetKey) === until;
     }
 
     async function pushCardUpdate(
@@ -291,6 +320,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         const siblings: ApprovalCardRecord[] = [];
         for (const rec of records.values()) {
             if (rec.targetKey !== targetKey) continue;
+            if (rec.kind === 'dingtalk_group' && rec.resolved) continue;
             rec.resolved = { statusLine, decidedByAccountId, decidedAt };
             siblings.push(rec);
         }
@@ -326,6 +356,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
             return false;
         }
         const channel = await deps.resolveDeliveryChannel(input.accountId).catch(() => null);
+        if (input.descriptor.isPending && !input.descriptor.isPending()) return false;
         if (!channel || !channel.cardTemplateId || !channel.robotCode) return false;
 
         const outTrackId = `yulor-appr-${randomUUID()}`;
@@ -484,6 +515,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
                 corpId: record.corpId,
                 botScope: record.botScope,
             }).catch(() => null);
+            if (record.resolved) return true; // Web approved while live actor verification ran.
             if (!actor) {
                 record.resolved = {
                     statusLine: '当前账号状态或钉钉绑定已变更，操作未执行',
@@ -510,7 +542,15 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
                 };
             });
 
+            if (record.resolved) return true;
             if (result.outcome === 'resolved' || result.outcome === 'already_resolved' || result.outcome === 'unavailable') {
+                if (record.kind === 'dingtalk_group') {
+                    if (result.outcome === 'resolved' && slot.action === 'reject') {
+                        groupCooldowns.set(record.targetKey, now() + 24 * 60 * 60_000);
+                    } else {
+                        groupCooldowns.delete(record.targetKey);
+                    }
+                }
                 await syncResolvedSiblings(record.targetKey, result.statusLine, actor.accountId);
             } else if (result.outcome === 'forbidden') {
                 record.resolved = {
@@ -568,6 +608,14 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         }
         if (!hasUnresolved) return;
         await syncResolvedSiblings(targetKey, statusLine, decidedByAccountId);
+    }
+
+    /** Web allowlisting takes effect synchronously, including while a click is being verified. */
+    async function resolveByTargetKey(targetKey: string, statusLine: string, actorId: string): Promise<void> {
+        if (!targetKey.startsWith('dingtalk_group:')) return markTargetResolved(targetKey, statusLine, actorId);
+        ensureLoaded();
+        if (groupCooldowns.delete(targetKey)) persist();
+        await syncResolvedSiblings(targetKey, statusLine, actorId);
     }
 
     async function markTargetPrefixResolved(
@@ -655,6 +703,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
 
     function resetForTest(): void {
         records.clear();
+        groupCooldowns.clear();
         inFlightTargets.clear();
         loadedPath = null;
     }
@@ -662,6 +711,8 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
     return {
         deliverCard,
         handleCallback,
+        reserveGroupRequest,
+        resolveByTargetKey,
         markTargetResolved,
         markTargetPrefixResolved,
         hasUnresolvedForSession,
@@ -703,6 +754,42 @@ function cleanCardLine(raw: unknown, maxChars: number): string {
 
 function escapeCardMd(value: string): string {
     return value.replace(/[\\`*_{}[\]()#+\-!|>~]/g, '\\$&');
+}
+
+export function dingtalkGroupTargetKey(ownerAccountId: string | null, conversationId: string): string {
+    const scope = ownerAccountId === null ? 'company' : `personal:${ownerAccountId}`;
+    return `dingtalk_group:${scope}:${conversationId}`;
+}
+
+export function buildDingtalkGroupApprovalCardDescriptor(input: DingtalkGroupAllowlistRequest & {
+    ownerName?: string | null;
+    adminUrl: string;
+}): ApprovalCardDescriptor {
+    const { conversationId, ownerAccountId } = input;
+    const conversationTitle = cleanCardLine(input.conversationTitle, 64);
+    const nick = Array.from(cleanCardLine(input.senderNick, 40));
+    const sender = nick.length > 1 ? `${nick[0]}＊＊` : '匿名成员';
+    const channel = ownerAccountId === null ? '公司机器人'
+        : `个人机器人（负责人：${cleanCardLine(input.ownerName, 64) || ownerAccountId}）`;
+    return {
+        kind: 'dingtalk_group',
+        targetKey: dingtalkGroupTargetKey(ownerAccountId, conversationId),
+        title: '钉钉群加白申请',
+        body: [
+            `- **群名**：${escapeCardMd(conversationTitle || '未提供群名')}`,
+            `- **群 ID**：\`${conversationId}\``,
+            `- **触发人**：${escapeCardMd(sender)}`,
+            `- **渠道**：${escapeCardMd(channel)}`,
+            '',
+            '批准后开启群聊，本群和该机器人白名单内的其他群均可使用。选择「暂不开启」后，24 小时内不再提醒管理员。',
+            ...(input.adminUrl ? [`[前往 Yulor 管理后台](${input.adminUrl})`] : []),
+        ].join('\n'),
+        buttons: [
+            { action: 'approve', label: '批准加白', primary: true },
+            { action: 'reject', label: '暂不开启' },
+        ],
+        meta: { ownerAccountId, conversationId, conversationTitle },
+    };
 }
 
 function extractOptionChoices(rawOptions: unknown): Array<{ raw: string; display: string }> | null {

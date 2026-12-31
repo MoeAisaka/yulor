@@ -3,7 +3,9 @@ import * as React from 'react';
 import { Image, Platform, StyleSheet, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
+import { EdgePressable } from '@/components/EdgePressable';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { PROCESS_SURFACE_FRAME } from '@/components/processSurface';
 import { MessageCopyButton } from '@/components/MessageCopyButton';
 import { Text } from '@/components/StyledText';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -206,17 +208,21 @@ export const InChatLiaisonCallCard = React.memo(function InChatLiaisonCallCard({
         }
     };
     const asked = question && question !== subject ? <FoldedText testID="liaison-call-question" lines={2} color={tones.mute} actionColor={tones.ink}>{question}</FoldedText> : null;
+    const hasReports = extractLiaisonResourceIds([subject, question, answer, digest], 1).length > 0;
+    const cancellable = waiting && own && Boolean(call.requestId);
+    const hasBody = Boolean((folds ? open : asked) || failed || answer || digest || hasReports || cancellable);
     return (
-        <View testID="liaison-call" style={{ marginVertical: 6, paddingHorizontal: 14, paddingVertical: 11, gap: 6, borderRadius: 14, borderWidth: HAIRLINE, borderColor: tones.line, backgroundColor: tones.fill }}>
-            <Pressable
+        <View testID="liaison-call" style={{ marginVertical: 6, borderRadius: PROCESS_SURFACE_FRAME.borderRadius, overflow: 'hidden', borderWidth: HAIRLINE, borderColor: tones.line, backgroundColor: tones.fill }}>
+            <EdgePressable
                 testID="liaison-call-toggle"
+                tint={tones.hover}
                 accessibilityRole={folds ? 'button' : undefined}
                 accessibilityState={folds ? { expanded: open } : undefined}
                 aria-expanded={folds ? open : undefined}
                 accessibilityLabel={[title, subject, state].filter(Boolean).join(', ')}
                 disabled={!folds}
                 onPress={() => setOpen((current) => !current)}
-                style={({ pressed }) => ({ gap: 2, borderRadius: 8, opacity: pressed ? 0.75 : 1 })}
+                style={{ gap: 2, paddingHorizontal: PROCESS_SURFACE_FRAME.paddingHorizontal, paddingTop: 11, paddingBottom: hasBody ? 6 : 11 }}
             >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     {name ? <InlinePersonAvatar name={name} avatarUrl={request?.toAvatarUrl} size={18} /> : null}
@@ -230,38 +236,40 @@ export const InChatLiaisonCallCard = React.memo(function InChatLiaisonCallCard({
                     {folds ? <SmoothChevron expanded={open} mode="down-up" size={12} color={tones.mute} /> : null}
                 </View>
                 {subject ? <Text testID="liaison-call-subject" numberOfLines={2} style={{ ...uiFont.body, color: tones.ink, ...Typography.default('semiBold') }}>{subject}</Text> : null}
-            </Pressable>
-            {folds ? <SmoothCollapsible expanded={open} unmountWhenCollapsed>{asked}</SmoothCollapsible> : asked}
-            {failed ? <FoldedText testID="liaison-call-error" lines={2} color={tones.ink} actionColor={tones.ink}>{call.errorText!}</FoldedText> : null}
-            {answer ? (
-                <View style={{ gap: 2 }}>
-                    <Text style={caption(tones.mute)}>{liaisonAnswerLabel(request?.answerSource ?? call.answerSource)}</Text>
-                    <FoldedText testID="liaison-call-answer" lines={3} color={tones.ink} actionColor={tones.ink}>{answer}</FoldedText>
-                </View>
-            ) : digest ? (
-                <View style={{ gap: 2 }}>
-                    <Text style={caption(tones.mute)}>{t('lmc.liaison.digest')}</Text>
-                    <FoldedText lines={2} color={tones.ink} actionColor={tones.ink}>{digest}</FoldedText>
-                </View>
-            ) : null}
-            {extractLiaisonResourceIds([subject, question, answer, digest], 1).length > 0 ? (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 2 }}>
-                    <LiaisonReportButtons fields={[subject, question, answer, digest]} testIDPrefix="liaison-call" />
-                </View>
-            ) : null}
-            {waiting && own && call.requestId ? (
-                <Pressable
-                    testID="liaison-call-cancel"
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: cancelling, busy: cancelling }}
-                    disabled={cancelling}
-                    onPress={() => void cancel()}
-                    hitSlop={{ top: 6, bottom: 8 }}
-                    style={({ pressed }) => ({ alignSelf: 'flex-start', marginLeft: -6, paddingHorizontal: 6, minHeight: 28, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.7 : 1 })}
-                >
-                    <BusySlot busy={cancelling} color={tones.ink}><Text style={caption(tones.ink, true)}>{t('lmc.liaison.cancelRequest')}</Text></BusySlot>
-                </Pressable>
-            ) : null}
+            </EdgePressable>
+            <View style={{ gap: 6, paddingHorizontal: PROCESS_SURFACE_FRAME.paddingHorizontal, paddingBottom: hasBody ? 11 : 0 }}>
+                {folds ? <SmoothCollapsible expanded={open} unmountWhenCollapsed>{asked}</SmoothCollapsible> : asked}
+                {failed ? <FoldedText testID="liaison-call-error" lines={2} color={tones.ink} actionColor={tones.ink}>{call.errorText!}</FoldedText> : null}
+                {answer ? (
+                    <View style={{ gap: 2 }}>
+                        <Text style={caption(tones.mute)}>{liaisonAnswerLabel(request?.answerSource ?? call.answerSource)}</Text>
+                        <FoldedText testID="liaison-call-answer" lines={3} color={tones.ink} actionColor={tones.ink}>{answer}</FoldedText>
+                    </View>
+                ) : digest ? (
+                    <View style={{ gap: 2 }}>
+                        <Text style={caption(tones.mute)}>{t('lmc.liaison.digest')}</Text>
+                        <FoldedText lines={2} color={tones.ink} actionColor={tones.ink}>{digest}</FoldedText>
+                    </View>
+                ) : null}
+                {hasReports ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 2 }}>
+                        <LiaisonReportButtons fields={[subject, question, answer, digest]} testIDPrefix="liaison-call" />
+                    </View>
+                ) : null}
+                {cancellable ? (
+                    <Pressable
+                        testID="liaison-call-cancel"
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: cancelling, busy: cancelling }}
+                        disabled={cancelling}
+                        onPress={() => void cancel()}
+                        hitSlop={{ top: 6, bottom: 8 }}
+                        style={({ pressed }) => ({ alignSelf: 'flex-start', marginLeft: -6, paddingHorizontal: 6, minHeight: 28, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6, opacity: pressed ? 0.7 : 1 })}
+                    >
+                        <BusySlot busy={cancelling} color={tones.ink}><Text style={caption(tones.ink, true)}>{t('lmc.liaison.cancelRequest')}</Text></BusySlot>
+                    </Pressable>
+                ) : null}
+            </View>
         </View>
     );
 });

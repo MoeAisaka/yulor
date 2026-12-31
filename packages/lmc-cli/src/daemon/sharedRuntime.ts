@@ -48,6 +48,7 @@ import {
 export const specialistRuntimeSchema = SharedRuntimeSchema.extend({
     managedDirectory: z.string().min(1).max(2048).optional(),
     specialistAdminExclusive: z.literal(true).optional(),
+    specialistAdminToolchain: z.literal(true).optional(),
     isHrSpecialist: z.literal(true).optional(),
     allowChildWorkers: z.literal(true).optional(),
     specialistChildWorker: z.literal(true).optional(),
@@ -57,14 +58,22 @@ type SessionRuntime = z.infer<typeof specialistRuntimeSchema>;
 
 /** Only the server may attest admin ownership. Metadata, environment flags
  * and the absence of a sandbox are insufficient on personal devices. */
-export function canUseNativeClaudeKeychain(run: SessionRuntime | null, platform = process.platform): boolean {
-    if (platform !== 'darwin' || process.env.LMC_SPECIALIST_ISOLATED === '1'
-        || run?.engine !== 'claude' || !run.specialistService || !run.specialistAdminExclusive
+function isAttestedAdminExclusive(run: SessionRuntime | null): boolean {
+    if (process.env.LMC_SPECIALIST_ISOLATED === '1' || !run?.specialistService || !run.specialistAdminExclusive
         || run.project !== undefined || run.managedDirectory !== undefined || run.clusterManaged || run.transferProvenance
         || !run.specialistId || !run.specialistRunId || run.accountUsername !== '__specialist__' + run.specialistId) return false;
     return run.specialistChildWorker
         ? Boolean(run.parentSessionId && run.parentSessionId !== run.sessionId && !run.allowChildWorkers && !run.isHrSpecialist)
         : run.parentSessionId === undefined;
+}
+
+// Native login alone (including legacy launches and webhooks) never grants host tools.
+export function canUseHostAdminToolchain(run: SessionRuntime | null): boolean {
+    return run?.specialistAdminToolchain === true && isAttestedAdminExclusive(run);
+}
+
+export function canUseNativeClaudeKeychain(run: SessionRuntime | null, platform = process.platform): boolean {
+    return platform === 'darwin' && run?.engine === 'claude' && isAttestedAdminExclusive(run);
 }
 
 let runtime: SessionRuntime | null | undefined;

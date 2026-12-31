@@ -1,6 +1,7 @@
 import { Text } from '@/components/StyledText';
 import * as React from 'react';
 import { View } from 'react-native';
+import { EdgePressable } from '@/components/EdgePressable';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { YulorIcon, type YulorIconName } from './lmc/YulorIcon';
@@ -19,6 +20,7 @@ import { extractTurnStepChecklist } from '@/utils/liveSteps';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { uiFont } from './ui/tokens';
 import { t } from '@/text';
+import { PROCESS_CONTENT_INSET, PROCESS_ROW_INSET, PROCESS_SURFACE_FRAME } from './processSurface';
 
 export function timelineStatusLabel(status: TimelineStatus): string {
     return t(`toolGroup.timeline.${status}`);
@@ -64,9 +66,9 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
     let sectionKey = 'header';
     if (expandedSelection.hiddenCount > 0) {
         foldableRows.push(
-            <Pressable key="earlier" accessibilityRole="button" onPress={() => setShowEarlier(true)} style={styles.earlier}>
+            <EdgePressable key="earlier" testID="timeline-earlier" accessibilityRole="button" onPress={() => setShowEarlier(true)} style={styles.earlier}>
                 <Text style={styles.earlierText}>{t('toolGroup.timeline.earlier', { count: expandedSelection.hiddenCount })}</Text>
-            </Pressable>,
+            </EdgePressable>,
         );
     }
     const foldableCount = expandedSelection.items.reduce((sum, item) => (
@@ -98,18 +100,18 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
         if (onlyFoldable) {
             sections.push(
                 <SmoothCollapsible key={sectionKey} expanded={expanded} unmountWhenCollapsed>
-                    <View style={styles.process} testID="timeline-process">
+                    <View style={[styles.process, styles.rowsAbove, styles.rowsBelow]} testID="timeline-process">
                         {foldableRows}
                     </View>
                 </SmoothCollapsible>,
             );
         } else {
             sections.push(
-                <View key={sectionKey} style={[styles.process, quiet && styles.quietProcess]} testID="timeline-process">
+                <View key={sectionKey} style={[styles.process, quiet && styles.quietProcess, !hasHeader && styles.rowsAbove, alwaysVisibleRows.length > 0 && !(hadFoldable && expanded) && styles.rowsBelow]} testID="timeline-process">
                     {hasHeader ? header : null}
                     {alwaysVisibleRows}
                     {foldableRows.length > 0 && (
-                        <SmoothCollapsible expanded={expanded} unmountWhenCollapsed contentStyle={styles.foldableContent}>
+                        <SmoothCollapsible expanded={expanded} unmountWhenCollapsed contentStyle={[styles.foldableContent, styles.rowsBelow]}>
                             {foldableRows}
                         </SmoothCollapsible>
                     )}
@@ -209,9 +211,9 @@ const TimelineRow = React.memo(function TimelineRow({ step, selected, onOpen, me
         : step.status === 'waiting' ? 'clock' : step.status === 'stopped' ? 'square' : 'help-circle';
     return (
         <View>
-            <Pressable onPress={() => onOpen(step.id)} accessibilityRole="button"
+            <EdgePressable onPress={() => onOpen(step.id)} accessibilityRole="button"
                 accessibilityLabel={[title, timelineStatusLabel(step.status), duration].filter(Boolean).join(', ')}
-                style={({ pressed }) => [styles.row, (selected || pressed) && styles.highlight]}
+                style={[styles.row, selected && styles.highlight]}
                 testID={`timeline-step-${step.id}`}>
                 <View style={[styles.status, step.status === 'completed' && styles.subdued]} testID={`timeline-status-${step.id}`}>
                     {running ? <SessionStatusRing tone="working" size={12} />
@@ -230,19 +232,25 @@ const TimelineRow = React.memo(function TimelineRow({ step, selected, onOpen, me
                 <View style={styles.subdued}>
                     <YulorIcon name="chevron-right" size={14} color={theme.colors.textSecondary} strokeWidth={1.75} />
                 </View>
-            </Pressable>
+            </EdgePressable>
             {step.status === 'waiting' && (
-                <MessageView message={step.message} metadata={metadata} sessionId={sessionId} />
+                <View style={styles.waiting}>
+                    <MessageView message={step.message} metadata={metadata} sessionId={sessionId} />
+                </View>
             )}
         </View>
     );
 }, sameTimelineRow);
 
 const styles = StyleSheet.create(theme => ({
-    process: { marginHorizontal: 16, marginVertical: 4, paddingHorizontal: 14, paddingVertical: 10, gap: 4, borderRadius: 10, backgroundColor: theme.colors.processSurface },
-    quietProcess: { backgroundColor: 'transparent', paddingVertical: 0 },
+    // No padding of its own: the header and the rows run to its edges, and it clips them to its corners.
+    process: { ...PROCESS_SURFACE_FRAME, paddingHorizontal: 0, overflow: 'hidden', gap: 4, backgroundColor: theme.colors.processSurface },
+    quietProcess: { backgroundColor: 'transparent' },
+    rowsAbove: { paddingTop: 10 },
+    rowsBelow: { paddingBottom: 10 },
+    waiting: { paddingHorizontal: PROCESS_SURFACE_FRAME.paddingHorizontal },
     foldableContent: { gap: 4 },
-    row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34, borderRadius: 6, paddingHorizontal: 8 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 34, paddingHorizontal: PROCESS_CONTENT_INSET },
     highlight: { backgroundColor: theme.colors.surfacePressed },
     subdued: { opacity: 0.45 },
     status: { width: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
@@ -257,8 +265,8 @@ const styles = StyleSheet.create(theme => ({
         borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.processGroupBorder,
     },
-    parallelTitle: { paddingHorizontal: 8, fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
-    earlier: { minHeight: 28, justifyContent: 'center', marginBottom: 4, borderRadius: 6, paddingHorizontal: 8 },
-    collapseFooter: { marginHorizontal: 16, marginTop: 2, alignSelf: 'flex-start' },
+    parallelTitle: { paddingHorizontal: PROCESS_CONTENT_INSET, fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
+    earlier: { minHeight: 28, justifyContent: 'center', marginBottom: 4, paddingHorizontal: PROCESS_CONTENT_INSET },
+    collapseFooter: { marginHorizontal: PROCESS_SURFACE_FRAME.marginHorizontal, marginTop: 2, alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: PROCESS_ROW_INSET },
     earlierText: { fontSize: 12, lineHeight: 20, color: theme.colors.textSecondary, ...Typography.default() },
 }));

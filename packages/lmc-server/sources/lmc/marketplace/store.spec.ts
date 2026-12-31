@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerMarketplaceRoutes } from './routes';
 import { marketplaceStore } from './store';
+import { specialistStore } from '../specialists/store';
+import { SpecialistCreateInputSchema } from '../specialists/types';
 
 /**
  * A session that answers in a company group chat gets a runtime bundle with nothing personal in it.
@@ -12,6 +14,7 @@ import { marketplaceStore } from './store';
 describe('marketplace runtime bundle: group-safe mode', () => {
     const prevDataDir = process.env.DATA_DIR;
     const prevMasterKey = process.env.LMC_MASTER_KEY;
+    const prevSpecialistsPath = process.env.LMC_SPECIALISTS_PATH;
     let tempDir = '';
     const ORIGIN = 'https://yulor.example.test';
     const ids = { teamOpen: '', teamWithUserData: '', teamOptional: '', personal: '' };
@@ -27,6 +30,7 @@ describe('marketplace runtime bundle: group-safe mode', () => {
     beforeEach(() => {
         tempDir = mkdtempSync(join(tmpdir(), 'lmc-marketplace-group-'));
         process.env.DATA_DIR = tempDir;
+        process.env.LMC_SPECIALISTS_PATH = join(tempDir, 'lmc-specialists.json');
         process.env.LMC_MASTER_KEY = 'a'.repeat(64);
 
         ids.teamOpen = teamMcp('Team Wiki', 'team-wiki').id;
@@ -63,6 +67,8 @@ describe('marketplace runtime bundle: group-safe mode', () => {
     });
 
     afterEach(() => {
+        if (prevSpecialistsPath === undefined) delete process.env.LMC_SPECIALISTS_PATH;
+        else process.env.LMC_SPECIALISTS_PATH = prevSpecialistsPath;
         if (prevDataDir === undefined) delete process.env.DATA_DIR;
         else process.env.DATA_DIR = prevDataDir;
         if (prevMasterKey === undefined) delete process.env.LMC_MASTER_KEY;
@@ -319,6 +325,49 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         marketplaceStore.deleteAdminCatalogItem(relayDataMcp.id, 'admin');
         marketplaceStore.deleteAdminCatalogItem(optDataMcp.id, 'admin');
         marketplaceStore.deleteAdminCatalogItem(dataMcp.id, 'admin');
+    });
+
+    it('builds the group digest and revision from public specialists only, ignoring the admin roster', async () => {
+        const create = (name: string, patch: Record<string, unknown> = {}) => specialistStore.createSpecialist(
+            SpecialistCreateInputSchema.parse({
+                name, role: 'Analyst', duty: 'Review updates', audience: { mode: 'all' },
+                execution: { machineId: 'host', directory: '/private', permissionMode: 'yolo' }, ...patch,
+            }), 'acct_admin').specialist;
+        const open = create('Public');
+        create('Disabled', { enabled: false });
+        create('Bound', { boundContextSessionIds: ['private_session'] });
+        create('HR', { isHrSpecialist: true });
+        create('Hidden', { audience: { mode: 'targeted', accountIds: ['acct_admin'] } });
+        create('Automatic', { triggers: { manualEnabled: false } });
+        const app = Fastify();
+        registerMarketplaceRoutes(app, {
+            origin: ORIGIN,
+            verifyToken: async () => ({ userId: 'acct_admin', kind: 'session',
+                extras: { sessionId: 'group-session', machineId: 'host', botMode: 'group' } }),
+            loadAccountRole: async id => ({ id, role: 'admin', enabled: true }),
+            listActiveSpecialistsDigest: () => { throw new Error('must not resolve personal roster'); },
+        });
+        const get = async (route: string) => {
+            const response = await app.inject({ method: 'GET', url: '/v1/lmc/marketplace/' + route,
+                headers: { authorization: 'Bearer group' } });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        try {
+            const before = await get('runtime');
+            expect(before.groupSafeOnly).toBe(true);
+            expect(before.accountId).toBe('');
+            expect(before.activeSpecialistsDigest).toEqual([{ id: open.id, name: 'Public', role: 'Analyst', duty: 'Review updates' }]);
+            expect((await get('revisions')).hotRevision).toBe(before.hotRevision);
+            specialistStore.updateSpecialist(open.id, { enabled: false });
+            const after = await get('revisions');
+            expect(after.hotRevision).not.toBe(before.hotRevision);
+            const updated = await get('runtime');
+            expect(updated.activeSpecialistsDigest).toBeUndefined();
+            expect(updated.hotRevision).toBe(after.hotRevision);
+        } finally {
+            await app.close();
+        }
     });
 
     it('GET /v1/lmc/marketplace/runtime applies it for a group-chat session credential only', async () => {

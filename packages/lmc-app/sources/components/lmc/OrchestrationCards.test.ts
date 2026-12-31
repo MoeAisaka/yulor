@@ -59,7 +59,7 @@ const report = {
 };
 
 const host = (tree: any, id: string) => tree.root.findAllByType('Pressable').filter((n: any) => n.props.testID === id);
-const style = (node: any) => (Array.isArray(node.props.style) ? Object.assign({}, ...node.props.style.filter(Boolean)) : node.props.style);
+const style = (node: any) => (Array.isArray(node.props.style) ? Object.assign({}, ...node.props.style.flat(Infinity).filter(Boolean)) : node.props.style);
 
 describe('CompactEnvelopeCard collapsed layout', () => {
     const mount = async () => {

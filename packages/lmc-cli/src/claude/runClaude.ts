@@ -85,7 +85,7 @@ import { hubDisallowedTools } from '@/modules/orchestration/hubGuard';
 import { isWorkspaceMutatingTool } from '@/modules/workspace/workspaceToolSchemas';
 import { consumePendingHandoff, createHandoffPort } from '@/utils/handoffPort';
 import { poeClaudeEnvironment, readPoeSettings } from '@/runtime/poe';
-import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
     resolveSharedAccountOverrideForSession,
     startSharedAccountPolicyRuntime,
@@ -657,6 +657,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 quickAskOnly: isQuickAskSession,
                 confidentialOnly: isConfidentialSession,
                 specialistServiceOnly: isSpecialistServiceSession,
+                useHostAdminToolchain: canUseHostAdminToolchain(sharedRuntime),
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -678,6 +679,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 quickAskOnly: isQuickAskSession,
                 confidentialOnly: isConfidentialSession,
                 specialistServiceOnly: isSpecialistServiceSession,
+                useHostAdminToolchain: canUseHostAdminToolchain(sharedRuntime),
                 getAuthToken: sharedAuthTokenGetter,
                 workspaceDir: sharedRuntime ? workingDirectory : undefined,
                 engine: 'claude',
@@ -839,7 +841,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         applyManagedMarketplaceEnv(ownerMarketplaceEnv, marketplaceBundle.managedEnv);
     }
     if (sharedPolicyRuntime) {
-        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env, process.env, sharedPolicyRuntime);
     }
 
     const extractClaudeResumeId = (args?: string[]): string | undefined => {

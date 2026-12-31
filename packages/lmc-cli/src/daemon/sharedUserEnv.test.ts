@@ -19,6 +19,7 @@ import {
 import { startSharedAccountPolicyRuntime, type SharedAccountPolicyRuntime } from './sharedAccountPolicyProxy';
 import {
     ALL_MEMBER_GLOBAL_RULES_MD,
+    applySharedRuntimeProcessEnv,
     buildIsolatedSshEnv,
     classifySshFailure,
     computeSshPublicKeyFingerprint,
@@ -43,6 +44,19 @@ import {
 } from './sharedUserEnv';
 
 describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
+    it('never accepts host passthrough from environment flags or for an isolated launch', () => {
+        const flags = { LMC_SPECIALIST_ADMIN_EXCLUSIVE: '1', LMC_SPECIALIST_ID: 'sp_12345678', GH_TOKEN: 'fixture' };
+        const forged = { ...flags };
+        applySharedRuntimeProcessEnv(flags, forged);
+        expect(forged.GH_TOKEN).toBe('');
+        const sandboxed = { ...flags, LMC_SPECIALIST_ISOLATED: '1' };
+        applySharedRuntimeProcessEnv({}, sandboxed, { preserveHostToolchain: true });
+        expect(sandboxed.GH_TOKEN).toBe('');
+        const confined = { ...flags };
+        applySharedRuntimeProcessEnv({ LMC_SHARED_USER_ROOT: '/member' }, confined, { preserveHostToolchain: true });
+        expect(confined.GH_TOKEN).toBe('');
+    });
+
     const tempDirs: string[] = [];
     const runtimes: SharedAccountPolicyRuntime[] = [];
     const cleanups: Array<() => void> = [];

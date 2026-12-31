@@ -106,7 +106,7 @@ import {
 import { discoverCodexSkillCommands } from './codexSkills';
 import { CodexRemoteModeState } from './remoteModeState';
 import { assertCodexModelEffort, UnsupportedCodexEffortError } from './modelEffort';
-import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
     resolveSharedAccountOverrideForSession,
     startSharedAccountPolicyRuntime,
@@ -1198,6 +1198,7 @@ export async function runCodex(opts: {
             quickAskOnly: isQuickAskSession,
             confidentialOnly: isConfidentialSession,
             specialistServiceOnly: isSpecialistServiceSession,
+            useHostAdminToolchain: canUseHostAdminToolchain(sharedRuntime),
             getAuthToken: sharedAuthTokenGetter,
             workspaceDir: sharedRuntime ? process.cwd() : undefined,
             engine: 'codex',
@@ -1305,7 +1306,7 @@ export async function runCodex(opts: {
         }
     }
     if (sharedPolicyRuntime) {
-        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+        applySharedRuntimeProcessEnv(sharedPolicyRuntime.env, process.env, sharedPolicyRuntime);
     }
     // Server-authoritative transfer provenance: when migrating a transferred session,
     // use ONLY transferProvenance.codexThreadId (never fall back to client-writable metadata/args).
@@ -1989,11 +1990,16 @@ export async function runCodex(opts: {
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
+                ...(marketplaceBundle?.groupSafeOnly ? { LMC_MCP_GROUP_TOOLS: happyServer.toolNames.join(',') } : {}),
                 ...(specialistBirth ? buildSpecialistEnvVars(specialistBirth) : {}),
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
-            tools: hubCodexMcpTools(session.getMetadata()),
+            tools: marketplaceBundle?.groupSafeOnly
+                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'resource_hub_sync')
+                    .map(name => [name, { approval_mode: 'approve' as const }]))
+                : hubCodexMcpTools(session.getMetadata(),
+                    sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth : null, happyServer.toolNames),
         },
     });
     let threadToolsKey = JSON.stringify(mcpServersForRole().happy.tools);

@@ -1,3 +1,4 @@
+import { GROUP_RESOURCE_ACTIONS, GROUP_SPECIALIST_ACTIONS } from './groupActions';
 import { collabRoomTool } from './collabRoom';
 import { z } from 'zod';
 import { AgentPersonaIconSchema } from 'lmc-wire';
@@ -702,3 +703,26 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
         },
     },
 };
+
+// Keep HTTP and stdio clients on the same restricted group schemas.
+const specialistSchema = YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema;
+const resourceSchema = YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync.inputSchema;
+export const GROUP_TOOL_DEFS = {
+    team_specialist: {
+        title: 'Public specialists',
+        description: 'List or dispatch public business specialists and check public runs. Results return to this group.',
+        inputSchema: {
+            action: z.enum(GROUP_SPECIALIST_ACTIONS), specialist_id: specialistSchema.specialist_id,
+            run_id: specialistSchema.run_id, status: specialistSchema.status, limit: specialistSchema.limit,
+            title: specialistSchema.title, prompt: specialistSchema.prompt, context_summary: specialistSchema.context_summary,
+        },
+    },
+    resource_hub_sync: {
+        title: 'Public Resource Hub',
+        description: 'Search or read approved public reports.',
+        inputSchema: {
+            action: z.enum(GROUP_RESOURCE_ACTIONS), query: resourceSchema.query, resource_id: resourceSchema.resource_id,
+            project: resourceSchema.project, type: resourceSchema.type, limit: resourceSchema.limit,
+        },
+    },
+} as const;

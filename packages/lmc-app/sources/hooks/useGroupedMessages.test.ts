@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { generateGroupSummary, groupMessagesForDisplay, groupToolCallsForDisplay } from './useGroupedMessages';
+import { generateGroupSummary, groupMessagesForDisplay, groupToolCallsForDisplay, latestTurnThinkingId } from './useGroupedMessages';
 import { Message, ToolCallMessage } from '@/sync/typesMessage';
 import { visibleTranscriptMessages } from '@/sync/queuedMessageVisibility';
 import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
@@ -7,6 +7,9 @@ import { buildAgentTurnCopyTextByMessageId } from '@/utils/agentTurnCopy';
 vi.mock('@/components/tools/knownTools', () => ({
     knownTools: {
         Skill: { hidden: true },
+        CodexReasoning: { hidden: true },
+        GeminiReasoning: { hidden: true },
+        think: { hidden: true },
     },
 }));
 
@@ -648,5 +651,111 @@ describe('cards of their own', () => {
         const input = { action: 'dispatch', title: 'Analyze' };
         expect(grouped(call('team_specialist', { input }))).not.toContain('card');
         expect(grouped(call('team_specialist', { input, permission: { id: 'p', status: 'pending' } }))).toContain('card');
+    });
+});
+
+describe('one thinking card per turn', () => {
+    const user = (id: string, createdAt: number): Message => ({ kind: 'user-text', id, localId: null, createdAt, text: id });
+    const says = (id: string, createdAt: number): Message => ({ kind: 'agent-text', id, localId: null, createdAt, text: id });
+    const thinks = (id: string, createdAt: number, text = `*${id}*`): Message => ({ kind: 'agent-text', id, localId: null, createdAt, text, isThinking: true });
+    const reasons = (id: string, createdAt: number): ToolCallMessage => {
+        const message = namedToolMessage(id, 'CodexReasoning', createdAt);
+        return { ...message, tool: { ...message.tool, result: { content: id } } };
+    };
+    const thinkingOf = (items: ReturnType<typeof groupMessagesForDisplay>) =>
+        items.flatMap((item) => (item.type === 'message' && item.thinking ? [[item.id, item.thinking.map((m) => m.id)]] : []));
+    // Newest first: think, tool, think, tool, reasoning tool, answer.
+    const turn = [says('answer', 8), reasons('r1', 7), toolMessage('b2', 6), thinks('t2', 5), toolMessage('b1', 4), thinks('t1', 3), user('prompt', 2)];
+
+    it.each([
+        ['finished timeline', true, { timelineCurrentTurn: true }, ['answer', 'work-b1', 't1', 'prompt']],
+        ['live timeline', true, { timelineCurrentTurn: true, collapseCurrentTurn: false }, ['work-b1', 't1', 'prompt']],
+        ['folded work', true, {}, ['answer', 'work-b1', 't1', 'prompt']],
+        ['grouping off', false, {}, ['answer', 'b2', 'b1', 't1', 'prompt']],
+    ])('merges interleaved thinking: %s', (_name, enabled, options, ids) => {
+        const items = groupMessagesForDisplay(turn, enabled, options);
+        expect(items.map((item) => item.id)).toEqual(ids);
+        expect(thinkingOf(items)).toEqual([['t1', ['t1', 't2', 'r1']]]);
+    });
+
+    it('sits above the work even when the first tool ran before the first thought', () => {
+        const items = groupMessagesForDisplay([says('answer', 5), thinks('t1', 4), toolMessage('b1', 3), user('prompt', 2)], true, { timelineCurrentTurn: true });
+        expect(items.map((item) => item.id)).toEqual(['answer', 'work-b1', 't1', 'prompt']);
+    });
+
+    it.each([true, false])('names the live card from the newest turn only (grouping %s)', (enabled) => {
+        const live = (messages: Message[]) => latestTurnThinkingId(groupMessagesForDisplay(messages, enabled, { timelineCurrentTurn: true, collapseCurrentTurn: false }));
+        expect(live(turn)).toBe('t1');
+        expect(live([user('next', 9), ...turn])).toBeNull();
+        expect(live([toolMessage('b9', 10), user('next', 9), ...turn])).toBeNull();
+    });
+
+    it('does not split a run of tools', () => {
+        const items = groupMessagesForDisplay([toolMessage('b2', 5), thinks('t1', 4), toolMessage('b1', 3), user('prompt', 2)], true);
+        expect(items.map((item) => item.id)).toEqual(['t1', 'group-b1', 'prompt']);
+        expect(items[1]).toMatchObject({ messages: [{ id: 'b1' }, { id: 'b2' }] });
+    });
+
+    it.each([true, false])('keeps turns apart (grouping %s)', (enabled) => {
+        const items = groupMessagesForDisplay([...turn, says('old answer', 1), thinks('o2', 0), toolMessage('b0', -1), thinks('o1', -2), user('old prompt', -3)], enabled, { timelineCurrentTurn: true });
+        expect(thinkingOf(items)).toEqual([['t1', ['t1', 't2', 'r1']], ['o1', ['o1', 'o2']]]);
+        expect(items.at(-1)).toMatchObject({ id: 'old prompt' });
+    });
+
+    it('keeps its id as thoughts arrive and its array while nothing changes', () => {
+        const of = (messages: Message[]) => groupMessagesForDisplay(messages, true, { timelineCurrentTurn: true, collapseCurrentTurn: false }).find((item) => item.type === 'message' && item.thinking) as any;
+        const early = of(turn.slice(5));
+        const later = of(turn);
+        expect([early.id, later.id]).toEqual(['t1', 't1']);
+        expect(of([...turn]).thinking).toBe(later.thinking);
+        const streamed = of(turn.map((m) => (m.id === 't2' ? thinks('t2', 5, '*more*') : m)));
+        expect(streamed.thinking).not.toBe(later.thinking);
+    });
+
+    describe.each(['CodexReasoning', 'GeminiReasoning', 'think', 'thinking'])('a %s call waiting for a decision', (name) => {
+        const asks = (status: 'pending' | 'denied' | 'canceled' | 'approved'): ToolCallMessage => {
+            const message = namedToolMessage('ask', name, 6);
+            return { ...message, tool: { ...message.tool, state: 'running', result: { content: 'Plan' }, permission: { id: 'p', status } } };
+        };
+        it.each([
+            ['live timeline', true, { timelineCurrentTurn: true, collapseCurrentTurn: false }],
+            ['finished timeline', true, { timelineCurrentTurn: true }],
+            ['folded work', true, {}],
+            ['no folding', true, { collapseCurrentTurn: false }],
+            ['grouping off', false, {}],
+        ])('stays a standalone tool message for PermissionFooter: %s', (_mode, enabled, options) => {
+            const show = (status: Parameters<typeof asks>[0]) => {
+                const items = groupMessagesForDisplay([says('answer', 8), asks(status), toolMessage('b1', 5), thinks('t1', 4), user('prompt', 2)], enabled, options);
+                const standaloneIds = items.flatMap((item) => (item.type === 'message' && !item.thinking ? [item.message.id] : []));
+                const groupedIds = items.flatMap((item) => (item.type !== 'message' ? item.messages.map((m) => m.id) : []));
+                return { standaloneIds, groupedIds, thinking: thinkingOf(items) };
+            };
+            for (const status of ['pending', 'denied', 'canceled'] as const) {
+                const { standaloneIds, groupedIds, thinking } = show(status);
+                expect(standaloneIds.filter((id) => id === 'ask'), status).toHaveLength(1);
+                expect(groupedIds, status).not.toContain('ask');
+                expect(thinking, status).toEqual([['t1', ['t1']]]);
+            }
+            expect(show('approved').thinking).toEqual([['t1', ['t1', 'ask']]]);
+        });
+    });
+
+    it.each([true, false])('does not read old thoughts again while the tail streams (grouping %s)', (enabled) => {
+        const reads = { r1: 0, blank: 0 };
+        const counted = (id: 'r1' | 'blank', createdAt: number, content: string): ToolCallMessage => {
+            const message = reasons(id, createdAt);
+            return { ...message, tool: { ...message.tool, result: { get content() { reads[id]++; return content; } } } };
+        };
+        const history = [counted('blank', 4, ''), counted('r1', 3, 'Plan'), user('prompt', 2)];
+        const show = (tail: string) => thinkingOf(groupMessagesForDisplay([thinks('tail', 5, tail), ...history], enabled, { timelineCurrentTurn: true, collapseCurrentTurn: false }));
+        expect(show('*a*')).toEqual([['r1', ['r1', 'tail']]]);
+        const afterFirst = { ...reads };
+        for (const tail of ['*ab*', '*abc*', '*abcd*']) show(tail);
+        expect(reads).toEqual(afterFirst);
+    });
+
+    it.each([true, false])('leaves out thinking with nothing to read (grouping %s)', (enabled) => {
+        const items = groupMessagesForDisplay([says('answer', 5), thinks('blank', 4, '**'), user('prompt', 2)], enabled);
+        expect(items.map((item) => item.id)).toEqual(['answer', 'prompt']);
     });
 });

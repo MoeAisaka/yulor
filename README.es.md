@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.232` · `Agent 1.2.372`** — Despliega las asignaciones y los acuses de recibo en el chat. Los especialistas pueden usar resúmenes de sesiones autorizadas sin datos sensibles. En las salas de proyecto puedes interrumpir una respuesta o detener todas las tareas activas.
+> **`v2.10.233` · `Agent 1.2.373`** — Los administradores pueden aprobar grupos de DingTalk con un toque. Los grupos aprobados pueden solicitar respuestas de especialistas e informes públicos. Los pasos del razonamiento se agrupan en una tarjeta desplegable.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -59,7 +59,7 @@ import {
     createMarketplaceInvocationReporter,
     isCommunityMarketplaceItemId,
 } from '@/modules/marketplace/invocationTracker';
-import { canUseNativeClaudeKeychain, getSharedRuntime } from './sharedRuntime';
+import { canUseHostAdminToolchain, canUseNativeClaudeKeychain, getSharedRuntime } from './sharedRuntime';
 import {
     combineNmemMultiReplies,
     combineNmemReplies,
@@ -299,6 +299,8 @@ export interface ManagedAgyPluginLink {
 export interface SharedAccountPolicyRuntime {
     /** Proxied localhost MCP server descriptors safe to hand to isolated engines. */
     mcpServers: Record<string, ManagedSharedMcpServer>;
+    /** Derived from the private launch lease, never from a marketplace or environment flag. */
+    preserveHostToolchain?: boolean;
     /** Locked environment variables for the shared account CLI process. */
     env: Record<string, string>;
     /** Optional host plugin directories to link into the isolated Antigravity profile. */
@@ -360,6 +362,7 @@ export interface StartSharedAccountPolicyRuntimeOptions {
     confidentialOnly?: boolean;
     /** Explicit Digital Specialist service-account signal from birth env/metadata (keeps personal memory fail-closed even if bundle fetch fails). */
     specialistServiceOnly?: boolean;
+    useHostAdminToolchain?: boolean;
     /** Optional unified multi-tier Nowledge Mem lookup deadline override (ms; defaults to SHARED_LOOKUP_GRACE_MS). */
     sharedLookupDeadlineMs?: number;
 }
@@ -2455,6 +2458,9 @@ export async function startSharedAccountPolicyRuntime(
     const quickAskOnly = !groupSafeOnly && (opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true);
     const confidentialOnly = !groupSafeOnly && (opts.confidentialOnly === true || opts.marketplaceBundle?.confidentialOnly === true);
     const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && !confidentialOnly && (opts.specialistServiceOnly === true || opts.marketplaceBundle?.specialistServiceOnly === true);
+    const matchingSpecialist = specialistServiceOnly && launch?.accountId === safeAccountId
+        && launch.accountUsername === opts.accountUsername && launch.engine === opts.engine;
+    const preserveHostToolchain = opts.useHostAdminToolchain === true && matchingSpecialist && canUseHostAdminToolchain(launch);
     const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
         quickAskOnly || confidentialOnly || specialistServiceOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || bundle.specialistServiceOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
@@ -2562,70 +2568,90 @@ export async function startSharedAccountPolicyRuntime(
                 && resolve(opts.workspaceDir) !== process.cwd()))) {
             throw new Error('Invalid isolated specialist workspace');
         }
-        if (opts.workspaceDir) {
-            env.LMC_SHARED_WORKSPACE_ROOT = isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
-                ? wsPaths.userRoot
-                : resolve(opts.workspaceDir);
+        if (preserveHostToolchain) {
+            // Inherit in place. Never materialize host credentials in the proxy or profile.
+            env.LMC_SHARED_ACCOUNT_ID = safeAccountId;
+            if (opts.engine === 'agy') {
+                // Agy still runs with a private HOME. Point only these tools at existing
+                // config paths when the host hasn't specified an override.
+                const configHome = process.env.XDG_CONFIG_HOME || join(hostHomeDir, '.config');
+                const defaults = {
+                    GIT_CONFIG_GLOBAL: existsSync(join(hostHomeDir, '.gitconfig'))
+                        ? join(hostHomeDir, '.gitconfig') : join(configHome, 'git', 'config'),
+                    GH_CONFIG_DIR: join(configHome, 'gh'),
+                    DOCKER_CONFIG: join(hostHomeDir, '.docker'),
+                    NPM_CONFIG_USERCONFIG: join(hostHomeDir, '.npmrc'),
+                };
+                for (const [key, path] of Object.entries(defaults)) {
+                    if (process.env[key] === undefined && existsSync(path)) env[key] = path;
+                }
+            }
         } else {
-            env.LMC_SHARED_WORKSPACE_ROOT = wsPaths.userRoot;
-        }
+            if (opts.workspaceDir) {
+                env.LMC_SHARED_WORKSPACE_ROOT = isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
+                    ? wsPaths.userRoot
+                    : resolve(opts.workspaceDir);
+            } else {
+                env.LMC_SHARED_WORKSPACE_ROOT = wsPaths.userRoot;
+            }
 
-        // Provision isolated per-user Git/npm/pip/uv/XDG/TMP/gh/docker/kube/aws env and dedicated port block.
-        try {
-            const toolchain = ensureSharedAccountToolchainEnv({
-                accountId: safeAccountId,
-                accountUsername: opts.accountUsername,
-                userRoot: wsPaths.userRoot,
-                lmcHomeDir,
-            });
-            portRange = toolchain.portRange;
-            Object.assign(env, toolchain.env);
-        } catch (toolchainErr) {
-            if (process.env.LMC_SPECIALIST_ISOLATED === '1') throw toolchainErr;
-            logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated toolchain environment:', toolchainErr);
-        }
-
-        // Provision isolated per-user SSH keypair + host ~/.ssh blocking wrappers.
-        // Lightweight Reading Room Quick Ask sessions skip SSH keygen entirely for fast startup while clearing agent env.
-        if (quickAskOnly) {
-            env.SSH_AUTH_SOCK = '';
-            env.SSH_AGENT_PID = '';
-        } else {
+            // Provision isolated per-user Git/npm/pip/uv/XDG/TMP/gh/docker/kube/aws env and dedicated port block.
             try {
-                let sshInfo;
-                try {
-                    sshInfo = ensureSharedAccountSsh({
-                        accountId: safeAccountId,
-                        accountUsername: opts.accountUsername,
-                        lmcHomeDir,
-                        hostHomeDir,
-                    });
-                } catch (keygenErr) {
-                    logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
-                    sshInfo = ensureSharedAccountSsh({
-                        accountId: safeAccountId,
-                        accountUsername: opts.accountUsername,
-                        lmcHomeDir,
-                        hostHomeDir,
-                        skipKeygen: true,
-                    });
-                }
-                userSshDir = sshInfo.sshDir;
-                userSshConfigPath = sshInfo.configPath;
-                lanDevices = sshInfo.devices;
-                if (opts.marketplaceBundle) {
-                    syncManagedSshCredentials(opts.marketplaceBundle.managedSshHosts, {
-                        sshDir: userSshDir,
-                        sshConfigPath: userSshConfigPath,
-                    });
-                }
-                // Never prepend member-owned `.ssh/bin` onto the host session process's PATH;
-                // sandboxed child invocations inject `LMC_USER_SSH_BIN_DIR` via bwrap `--setenv PATH` only.
-                Object.assign(env, buildIsolatedSshEnv(sshInfo, { includeInPath: false }));
-            } catch (sshErr) {
-                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
+                const toolchain = ensureSharedAccountToolchainEnv({
+                    accountId: safeAccountId,
+                    accountUsername: opts.accountUsername,
+                    userRoot: wsPaths.userRoot,
+                    lmcHomeDir,
+                });
+                portRange = toolchain.portRange;
+                Object.assign(env, toolchain.env);
+            } catch (toolchainErr) {
+                if (process.env.LMC_SPECIALIST_ISOLATED === '1') throw toolchainErr;
+                logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated toolchain environment:', toolchainErr);
+            }
+
+            // Provision isolated per-user SSH keypair + host ~/.ssh blocking wrappers.
+            // Lightweight Reading Room Quick Ask sessions skip SSH keygen entirely for fast startup while clearing agent env.
+            if (quickAskOnly) {
                 env.SSH_AUTH_SOCK = '';
                 env.SSH_AGENT_PID = '';
+            } else {
+                try {
+                    let sshInfo;
+                    try {
+                        sshInfo = ensureSharedAccountSsh({
+                            accountId: safeAccountId,
+                            accountUsername: opts.accountUsername,
+                            lmcHomeDir,
+                            hostHomeDir,
+                        });
+                    } catch (keygenErr) {
+                        logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
+                        sshInfo = ensureSharedAccountSsh({
+                            accountId: safeAccountId,
+                            accountUsername: opts.accountUsername,
+                            lmcHomeDir,
+                            hostHomeDir,
+                            skipKeygen: true,
+                        });
+                    }
+                    userSshDir = sshInfo.sshDir;
+                    userSshConfigPath = sshInfo.configPath;
+                    lanDevices = sshInfo.devices;
+                    if (opts.marketplaceBundle) {
+                        syncManagedSshCredentials(opts.marketplaceBundle.managedSshHosts, {
+                            sshDir: userSshDir,
+                            sshConfigPath: userSshConfigPath,
+                        });
+                    }
+                    // Never prepend member-owned `.ssh/bin` onto the host session process's PATH;
+                    // sandboxed child invocations inject `LMC_USER_SSH_BIN_DIR` via bwrap `--setenv PATH` only.
+                    Object.assign(env, buildIsolatedSshEnv(sshInfo, { includeInPath: false }));
+                } catch (sshErr) {
+                    logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated SSH environment:', sshErr);
+                    env.SSH_AUTH_SOCK = '';
+                    env.SSH_AGENT_PID = '';
+                }
             }
         }
 
@@ -2718,8 +2744,7 @@ export async function startSharedAccountPolicyRuntime(
         }
         // A different config root selects a different macOS Keychain login.
         // Leave the native root untouched only for matching, attested launches.
-        const nativeClaudeLogin = specialistServiceOnly && launch?.accountId === safeAccountId
-            && launch.accountUsername === opts.accountUsername && canUseNativeClaudeKeychain(launch);
+        const nativeClaudeLogin = matchingSpecialist && canUseNativeClaudeKeychain(launch);
         if (opts.engine === 'claude' && !nativeClaudeLogin) {
             const claudeHomeDir = join(profileSubdir, 'claude-home');
             // Never fall back to host config if profile preparation fails.
@@ -3208,6 +3233,7 @@ export async function startSharedAccountPolicyRuntime(
         return {
             mcpServers: { ...stdioMcpServers },
             env,
+            preserveHostToolchain,
             agyPluginLinks,
             proxyBaseUrl: null,
             userRoot,
@@ -3631,6 +3657,7 @@ export async function startSharedAccountPolicyRuntime(
     return {
         mcpServers,
         env,
+        preserveHostToolchain,
         agyPluginLinks,
         proxyBaseUrl,
         userRoot,

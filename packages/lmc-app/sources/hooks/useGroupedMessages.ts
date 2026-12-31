@@ -14,6 +14,7 @@ import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
 import { isPatrolWakeup } from '@/utils/lmc/patrolWakeup';
 import { parseSpecialistReceipt, parseSpecialistDispatch } from '@/utils/lmc/specialistMessage';
 import { isLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
+import { isThinkingMessage, isThinkingPermission, thinkingText } from '@/utils/lmc/thinkingSegments';
 import { t } from '@/text';
 
 // Display item types for the grouped message list
@@ -23,6 +24,8 @@ export type TextItem = {
     message: Message;
     /** Files the user sent with this prompt, in send order; drawn inside its bubble. */
     attachedFiles?: ToolCallMessage[];
+    /** Everything thought during the turn, oldest first; `message` is the first of them. */
+    thinking?: Message[];
 };
 
 export type ToolGroupItem = {
@@ -61,6 +64,8 @@ type GroupingOptions = {
  * AgentWorkGroupItem while the final agent text remains visible. Tool calls
  * that remain outside a work group are collapsed only when adjacent visible
  * tool calls form a run. When disabled, every message passes through.
+ *
+ * Either way, all the thinking in one turn is drawn as a single item.
  */
 export function useGroupedMessages(
     messages: Message[],
@@ -81,20 +86,27 @@ export function groupMessagesForDisplay(
     options: GroupingOptions = {},
 ): DisplayItem[] {
     const absorbedMessageIds = options.absorbedMessageIds ?? collectAbsorbedMessageIds(messages);
+    const turnOf = getTurnAssignments(messages, absorbedMessageIds);
     if (!enabled) {
-        return mergeUserAttachments(messages
-            .filter((msg) => !absorbedMessageIds.has(msg.id))
-            .map((msg) => ({ type: 'message', id: msg.id, message: msg } as TextItem)));
+        const thinkingAt = collectTurnThinking(messages, turnOf, absorbedMessageIds);
+        const items: DisplayItem[] = [];
+        messages.forEach((msg, index) => {
+            const thinking = thinkingAt.get(index);
+            if (thinking) items.push(thinking);
+            else if (!absorbedMessageIds.has(msg.id) && !isThinkingMessage(msg)) items.push({ type: 'message', id: msg.id, message: msg });
+        });
+        return mergeUserAttachments(items);
     }
 
     const collapseCurrentTurn = options.collapseCurrentTurn ?? true;
-    const turnOf = getTurnAssignments(messages, absorbedMessageIds);
     const workGroups = collectAgentWorkGroups(messages, turnOf, collapseCurrentTurn, options.timelineCurrentTurn ?? false, absorbedMessageIds);
     const hiddenWorkIndexes = new Set<number>();
     const workGroupByOldestIndex = new Map<number, AgentWorkGroupItem>();
+    const workGroupStartByTurn = new Map<number, number>();
 
     for (const group of workGroups) {
         workGroupByOldestIndex.set(group.oldestIdx, group.item);
+        workGroupStartByTurn.set(turnOf[group.oldestIdx], group.oldestIdx);
         for (const index of group.hiddenIndexes) {
             hiddenWorkIndexes.add(index);
         }
@@ -110,6 +122,7 @@ export function groupMessagesForDisplay(
         return msg.kind === 'tool-call' && !isInteractiveQuestionToolName(msg.tool.name);
     };
 
+    const thinkingAt = collectTurnThinking(messages, turnOf, absorbedMessageIds, workGroupStartByTurn);
     const toolRuns = collectToolRuns(messages, visibleForToolGrouping, absorbedMessageIds);
 
     // Build display items — groups are emitted at their oldest hidden member
@@ -118,15 +131,24 @@ export function groupMessagesForDisplay(
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
 
-        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id)) continue;
-
         if (hiddenWorkIndexes.has(i)) {
             const workGroup = workGroupByOldestIndex.get(i);
             if (workGroup) {
                 result.push(workGroup);
             }
+            // Pushed after the group, which in a newest-first list is the row above it.
+            const thinking = thinkingAt.get(i);
+            if (thinking) result.push(thinking);
             continue;
         }
+
+        if (isThinkingMessage(msg)) {
+            const thinking = thinkingAt.get(i);
+            if (thinking) result.push(thinking);
+            continue;
+        }
+
+        if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id)) continue;
 
         if (isUserAttachment(msg)) {
             result.push({ type: 'message', id: msg.id, message: msg });
@@ -162,6 +184,49 @@ export function groupMessagesForDisplay(
     }
 
     return mergeUserAttachments(result);
+}
+
+// Same reason as `attachedFilesByHost` below: an unchanged card keeps its array.
+const thinkingByFirst = new WeakMap<Message, Message[]>();
+
+/**
+ * One item per turn for everything the agent thought in it, keyed by the index
+ * it is drawn at: where the thinking began, or above the turn's work group when
+ * that starts earlier.
+ */
+function collectTurnThinking(
+    messages: Message[],
+    turnOf: number[],
+    absorbedMessageIds: ReadonlySet<string>,
+    workGroupStartByTurn?: ReadonlyMap<number, number>,
+): Map<number, TextItem> {
+    const byTurn = new Map<number, { oldestIdx: number; thoughts: Message[] }>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (!isThinkingMessage(msg) || absorbedMessageIds.has(msg.id) || !thinkingText(msg)) continue;
+        const turn = byTurn.get(turnOf[i]);
+        if (turn) turn.thoughts.push(msg);
+        else byTurn.set(turnOf[i], { oldestIdx: i, thoughts: [msg] });
+    }
+    const result = new Map<number, TextItem>();
+    for (const [turn, { oldestIdx, thoughts }] of byTurn) {
+        const first = thoughts[0];
+        const previous = thinkingByFirst.get(first);
+        const thinking = previous && previous.length === thoughts.length && previous.every((msg, index) => msg === thoughts[index]) ? previous : thoughts;
+        thinkingByFirst.set(first, thinking);
+        result.set(Math.max(oldestIdx, workGroupStartByTurn?.get(turn) ?? -1), { type: 'message', id: first.id, message: first, thinking });
+    }
+    return result;
+}
+
+/** The thinking row of the newest turn, if it has one. Items are newest-first. */
+export function latestTurnThinkingId(items: readonly DisplayItem[]): string | null {
+    for (const item of items) {
+        if (item.type !== 'message') continue;
+        if (item.thinking) return item.id;
+        if (item.message.kind === 'user-text') return null;
+    }
+    return null;
 }
 
 /** One send stamps its files and text within moments of each other. */
@@ -328,7 +393,8 @@ function collectToolRuns(
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
         if (!shouldInclude(msg, i)) {
-            if (!isInvisibleMessage(msg) && !absorbedMessageIds?.has(msg.id)) {
+            // Thinking is drawn once per turn elsewhere, so it does not break up a run of tools.
+            if (!isInvisibleMessage(msg) && !isThinkingMessage(msg) && !absorbedMessageIds?.has(msg.id)) {
                 flush();
             }
             continue;
@@ -379,8 +445,8 @@ function collectAgentWorkGroups(
         const visibleAgentIndexes = indexes.filter((index) => {
             const msg = messages[index];
             if (msg.kind === 'user-text' || msg.kind === 'agent-event') return false;
-            if (msg.kind === 'agent-text' && msg.isThinking) return false;
-            if (msg.kind === 'tool-call' && (msg.tool.name === 'CodexReasoning' || isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool))) return false;
+            if (isThinkingMessage(msg)) return false;
+            if (msg.kind === 'tool-call' && (isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool) || isThinkingPermission(msg.tool))) return false;
             if (isInvisibleMessage(msg) || absorbedMessageIds.has(msg.id) || isUserAttachment(msg)) return false;
             if (msg.kind === 'tool-call' && isInteractiveQuestionToolName(msg.tool.name)) return false;
             return true;
@@ -431,7 +497,7 @@ function collectAgentWorkGroups(
 /** Calls drawn as a card of their own in the stream, never inside a process group. */
 function isStandaloneCard(msg: Message): boolean {
     return isStandaloneOrchestrationToolCall(msg) || isBrowserRunMessage(msg)
-        || (msg.kind === 'tool-call' && (msg.tool.name === 'CodexReasoning' || Boolean(isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool))));
+        || (msg.kind === 'tool-call' && (isThinkingMessage(msg) || isThinkingPermission(msg.tool) || Boolean(isGeneratedImageTool(msg.tool) || parseSpecialistDispatch(msg.tool))));
 }
 
 /** What `ChatList` passes in, for callers that hold only the messages. */
@@ -447,7 +513,8 @@ function collectAbsorbedMessageIds(messages: Message[]): ReadonlySet<string> {
 export function isInvisibleMessage(msg: Message): boolean {
     // Provider reasoning summaries have their own collapsible row.
     if (msg.kind === 'tool-call') {
-        if (msg.tool.name === 'CodexReasoning') return false;
+        // So does a reasoning call with a decision attached: hiding it would hide the buttons.
+        if (msg.tool.name === 'CodexReasoning' || isThinkingPermission(msg.tool)) return false;
         const known = knownTools[msg.tool.name as keyof typeof knownTools] as any;
         return known?.hidden === true;
     }

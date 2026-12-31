@@ -320,7 +320,7 @@ export interface NativeResourceHubSubDeps {
     authenticateNative: (
         req: FastifyRequest,
         reply: FastifyReply,
-        opts?: { allowSessionToken?: boolean },
+        opts?: { allowSessionToken?: boolean; allowPublicGroupRead?: boolean },
     ) => Promise<ResourceHubActor | null>;
     withUploadSlot: <T>(accountId: string, run: () => Promise<T>) => Promise<T>;
     withResourceLock: <T>(lockKey: string, run: () => Promise<T>) => Promise<T>;
@@ -472,6 +472,7 @@ function isResourceHubManager(actor: Pick<ResourceHubActor, 'role' | 'resourceHu
 }
 
 export function toViewerContext(actor: ResourceHubActor): NativeViewerContext {
+    if (actor.isGroupBot) return { accountId: '', role: 'member', isExecutive: false, publicGroupOnly: true };
     return {
         accountId: actor.id,
         role: actor.role,
@@ -600,9 +601,9 @@ export function registerNativeResourceHubRoutes(
         }
     });
 
-    // 2. Read-only search across visible resources (callable by Web/Device AND non-group session tokens)
+    // 2. Group sessions receive only the public resource fields, without account activity or management data.
     app.get('/v1/lmc/resource-hub/search', async (req, reply) => {
-        const actor = await deps.authenticateNative(req, reply, { allowSessionToken: true });
+        const actor = await deps.authenticateNative(req, reply, { allowSessionToken: true, allowPublicGroupRead: true });
         if (!actor) return;
         reply.header('Cache-Control', 'no-store');
         try {
@@ -615,9 +616,15 @@ export function registerNativeResourceHubRoutes(
                 project: typeof q.project === 'string' ? q.project.slice(0, 60) : undefined,
                 type: typeof q.type === 'string' ? q.type.slice(0, 60) : undefined,
                 limit,
-                includeArchived: q.includeArchived === '1' || q.includeArchived === 'true',
+                includeArchived: !actor.isGroupBot && (q.includeArchived === '1' || q.includeArchived === 'true'),
                 memberNames,
             });
+            if (actor.isGroupBot) {
+                return reply.send({ resources: items.map(r => ({
+                    id: r.id, name: r.name, project: r.project, type: r.type, description: r.description,
+                    conclusion: r.conclusion, url: r.url, updatedAt: r.updatedAt, editRevision: r.editRevision,
+                })) });
+            }
             return reply.send({ resources: items });
         } catch (err) {
             return sendNativeError(reply, err);
@@ -832,9 +839,9 @@ export function registerNativeResourceHubRoutes(
         }
     });
 
-    // 7. Native "问 AI 解读" verified context endpoint (Web/Device AND non-group session tokens; supports optional ?revision=)
+    // 7. Native "问 AI 解读" verified context. Group sessions cannot use a public head to read older revisions.
     app.get('/v1/lmc/resource-hub/resources/:id/ai-context', async (req, reply) => {
-        const actor = await deps.authenticateNative(req, reply, { allowSessionToken: true });
+        const actor = await deps.authenticateNative(req, reply, { allowSessionToken: true, allowPublicGroupRead: true });
         if (!actor) return;
         const id = requireResourceId(req, reply);
         if (!id) return;
@@ -845,7 +852,7 @@ export function registerNativeResourceHubRoutes(
             const viewer = toViewerContext(actor);
             const { memberNames } = await loadMembersSnapshot();
             const found = store.getResourceForViewer(id, viewer, { memberNames });
-            if (!found) {
+            if (!found || (actor.isGroupBot && requestedRev && requestedRev !== found.client.editRevision)) {
                 return reply.code(404).send({ error: 'resource_not_found', message: '报告不存在或暂无阅读权限' });
             }
             if (requestedRev && requestedRev !== found.client.editRevision) {
@@ -909,8 +916,7 @@ export function registerNativeResourceHubRoutes(
                 editRevision: found.client.editRevision,
                 versionLabel: found.client.versionLabel,
                 updatedAt: found.client.updatedAt,
-                ownerName: found.client.ownerName,
-                createdByName: found.client.createdByName,
+                ...(!actor.isGroupBot ? { ownerName: found.client.ownerName, createdByName: found.client.createdByName } : {}),
                 description: found.client.description,
                 background: found.client.background ?? '',
                 conclusion: found.client.conclusion ?? '',

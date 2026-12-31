@@ -24,7 +24,7 @@ vi.mock('./TurnTimeline', () => ({ TurnTimeline: 'Timeline' }));
 vi.mock('./MessageView', () => ({ MessageView: 'MessageView' }));
 vi.mock('./CodeView', () => ({ CodeView: 'CodeView' }));
 vi.mock('./tools/views/_all', () => ({ getToolViewComponent: () => null }));
-vi.mock('./tools/knownTools', () => ({ knownTools: {} }));
+vi.mock('./tools/knownTools', () => ({ knownTools: { think: { hidden: true } } }));
 vi.mock('./tools/ToolSectionView', () => ({ ToolSectionView: 'Section' }));
 vi.mock('./tools/ToolError', () => ({ ToolError: 'ToolError' }));
 vi.mock('./tools/PermissionFooter', () => ({ PermissionFooter: 'PermissionFooter' }));
@@ -75,6 +75,12 @@ describe('a command in a collapsed row', () => {
         const pendingText = JSON.stringify(root.root.findAllByType('Text').map((node: any) => node.props.children));
         expect(pendingText).toContain('MCP: Box Exec');
         expect(pendingText).not.toMatch(/SAMPLE_VALUE|AUTH/);
+    });
+
+    it('shows a hidden reasoning call for as long as it carries a decision', () => {
+        const think = (status?: string) => row(tool({ name: 'think', state: 'running', input: {}, ...(status ? { permission: { id: 'p', status } } : {}) }));
+        for (const status of ['pending', 'denied', 'canceled']) expect(think(status), status).toContain('PermissionFooter');
+        for (const status of [undefined, 'approved']) expect(think(status), String(status)).toBe('null');
     });
 
     it('still shows all of it beside the buttons that allow it', () => {

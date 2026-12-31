@@ -12,6 +12,7 @@ import {
 } from '../marketplace/store';
 import type { AccountAudienceContext } from '../marketplace/types';
 import { isValidSpecialistTimeZone, parseSpecialistCron } from './cron';
+import { groupReplyTargetSchema, isGroupPublicSpecialist } from './groupAccess';
 import {
     DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
     MAX_ACTIVE_RUNS_PER_SPECIALIST,
@@ -318,6 +319,7 @@ function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
 function cloneRun(r: SpecialistRun): SpecialistRun {
     return {
         ...r,
+        ...(r.dingtalkGroupReplyTarget ? { dingtalkGroupReplyTarget: { ...r.dingtalkGroupReplyTarget } } : {}),
         ...(r.executionSnapshot
             ? {
                 executionSnapshot: {
@@ -500,6 +502,9 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         ? (obj.status as SpecialistRunStatus)
         : null;
     if (!status) return null;
+    const target = groupReplyTargetSchema.optional().safeParse(obj.dingtalkGroupReplyTarget);
+    // Never reinterpret a malformed group binding as an ordinary public run.
+    if (!target.success || (target.data && obj.triggerKind !== 'manual')) return null;
     const triggerKind = obj.triggerKind === 'manual' || obj.triggerKind === 'schedule' || obj.triggerKind === 'webhook'
         ? obj.triggerKind
         : 'manual';
@@ -514,6 +519,7 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         : null;
     const executionSnapshot = rawSnap && typeof rawSnap.machineId === 'string' && rawSnap.machineId.trim()
         ? {
+            ...(rawSnap.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
             machineId: rawSnap.machineId.trim().slice(0, 191),
             ...((obj.triggeredByAccountId === null || (typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)))
                 && typeof rawSnap.memoryOwnerId === 'string' && SAFE_ACCOUNT_ID_RE.test(rawSnap.memoryOwnerId)
@@ -536,15 +542,17 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
     return {
         id: obj.id,
         specialistId: obj.specialistId,
+        ...(target.data ? { dingtalkGroupReplyTarget: target.data }
+            : obj.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
         specialistName: scrubSpecialistText(obj.specialistName, 48, false) || '数字专员',
         specialistRole: scrubSpecialistText(obj.specialistRole, 48, false) || '专员',
         specialistIcon: icon,
         triggerKind,
-        triggeredByAccountId: typeof obj.triggeredByAccountId === 'string' && obj.triggeredByAccountId.trim()
+        triggeredByAccountId: !target.data && typeof obj.triggeredByAccountId === 'string' && obj.triggeredByAccountId.trim()
             ? obj.triggeredByAccountId.trim().slice(0, 191)
             : null,
         triggeredByName: scrubSpecialistText(obj.triggeredByName, 60, false) || '系统',
-        ...(typeof obj.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.sourceSessionId.trim())
+        ...(!target.data && typeof obj.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.sourceSessionId.trim())
             ? { sourceSessionId: obj.sourceSessionId.trim() }
             : {}),
         inputTitle: scrubSpecialistText(obj.inputTitle, 120, false) || '专员任务',
@@ -819,16 +827,19 @@ export function computeSpecialistStats(
     };
 }
 
-function createRunInDraft(state: StoredSpecialistsFile, input: {
+interface CreateRunInput {
     specialistId: string;
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
     triggeredByName: string;
     sourceSessionId?: string | null;
+    dingtalkGroupReplyTarget?: SpecialistRun['dingtalkGroupReplyTarget'];
     inputTitle: string;
     inputPrompt: string;
     contextSummary?: string | null;
-}, nowMs = Date.now()): { specialist: DigitalSpecialist; run: SpecialistRun } {
+}
+
+function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, nowMs = Date.now(), roomRun = false): { specialist: DigitalSpecialist; run: SpecialistRun } {
     const spec = state.specialists.find((s) => s.id === input.specialistId);
     if (!spec) {
         throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
@@ -841,7 +852,11 @@ function createRunInDraft(state: StoredSpecialistsFile, input: {
         throw new AccessError(429, 'specialist_busy', `该专员当前已有 ${activeCount} 个进行中或待审批任务，请稍后再派单`);
     }
 
-    const cleanSourceSessionId = typeof input.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(input.sourceSessionId.trim())
+    const target = groupReplyTargetSchema.optional().parse(input.dingtalkGroupReplyTarget);
+    if (target && (input.triggerKind !== 'manual' || !isGroupPublicSpecialist(spec) || !spec.triggers.manualEnabled)) {
+        throw new AccessError(403, 'group_bot_forbidden', '群会话仅可派单给开放人工派单的公开专员');
+    }
+    const cleanSourceSessionId = !target && typeof input.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(input.sourceSessionId.trim())
         ? input.sourceSessionId.trim()
         : null;
     const run: SpecialistRun = {
@@ -851,8 +866,10 @@ function createRunInDraft(state: StoredSpecialistsFile, input: {
         specialistRole: spec.role,
         specialistIcon: spec.icon,
         triggerKind: input.triggerKind,
-        triggeredByAccountId: input.triggeredByAccountId,
-        triggeredByName: scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
+        ...(target ? { dingtalkGroupReplyTarget: target }
+            : !roomRun && isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
+        triggeredByAccountId: target ? null : input.triggeredByAccountId,
+        triggeredByName: target ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
         ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
         inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
         inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
@@ -860,6 +877,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: {
         status: 'queued',
         machineId: spec.execution.machineId,
         executionSnapshot: {
+            ...(spec.audience.mode === 'all' ? { groupPublicAtDispatch: true as const } : {}),
             ...(spec.isHrSpecialist && input.triggerKind === 'manual' && input.triggeredByAccountId
                 ? { hrAtDispatch: true as const } : {}),
             memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
@@ -942,7 +960,7 @@ export const specialistStore = {
             queue: (specialistId, inputTitle, inputPrompt) => createRunInDraft(state, {
                 specialistId, triggerKind: 'manual', triggeredByAccountId: actor.id,
                 triggeredByName: actor.displayName, inputTitle, inputPrompt,
-            }, nowMs),
+            }, nowMs, true),
             cancel: runId => { cancelRunInDraft(state, { runId, actorId: actor.id, actorName: actor.displayName }, nowMs); },
         }, actor, input, visible);
         if (input.action !== 'read' && input.action !== 'list') {
@@ -1471,6 +1489,7 @@ export const specialistStore = {
             specialistRole: spec.role,
             specialistIcon: spec.icon,
             triggerKind: 'schedule',
+            ...(isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
             triggeredByAccountId: null,
             triggeredByName: '定时巡检',
             inputTitle: `${spec.name} · 定时例行巡检`.slice(0, 120),
@@ -1479,6 +1498,7 @@ export const specialistStore = {
             status: 'queued',
             machineId: spec.execution.machineId,
             executionSnapshot: {
+                ...(spec.audience.mode === 'all' ? { groupPublicAtDispatch: true as const } : {}),
                 memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
                 machineId: spec.execution.machineId,
                 ...(spec.execution.allowChildWorkers ? {
@@ -1508,16 +1528,7 @@ export const specialistStore = {
         return { created: true, specialist: cloneSpecialist(spec), run: cloneRun(run) };
     },
 
-    createRun(input: {
-        specialistId: string;
-        triggerKind: SpecialistTriggerKind;
-        triggeredByAccountId: string | null;
-        triggeredByName: string;
-        sourceSessionId?: string | null;
-        inputTitle: string;
-        inputPrompt: string;
-        contextSummary?: string | null;
-    }, nowMs = Date.now()): { specialist: DigitalSpecialist; run: SpecialistRun } {
+    createRun(input: CreateRunInput, nowMs = Date.now()): { specialist: DigitalSpecialist; run: SpecialistRun } {
         const state = cloneFileState(readFileState(true));
         const result = createRunInDraft(state, input, nowMs);
         writeFileState(state);
@@ -1582,6 +1593,7 @@ export const specialistStore = {
             specialistRole: spec.role,
             specialistIcon: spec.icon,
             triggerKind: input.triggerKind,
+            ...(isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
             triggeredByAccountId: null,
             triggeredByName: scrubSpecialistText(input.triggeredByName, 60, false) || '定时巡检脚本',
             inputTitle: scrubSpecialistText(input.title, 120, false) || `${spec.name} · 自动巡检`,
@@ -1589,6 +1601,11 @@ export const specialistStore = {
             contextSummary: input.contextSummary ? scrubSpecialistText(input.contextSummary, 600, true) : null,
             status,
             machineId: spec.execution.machineId,
+            ...(spec.audience.mode === 'all' ? { executionSnapshot: {
+                groupPublicAtDispatch: true as const, machineId: spec.execution.machineId,
+                permissionMode: spec.execution.permissionMode,
+                allowedMarketplaceItemIds: [...spec.execution.allowedMarketplaceItemIds],
+            } } : {}),
             sessionId: null,
             progressNote: null,
             summary: summary || null,

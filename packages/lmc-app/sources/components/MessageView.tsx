@@ -2,6 +2,8 @@ import { generatedImages } from '@/utils/lmc/generatedImage';
 import { GalleryPlace, useGalleryImage } from '@/utils/lmc/imageGallery';
 import { openImagePreview } from './ImagePreviewModal';
 import { GeneratedImageCard } from './GeneratedImageCard';
+import { ThinkingCard } from './ThinkingCard';
+import { isThinkingMessage } from '@/utils/lmc/thinkingSegments';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/StyledText';
 import { conversationMessagePadding } from '@/constants/PersonalizationStyles';
@@ -97,6 +99,10 @@ export const MessageView = React.memo((props: {
   copyText?: string;
   /** Files sent with this user prompt, drawn inside its bubble. */
   attachedFiles?: ToolCallMessage[];
+  /** Everything thought during this turn, oldest first, when this row stands for all of it. */
+  thinking?: Message[];
+  /** That thinking belongs to the turn still running. */
+  thinkingActive?: boolean;
   /** Already inside a transcript column, such as a turn timeline. */
   withinChatColumn?: boolean;
   /** Published files this reply links to; each is drawn once, in place. */
@@ -135,7 +141,7 @@ export const MessageView = React.memo((props: {
         ]}
       >
         <GalleryPlace message={props.message}>
-          <RenderBlock
+          {props.thinking ? <ThinkingCard messages={props.thinking} active={props.thinkingActive} /> : <RenderBlock
             message={props.message}
             metadata={props.metadata}
             sessionId={props.sessionId}
@@ -146,7 +152,7 @@ export const MessageView = React.memo((props: {
             savedFiles={props.savedFiles}
             sessionShared={props.sessionShared}
             sessionOwnerAccountId={props.sessionOwnerAccountId}
-          />
+          />}
         </GalleryPlace>
       </View>
     </View>
@@ -760,7 +766,7 @@ function AgentTextBlock(props: {
   const turnError = React.useMemo(() => parseTurnErrorNotice(props.message.text), [props.message.text]);
 
   if (props.message.isThinking) {
-    return <ThinkingCard text={props.message.text} />;
+    return <ThinkingCard messages={[props.message]} />;
   }
 
   // The runner reports a failed turn as agent text. It is a status, not an
@@ -962,22 +968,6 @@ function AgentEventBlock(props: {
   );
 }
 
-function ThinkingCard({ text }: { text: string }) {
-  const [expanded, setExpanded] = React.useState(false);
-  const { theme } = useUnistyles();
-  const body = text.replace(/^\*([\s\S]+)\*$/, '$1').trim();
-  if (!body) return null;
-  return <View testID="thinking-card" style={{ flex: 1, minWidth: 0, borderWidth: 1, borderColor: theme.colors.divider, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 4 }}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-      style={{ flexDirection: 'row', gap: 8, alignItems: 'center', paddingVertical: 7, borderRadius: 8 }}>
-      <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} color={theme.colors.textSecondary} size={14} />
-      <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{t('lmc.specialists.thoughtStream')}</Text>
-      {!expanded && <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.textSecondary, fontSize: 12 }}>{body.slice(-120).replace(/\s+/g, ' ')}</Text>}
-    </Pressable>
-    {expanded && <Text selectable style={{ color: theme.colors.textSecondary, lineHeight: 20, fontSize: 13 }}>{body}</Text>}
-  </View>;
-}
-
 function GeneratedPicture({ uri, ratio, label, sessionId }: { uri: string | null; ratio: number; label: string; sessionId: string }) {
   const gallery = useGalleryImage(sessionId, uri, label);
   return <GeneratedImageCard uri={uri} ratio={ratio}>
@@ -1034,11 +1024,7 @@ function ToolCallBlock(props: {
   }
   const image = generatedImages(props.message.tool);
   if (image) return <ImageResult image={image} sessionId={props.sessionId} />;
-  if (props.message.tool.name === 'CodexReasoning') {
-    const { input, result } = props.message.tool;
-    return <ThinkingCard text={typeof result?.content === 'string' ? result.content
-      : typeof input?.title === 'string' ? input.title : t('lmc.specialists.thoughtStream')} />;
-  }
+  if (isThinkingMessage(props.message)) return <ThinkingCard messages={[props.message]} />;
   const orchestration = resolveOrchestrationToolCall(props.message.tool.name, props.message.tool.input);
   // Compact 1-line plumbing rows for spawn_worker and await_report inside a Hub stream.
   if (orchestration?.kind === 'spawn_worker' || orchestration?.kind === 'await_report') {

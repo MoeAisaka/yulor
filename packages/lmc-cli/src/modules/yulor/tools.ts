@@ -1,3 +1,4 @@
+import { allowsGroupAction } from './groupActions';
 import axios from 'axios';
 import { hrCreationArgs, type HrCreationArgs } from './toolSchemas';
 import { readSpecialistBirthFromEnv } from './specialistRuntime';
@@ -240,6 +241,7 @@ async function sampleLocalAdminHardware(): Promise<YulorAdminHardware | null> {
 }
 
 export interface YulorToolPort {
+    isGroupBot?: boolean;
     sessionId: string;
     sessionTitle(): string;
     machineId(): string | null;
@@ -3724,6 +3726,9 @@ export async function runResourceHubSync(
         change_note?: string;
     },
 ): Promise<YulorToolResponse> {
+    if (port.isGroupBot && !allowsGroupAction('resource_hub_sync', args.action)) {
+        return { isError: true, text: 'This resource_hub_sync action is unavailable in a group chat.' };
+    }
     if (!port.marketplaceRequest) {
         return { isError: true, text: 'resource_hub_sync is unavailable because server HTTP transport is not configured.' };
     }
@@ -4040,6 +4045,9 @@ export async function runTeamSpecialist(
         deliverables?: Array<{ label: string; url: string; kind?: 'resource_hub' | 'file' | 'link'; resource_id?: string }>;
     },
 ): Promise<YulorToolResponse> {
+    if (port.isGroupBot && !allowsGroupAction('team_specialist', args.action)) {
+        return { isError: true, text: 'This team_specialist action is unavailable in a group chat.' };
+    }
     if (!port.marketplaceRequest) {
         return { isError: true, text: 'team_specialist is unavailable because server HTTP transport is not configured.' };
     }
@@ -4090,7 +4098,7 @@ export async function runTeamSpecialist(
                     title: args.title.trim(),
                     prompt: args.prompt.trim(),
                     ...(args.context_summary?.trim() ? { contextSummary: args.context_summary.trim() } : {}),
-                    ...(port.sessionId ? { sourceSessionId: port.sessionId } : {}),
+                    ...(!port.isGroupBot && port.sessionId ? { sourceSessionId: port.sessionId } : {}),
                 });
                 return { isError: false, text: compactJson(res) };
             }

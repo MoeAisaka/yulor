@@ -617,8 +617,8 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(await allowsRuntimeHttp(normalScope, 'GET', `/v1/lmc/resource-hub/resources/${pub.resourceId}/ai-context`)).toBe(true);
         expect(await allowsRuntimeHttp(normalScope, 'POST', '/v1/lmc/resource-hub/resources', {})).toBe(false);
         expect(await allowsRuntimeHttp(normalScope, 'GET', `/v1/lmc/resource-hub/resources/${pub.resourceId}/preview`)).toBe(false);
-        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/resource-hub/search')).toBe(false);
-        expect(await allowsRuntimeHttp(groupScope, 'GET', `/v1/lmc/resource-hub/resources/${pub.resourceId}/ai-context`)).toBe(false);
+        expect(await allowsRuntimeHttp(groupScope, 'GET', '/v1/lmc/resource-hub/search')).toBe(true);
+        expect(await allowsRuntimeHttp(groupScope, 'GET', `/v1/lmc/resource-hub/resources/${pub.resourceId}/ai-context`)).toBe(true);
 
         // Topic ACL: private resource inside topic hides empty topic from Bob
         const privRes = await app.inject({
@@ -905,6 +905,64 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
         expect(goodLaunch.statusCode).toBe(200);
         expect(goodLaunch.json().launchUrl).toBe(`/resources/${pub.resourceId}`);
         await app.close();
+    });
+
+    it('limits group search and AI context to explicitly approved current public resources even for the admin creator', async () => {
+        const app = buildApp();
+        const headers = { authorization: 'Bearer sess:admin1:grp-1:group' };
+        const root = '/v1/lmc/resource-hub';
+        const get = (suffix: string) => app.inject({ method: 'GET', url: root + suffix, headers });
+        const record = (id: string, patch: Record<string, unknown> = {}) => ({
+            id, name: id, kind: 'link', project: 'General', type: 'Report', url: 'https://example.test/' + id,
+            hosted: false, createdBy: 'admin1', createdByName: 'Admin One', createdAt: nowMs, updatedAt: nowMs,
+            updatedBy: 'admin1', editRevision: 'current', reviewStatus: 'approved', inheritPermissions: false,
+            permissions: { read: 'all', download: 'readers' }, ...patch,
+        });
+        const blocked = [
+            record('private', { permissions: { read: 'private', download: 'private' } }),
+            record('selected', { permissions: { read: 'selected', readers: ['admin1'], download: 'private' } }),
+            record('inherited', { project: 'Internal', inheritPermissions: true }),
+            record('archived', { archived: true }), record('pending', { reviewStatus: 'pending' }),
+            record('rejected', { reviewStatus: 'rejected' }), record('legacy', { reviewStatus: undefined }),
+            record('catalog', { source: 'catalog', permissions: undefined }),
+        ];
+        const old = { revision: 'old-version', savedBy: 'admin1', savedAt: nowMs - 1, name: 'old-report',
+            project: 'General', type: 'Report', description: 'historical-secret', restricted: false };
+        const visible = record('public', { description: 'verified-summary', updatedAt: nowMs - 1, revisions: [old] });
+        fs.writeFileSync(path.join(tmpDir, 'lmc-native-resource-hub.json'), JSON.stringify({
+            schemaVersion: 1, resources: [...blocked, visible], favoritesByAccount: { admin1: ['public'] },
+            settings: { projects: ['General', 'Internal'], types: ['Report'], defaultPolicies: [{
+                id: 'policy-internal', project: 'Internal', permissions: { read: 'private', download: 'private' },
+                updatedAt: nowMs, updatedBy: 'admin1',
+            }] },
+        }));
+        try {
+            for (const query of ['?includeArchived=1', '?limit=1&includeArchived=true']) {
+                const result = await get('/search' + query);
+                expect(result.statusCode).toBe(200);
+                expect(result.json().resources).toMatchObject([{ id: 'public', description: 'verified-summary' }]);
+                expect(result.body).not.toMatch(/admin1|Admin One|favorite|permissions|canEdit|reviewNote|executivePinned/);
+            }
+            for (const { id } of blocked) {
+                expect((await get('/resources/' + id + '/ai-context')).statusCode, id).toBe(404);
+                expect(nativeResourceHubStore.isPublicGroupResource(id)).toBe(false);
+            }
+            expect(nativeResourceHubStore.isPublicGroupResource('public')).toBe(true);
+            const current = await get('/resources/public/ai-context?revision=current');
+            expect(current.json()).toMatchObject({ id: 'public', description: 'verified-summary', canDownload: false });
+            expect(current.body).not.toMatch(/admin1|Admin One|historical-secret/);
+            const historical = '/resources/public/ai-context?revision=old-version';
+            expect((await get(historical)).statusCode).toBe(404);
+            const human = await app.inject({ method: 'GET', url: root + historical, headers: { authorization: 'Bearer web:admin1' } });
+            expect(human.json().description).toBe('historical-secret');
+            for (const suffix of ['/library', '/taxonomy', '/resources/public', '/resources/public/download',
+                '/resources/public/preview', '/publications?sessionId=grp-1']) {
+                expect((await get(suffix)).statusCode, suffix).toBe(403);
+            }
+            expect((await app.inject({ method: 'POST', url: root + '/agent/create', headers, payload: { sessionId: 'grp-1' } })).statusCode).toBe(403);
+        } finally {
+            await app.close();
+        }
     });
 
     it('hot-reloads externally replaced store files via stat validation without restarting', async () => {

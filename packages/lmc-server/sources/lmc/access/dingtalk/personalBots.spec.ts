@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionObserverEvent } from '@/app/events/eventRouter';
 import { memberPolicyStore, resolveDingtalkBotAccess, resolveEffectiveMemberPolicy } from '../memberPolicies';
 import type { AccountRole } from '../policy';
@@ -223,7 +223,9 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
         if (body?.markdown?.text) notices.push(body.markdown.text);
         return { status: 200, ok: true, json: async () => ({ errcode: 0 }) };
     };
+    const onGroupAllowlistRequest = vi.fn(async () => {});
     const bridge = createDingtalkBotBridge({
+        onGroupAllowlistRequest,
         runtime: () => runtime,
         backend,
         fetch: fetchImpl,
@@ -235,7 +237,7 @@ function bridgeWorld(opts: { personal?: boolean; runtime?: Partial<DingtalkRunti
         flushGraceMs: 5,
         ...(opts.personal ? { personal: { ownerAccountId: 'acct-owner' }, sessionKeyPrefix: 'personal:test:', sessionTtlMs: () => 3_600_000 } : {}),
     });
-    return { bridge, runtime, state, created, posted, notices, advance: (ms: number) => { clock += ms; } };
+    return { bridge, onGroupAllowlistRequest, runtime, state, created, posted, notices, advance: (ms: number) => { clock += ms; } };
 }
 
 describe('company shared robot: dingtalkBotAccess.companyBot gate', () => {
@@ -351,6 +353,21 @@ describe('personal independent robot: ownership and isolation', () => {
         const admin = bridgeWorld({ personal: true, role: 'admin' });
         await admin.bridge.handleMessage(message());
         expect(admin.created).toHaveLength(1);
+    });
+
+    it('requires the personal owner organisation before requesting group approval', async () => {
+        const w = bridgeWorld({ personal: true });
+        const owner = w.state.owner;
+        await w.bridge.handleMessage(groupMessage({ senderCorpId: 'other', chatbotCorpId: 'other' }));
+        await w.bridge.handleMessage(groupMessage({ chatbotCorpId: 'other' }));
+        w.state.owner = null;
+        await w.bridge.handleMessage(groupMessage());
+        expect(w.onGroupAllowlistRequest).not.toHaveBeenCalled();
+        expect(w.bridge.status().recentBlockedGroups).toHaveLength(0);
+        w.state.owner = owner;
+        await w.bridge.handleMessage(groupMessage());
+        expect(w.onGroupAllowlistRequest).toHaveBeenCalledTimes(1);
+        expect(w.onGroupAllowlistRequest).toHaveBeenCalledWith(expect.objectContaining({ ownerAccountId: 'acct-owner' }));
     });
 
     it('serves a group only when an admin allowed groups and allowlisted it, always as a group-sandboxed session', async () => {
@@ -524,6 +541,7 @@ describe('personal robot manager', () => {
 // ---------------------------------------------------------------------------------------------
 
 async function httpWorld() {
+    const resolveByTargetKey = vi.fn(async (_key: string, _status: string, _actor: string) => {});
     const roles = new Map<string, { role: AccountRole; enabled: boolean }>([
         ['acct-admin', { role: 'admin', enabled: true }],
         ['acct-coadmin', { role: 'co_admin', enabled: true }],
@@ -567,6 +585,7 @@ async function httpWorld() {
     } as unknown as DingtalkService;
     const app: FastifyInstance = Fastify();
     registerDingtalkRoutes(app, {
+        resolveByTargetKey,
         origin: ORIGIN,
         verifyToken: async (token) => (token.startsWith('web:') && roles.has(token.slice(4)) ? { userId: token.slice(4), kind: 'web' } : token.startsWith('device:') ? { userId: token.slice(7), kind: 'device' } : null),
         service,
@@ -595,11 +614,39 @@ async function httpWorld() {
         });
         return { status: res.statusCode, json: res.json() as Record<string, any>, text: res.body };
     };
-    return { app, call, audits, manager, roles };
+    return { app, call, audits, manager, roles, resolveByTargetKey };
 }
 
 describe('personal robot routes', () => {
     const CONFIG = '/v1/lmc/dingtalk/personal-bot/config';
+
+    it('resolves only the newly allowlisted scope on Web PUT, including admin self-service and switch-only activation', async () => {
+        const h = await httpWorld();
+        const company = '/v1/lmc/dingtalk/config';
+        const personal = '/v1/lmc/dingtalk/personal-bots/acct-member/groups';
+        const id = 'cidGROUP0001';
+        const patch = { allowedGroupIds: [id] };
+        const companyPatch = { botAllowGroup: true, botAllowedGroups: [id] };
+        for (const who of ['acct-member', 'acct-coadmin']) {
+            expect((await h.call('PUT', company, who, companyPatch)).status).toBe(403);
+            expect((await h.call('PUT', personal, who, patch)).status).toBe(403);
+            expect((await h.call('PUT', CONFIG, who, patch)).status).toBe(403);
+        }
+        expect(h.resolveByTargetKey).not.toHaveBeenCalled();
+        expect((await h.call('PUT', company, 'acct-admin', companyPatch)).status).toBe(200);
+        expect((await h.call('PUT', company, 'acct-admin', companyPatch)).status).toBe(200);
+        expect((await h.call('PUT', personal, 'acct-admin', patch)).status).toBe(200);
+        expect((await h.call('PUT', personal, 'acct-admin', { allowGroup: true })).status).toBe(200);
+        expect((await h.call('PUT', CONFIG, 'acct-admin', patch)).status).toBe(200);
+        expect((await h.call('PUT', CONFIG, 'acct-admin', { allowedGroupIds: [] })).status).toBe(200);
+        expect(h.resolveByTargetKey.mock.calls.map(([key, , actor]) => [key, actor])).toEqual([
+            ['dingtalk_group:company:cidGROUP0001', 'acct-admin'],
+            ['dingtalk_group:personal:acct-member:cidGROUP0001', 'acct-admin'],
+            ['dingtalk_group:personal:acct-member:cidGROUP0001', 'acct-admin'],
+            ['dingtalk_group:personal:acct-admin:cidGROUP0001', 'acct-admin'],
+        ]);
+        await h.app.close();
+    });
 
     it('opens self-service only to admins and members holding the permission', async () => {
         const h = await httpWorld();

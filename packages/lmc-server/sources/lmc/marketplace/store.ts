@@ -5878,6 +5878,7 @@ export const marketplaceStore = {
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
             activeSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
+            groupActiveSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
         },
     ): MarketplaceRuntimeBundle {
         const groupSafeOnly = options?.groupSafeOnly === true;
@@ -6376,9 +6377,9 @@ export const marketplaceStore = {
             && (!specialistAllowedSet || specialistAllowedSet.has(MEMORY_BUILTIN_ITEM_ID))
             ? GROUP_SAFE_SHARED_MEMORY_SPACE
             : undefined;
-        const boundedActiveSpecialists = !restrictedBundle && !confidentialOnly
-            ? normalizeActiveSpecialistsDigest(options?.activeSpecialists)
-            : [];
+        const boundedActiveSpecialists = normalizeActiveSpecialistsDigest(groupSafeOnly
+            ? options?.groupActiveSpecialists
+            : !restrictedBundle && !confidentialOnly ? options?.activeSpecialists : undefined);
 
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
@@ -6452,7 +6453,7 @@ export const marketplaceStore = {
             revision: state.revision,
             hotRevision,
             mcpRevision,
-            accountId,
+            accountId: groupSafeOnly ? '' : accountId,
             builtinRequiredMcps,
             mcpServers,
             ...(sortedFailedPreflight.length > 0 ? { failedPreflightMcpIds: sortedFailedPreflight } : {}),
@@ -6506,6 +6507,7 @@ export const marketplaceStore = {
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
             activeSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
+            groupActiveSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];
         },
     ): MarketplaceRevisionsResponse {
         const checked = readStateChecked();
@@ -6536,9 +6538,9 @@ export const marketplaceStore = {
                 ips.sort();
                 ipKey = ips.join(',');
             }
-            const normalizedActiveSpecs = !restrictedBundle && !confidentialOnly
-                ? normalizeActiveSpecialistsDigest(options?.activeSpecialists)
-                : [];
+            const normalizedActiveSpecs = normalizeActiveSpecialistsDigest(groupSafeOnly
+                ? options?.groupActiveSpecialists
+                : !restrictedBundle && !confidentialOnly ? options?.activeSpecialists : undefined);
             const activeSpecKey = normalizedActiveSpecs.length > 0
                 ? createHash('sha256').update(JSON.stringify(normalizedActiveSpecs)).digest('hex').slice(0, 16)
                 : '';

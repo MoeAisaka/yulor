@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { honorStore } from '../honors/store';
 import { parseRuntimeScope, type RuntimeScope } from '../access/runtimeScope';
+import { isGroupPublicSpecialist } from '../specialists/groupAccess';
+import { specialistStore } from '../specialists/store';
 import { readSessionCookies } from '../sessionCookies';
 import { communityItemIdFor } from './communityShare';
 import {
@@ -515,6 +517,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return { identity: stillDelegated ? identity : null, specialistAllowedItemIds, specialistMemory };
         };
 
+        // Never reuse the host account's audience-filtered digest, even if it is an administrator.
+        const groupSpecialists = () => specialistStore.listSpecialists()
+            .filter(s => isGroupPublicSpecialist(s) && s.triggers.manualEnabled)
+            .map(({ id, name, role, duty }) => ({ id, name, role, duty }));
+
         scope.get('/v1/lmc/marketplace/revisions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const groupSafeOnly = isGroupBotSession(actor);
@@ -531,7 +538,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
             return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
-                ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
@@ -1829,7 +1836,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
             return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
-                ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
+                ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),

@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.232` · `Agent 1.2.372`** — Dépliez les missions et les accusés de réception dans le chat. Les spécialistes peuvent utiliser des résumés de sessions autorisées après masquage des données sensibles. Dans les salons de projet, vous pouvez interrompre une réponse ou arrêter toutes les tâches en cours.
+> **`v2.10.233` · `Agent 1.2.373`** — Les administrateurs peuvent approuver un groupe DingTalk en un clic. Les groupes approuvés peuvent demander des réponses aux spécialistes et des rapports publics. Les étapes de réflexion sont réunies dans une carte dépliable.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

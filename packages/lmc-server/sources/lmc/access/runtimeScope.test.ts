@@ -146,6 +146,32 @@ describe('group-chat robot session isolation', () => {
         vi.restoreAllMocks();
     });
 
+    it('allows only the public group specialist and resource operations, even with matching session ids', async () => {
+        const run = 'specialists/runs/sr_0123456789abcdef';
+        const dispatch = 'specialists/sp_0123456789ab/dispatch';
+        const context = 'resource-hub/resources/doc-1/ai-context';
+        const body = { sessionId: group.sessionId };
+        const query = new URLSearchParams(body);
+        for (const path of ['specialists', 'specialists/runs', run, 'resource-hub/search', context, dispatch]) {
+            for (const method of ['GET', 'POST', 'PATCH', 'DELETE', 'HEAD']) {
+                expect(await allowsRuntimeHttp(group, method, '/v1/lmc/' + path, body, query), method + ' ' + path)
+                    .toBe(method === (path === dispatch ? 'POST' : 'GET'));
+            }
+        }
+        for (const path of ['specialists/hr-intake', 'specialists/collab-room', 'specialists/context-query',
+            'specialists/admin/options', 'specialists/sp_short/dispatch', 'specialists/runs/sr_bad',
+            run + '/report', run + '/cancel', run + '/decision', dispatch + '/', context + '/download',
+            'resource-hub/resources/../ai-context', 'resource-hub/publications', 'resource-hub/taxonomy',
+            'resource-hub/agent/create', 'resource-hub/agent/update', 'resource-hub/auto-sync-report',
+            'resource-hub/bundles/upload', 'resource-hub/resources/doc-1/preview']) {
+            for (const method of ['GET', 'POST']) {
+                expect(await allowsRuntimeHttp(group, method, '/v1/lmc/' + path, body, query), method + ' ' + path).toBe(false);
+            }
+        }
+        expect(await allowsRuntimeHttp({ ...group, specialistService: true, specialistRunId: 'sr_0123456789abcdef' },
+            'POST', '/v1/lmc/' + run + '/report', body)).toBe(false);
+    });
+
     it('parses botMode and falls back to the most restricted mode for an unreadable marker', () => {
         expect(parseRuntimeScope(group)).toEqual(group);
         expect(parseRuntimeScope(dm)?.botMode).toBe('dm');

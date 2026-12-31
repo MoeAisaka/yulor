@@ -1,5 +1,6 @@
 import type { AccountRole } from '../access/policy';
-import type { ApprovalCardDescriptor } from '../access/dingtalk/approvalCards';
+import { buildDingtalkGroupApprovalCardDescriptor, type ApprovalCardDescriptor } from '../access/dingtalk/approvalCards';
+import type { DingtalkGroupAllowlistRequest } from '../access/dingtalk/botBridge';
 import type { CommunityBoard, FeedbackCategory, FeedbackStatus } from '../feedback/types';
 import { notificationPrefsStore, type AccountNotificationPrefs, type NotificationGlobalPolicy } from './store';
 import type {
@@ -244,7 +245,7 @@ async function fanOutToRecipients(
                         deps.log?.(`DingTalk approval card delivery threw for account=${recipient.accountId.slice(0, 12)}; falling back to DM`);
                     }
                 }
-                if (!deps.deliverDingtalkDm) return false;
+                if (!deps.deliverDingtalkDm || (options.approvalCard?.isPending && !options.approvalCard.isPending())) return false;
                 try {
                     const ok = await deps.deliverDingtalkDm({
                         accountId: recipient.accountId,
@@ -266,6 +267,34 @@ async function fanOutToRecipients(
 
     await Promise.allSettled(tasks);
     return { webPushAttempted, dingtalkAttempted };
+}
+
+/** Only full administrators may see or decide group access. Never include the original message. */
+export async function notifyDingtalkGroupAllowlistRequest(
+    deps: UnifiedNotifierDeps,
+    input: DingtalkGroupAllowlistRequest & { ownerName?: string | null; isPending?: () => boolean },
+): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
+    const admins = await deps.listAdmins?.().catch(() => []) ?? [];
+    if (input.isPending && !input.isPending()) return { webPushAttempted: 0, dingtalkAttempted: 0 };
+    const pushUrl = input.ownerAccountId === null ? '/settings?section=access' : '/settings?section=members';
+    const approvalCard = buildDingtalkGroupApprovalCardDescriptor({ ...input, adminUrl: safeOriginUrl(deps.origin, pushUrl) });
+    if (input.isPending) approvalCard.isPending = input.isPending;
+    const channel = input.ownerAccountId === null ? '公司机器人' : `个人机器人（${sanitizeNotificationLine(input.ownerName, 40) || input.ownerAccountId}）`;
+    const group = sanitizeNotificationLine(input.conversationTitle, 64) || input.conversationId;
+    const body = `${channel}收到「${group}」的群聊请求，请在管理后台审核。`;
+    return fanOutToRecipients(deps, admins.filter((admin) => admin.role === 'admin'), {
+        pushTitle: approvalCard.title,
+        pushBody: body,
+        pushUrl,
+        dingtalkTitle: approvalCard.title,
+        dingtalkMarkdown: `### ${approvalCard.title}\n\n${approvalCard.body}`,
+        approvalCard,
+        shouldSendDingtalk: (_recipient, prefs) => prefs.dingtalkEnabled,
+        inbox: {
+            kind: 'admin_action', title: approvalCard.title, statusBadge: '待审批',
+            body: group === input.conversationId ? body : `${body} 群 ID：${input.conversationId}`,
+        },
+    });
 }
 
 /** 1. Admin alert: a new member registered via DingTalk or OIDC and awaits manual approval. */

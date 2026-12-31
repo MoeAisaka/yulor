@@ -31,8 +31,9 @@ import { assertModelSelectionAllowed, type EffectiveMemberPolicy } from '../memb
 import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
+import type { DingtalkGroupReplyTarget } from '../../specialists/types';
 import { missionStore } from '../../missions/store';
-import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
+import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, sendProactiveGroupMessage, boundBotReplyText, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
 import { sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
 import { describeBotMediaFailures, downloadBotInboundAudio, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import { synthesizeOggVoiceWithServerTts, transcribeBufferWithServerWhisper, type SynthesizedVoiceClip } from '../../voice/service';
@@ -47,6 +48,13 @@ export const BOT_SENT_FROM_GROUP = 'dingtalk-group';
 export const BOT_MEMBER_RECHECK_MS = 30 * 60_000;
 export const BOT_GROUP_REJECTION_COOLDOWN_MS = 5 * 60_000;
 export const BOT_BLOCKED_GROUPS_MAX = 20;
+export type DingtalkGroupAllowlistRequest = {
+    /** null = company bot. Delivery of the admin's card can use a different robot. */
+    ownerAccountId: string | null;
+    conversationId: string;
+    conversationTitle: string | null;
+    senderNick: string | null;
+};
 /** A turn that shows no sign of life for this long is closed. A group turn never runs longer than this. */
 export const BOT_TURN_TIMEOUT_MS = 5 * 60_000;
 /** Single chat: a turn that keeps thinking, writing or calling tools may run up to this long. */
@@ -112,7 +120,7 @@ export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没�
  * Group framing. Everything personal stays off limits; the one memory source a group turn may read
  * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
  */
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；除此之外仅基于本条提问与公司公共只读能力作答。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；可以用 resource_hub_sync(search/read) 查阅公开已审报告。公司统一机器人可用 team_specialist(list/dispatch) 唤起公开业务专员，派单成功后只需简短回复「已派给某某，完成后自动发回本群」，请填入实际专员名。仅可派发适合在本群公开的任务。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -134,6 +142,7 @@ export type BotInbound = {
     conversationId: string;
     conversationTitle: string | null;
     sessionWebhook: unknown;
+    sessionWebhookExpiredTime?: number;
     robotCode: string | null;
     /** null: nothing readable (unsupported type or empty). Starts with the quoted message, if there is one. */
     text: string | null;
@@ -436,6 +445,8 @@ export function parseBotInbound(payload: Record<string, unknown>): BotInbound | 
         conversationId,
         conversationTitle: sanitizeDingtalkDisplayName(payload.conversationTitle),
         sessionWebhook: payload.sessionWebhook,
+        ...(typeof payload.sessionWebhookExpiredTime === 'number' && Number.isFinite(payload.sessionWebhookExpiredTime)
+            ? { sessionWebhookExpiredTime: payload.sessionWebhookExpiredTime } : {}),
         robotCode: asString(payload.robotCode, 128),
         text,
         typed: readTypedText(payload).typed,
@@ -1041,6 +1052,7 @@ export function createDingtalkBotBridge(deps: {
     sessionTtlMs?: () => number | null;
     /** Optional passive hook invoked whenever an allowlisted group delivers a non-empty conversationTitle. */
     onGroupTitleSeen?: (conversationId: string, title: string) => void;
+    onGroupAllowlistRequest?: (request: DingtalkGroupAllowlistRequest) => Promise<void>;
     /** Optional interceptor for proactive interactive approval cards (v2.10.191); returns true if handled. */
     onApprovalCardCallback?: (payload: Record<string, unknown>) => Promise<boolean>;
     /** Optional Whisper fallback transcriber for empty-recognition inbound DM voice clips (defaults to server Whisper). */
@@ -1053,6 +1065,8 @@ export function createDingtalkBotBridge(deps: {
     handleCardCallback: (payload: Record<string, unknown>) => Promise<void>;
     stop: () => void;
     activeTurns: () => number;
+    resolveDingtalkGroupReplyTarget(sessionId: string): DingtalkGroupReplyTarget | null;
+    sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
 } {
     const now = deps.now ?? Date.now;
     const log = deps.log ?? (() => {});
@@ -1082,6 +1096,40 @@ export function createDingtalkBotBridge(deps: {
     const activeVoiceTranscriptions = new Set<string>();
     /** Unified group turns in flight, by conversation: one at a time per group. */
     const activeGroups = new Set<string>();
+    // Only a live, serialized company turn may designate a receipt recipient.
+    const groupTargets = new Map<string, DingtalkGroupReplyTarget>();
+    // Keep the mention-capable reply channel in memory only. Never store it on runs or in prompts.
+    const replyChannels = new Map<string, { webhook: unknown; until: number }>();
+    function companyGroupRuntime(id: string) {
+        const current = deps.runtime();
+        return !personal && !bridgeStopped && current.botActive && current.credentials && current.botAllowGroup
+            && current.botAllowedGroups.includes(id) ? current : null;
+    }
+
+    async function sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean> {
+        const id = target.conversationId;
+        if (!companyGroupRuntime(id)) return false;
+        const channel = replyChannels.get(id);
+        const markdown = boundBotReplyText(text);
+        if (channel && channel.until > now() && await replyViaSessionWebhook({ fetch: deps.fetch }, {
+            sessionWebhook: channel.webhook, title, text: markdown, isGroup: true, senderStaffId: target.senderStaffId,
+        })) return true;
+        // A long-running task may outlive the original conversation channel. Recheck before fallback.
+        const current = companyGroupRuntime(id);
+        if (!current?.credentials) return false;
+        const sent = await sendProactiveGroupMessage({
+            fetch: deps.fetch,
+            getAppToken: async () => {
+                const token = await deps.backend.getAppToken();
+                if (companyGroupRuntime(id)?.credentials?.appKey !== current.credentials?.appKey) throw new Error('Group unavailable');
+                return token;
+            },
+        }, {
+            robotCode: current.credentials.appKey, openConversationId: id,
+            msgKey: 'sampleMarkdown', msgParam: { title, text: markdown },
+        });
+        return sent.ok;
+    }
     type QueuedGroupTurn = {
         inbound: BotInbound;
         speaker: BotGroupSpeaker;
@@ -1786,6 +1834,20 @@ export function createDingtalkBotBridge(deps: {
             channelTracked = true;
             // Usage reported from here on belongs to the speaker, not to the host account.
             if (speaker) {
+                if (!personal && inbound.isGroup && companyGroupRuntime(inbound.conversationId)) {
+                    groupTargets.set(sessionId, {
+                        conversationId: inbound.conversationId, senderStaffId: speaker.staffId,
+                        ...(speaker.name ? { senderNick: speaker.name } : {}),
+                    });
+                    const current = deps.runtime();
+                    for (const [id, channel] of replyChannels) {
+                        if (channel.until <= now() || !current.botAllowedGroups.includes(id)) replyChannels.delete(id);
+                    }
+                    if (inbound.sessionWebhook) replyChannels.set(inbound.conversationId, {
+                        webhook: inbound.sessionWebhook,
+                        until: Math.min(inbound.sessionWebhookExpiredTime ?? now() + 60 * 60_000, now() + 24 * 60 * 60_000),
+                    });
+                }
                 setActiveBotTurnAttribution(sessionId, {
                     speakerAccountId: speaker.accountId,
                     speakerStaffId: speaker.staffId,
@@ -1915,7 +1977,10 @@ export function createDingtalkBotBridge(deps: {
             aborts.delete(abort);
             unsubscribe();
             reader?.close();
-            if (speaker) markBotTurnAttributionEnded(sessionId);
+            if (speaker) {
+                groupTargets.delete(sessionId);
+                markBotTurnAttributionEnded(sessionId);
+            }
             if (channelTracked) {
                 if (replyOpen) markBotTurnChannelEnded(sessionId);
                 else clearActiveBotTurnChannel(sessionId);
@@ -2685,9 +2750,24 @@ export function createDingtalkBotBridge(deps: {
             if (typeof payload.chatbotCorpId === 'string' && payload.chatbotCorpId && payload.chatbotCorpId !== corpId) return;
         }
 
-        // Rule 2 comes before any account lookup: a group that is not allowlisted learns nothing.
+        // Check the tenant before recording a blocked group or notifying admins.
         if (inbound.isGroup && !(runtime.botAllowGroup && runtime.botAllowedGroups.includes(inbound.conversationId))) {
+            if (personal) {
+                const owner = await deps.backend.findOwner?.(personal.ownerAccountId);
+                if (!owner?.corpId || owner.accountId !== personal.ownerAccountId || owner.corpId !== inbound.senderCorpId
+                    || (payload.chatbotCorpId && payload.chatbotCorpId !== owner.corpId)) return;
+            }
             recordBlockedGroup(inbound);
+            // Keep the public reply independent of private admin notification delivery.
+            if (deps.onGroupAllowlistRequest) {
+                const request = {
+                    ownerAccountId: personal?.ownerAccountId ?? null,
+                    conversationId: inbound.conversationId,
+                    conversationTitle: blockedGroups.get(inbound.conversationId)?.title ?? null,
+                    senderNick: inbound.senderNick,
+                };
+                void Promise.resolve().then(() => deps.onGroupAllowlistRequest!(request)).catch(() => {});
+            }
             await notice(
                 inbound,
                 `group-blocked:${inbound.conversationId}`,
@@ -2987,6 +3067,8 @@ export function createDingtalkBotBridge(deps: {
             streamStatus = { ...stream.status(), state: 'stopped', connectedAt: null };
             stream.stop();
         }
+        replyChannels.clear();
+        groupTargets.clear();
         stream = null;
         streamKey = null;
     }
@@ -3014,6 +3096,10 @@ export function createDingtalkBotBridge(deps: {
     return {
         status,
         reconcile,
+        clearBlockedGroup(conversationId) {
+            blockedGroups.delete(conversationId);
+            noticeAt.delete(`group-blocked:${conversationId}`);
+        },
         reconnect(): void {
             if (stream) stream.reconnect();
             else reconcile();
@@ -3028,6 +3114,11 @@ export function createDingtalkBotBridge(deps: {
             stopStream();
             for (const abort of [...aborts]) abort();
         },
+        resolveDingtalkGroupReplyTarget(sessionId) {
+            const target = groupTargets.get(sessionId);
+            return target && companyGroupRuntime(target.conversationId) ? { ...target } : null;
+        },
+        sendGroupMarkdown,
         activeTurns: () => activeUsers.size + activeGroups.size,
     };
 }

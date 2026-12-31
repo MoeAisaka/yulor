@@ -1,9 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dingtalkConfigView, resetDingtalkConfigCacheForTest, updateDingtalkConfig } from './config';
+import { personalBotStore, resetPersonalBotStoreCacheForTest } from './personalBots';
+import { executeDingtalkGroupApproval } from './routes';
+import { notificationInboxStore } from '../../notifications/inboxStore';
 import {
     buildApprovalCardParamMap,
+    buildDingtalkGroupApprovalCardDescriptor,
+    dingtalkGroupTargetKey,
     buildSessionApprovalCardDescriptor,
     createDingtalkApprovalCardManager,
     type ApprovalCardActionOutcome,
@@ -11,6 +17,7 @@ import {
 } from './approvalCards';
 import {
     notifyLiaisonApprovalRequired,
+    notifyDingtalkGroupAllowlistRequest,
     notifyMarketplacePendingReview,
     notifyMissionApprovalRequired,
     notifyPendingMemberApproval,
@@ -72,6 +79,227 @@ describe('DingTalk interactive approval cards', () => {
         tempDirs.push(dir);
         return join(dir, 'approval-cards.json');
     }
+
+    describe('group allowlist approvals', () => {
+        const group = { conversationId: 'cidTEAM01', conversationTitle: '设计[组]\n测试', senderNick: '张小明' };
+        const owner = 'member-1';
+        const hour = 3600_000;
+
+        beforeEach(() => {
+            const dir = mkdtempSync(join(tmpdir(), 'yulor-dt-group-'));
+            tempDirs.push(dir);
+            vi.stubEnv('DATA_DIR', dir);
+            vi.stubEnv('LMC_NOTIFICATIONS_PATH', join(dir, 'prefs.json'));
+            vi.stubEnv('LMC_INBOX_PATH', join(dir, 'inbox.json'));
+            vi.stubEnv('LMC_MULTI_ACCOUNT_ENABLED', '1');
+            vi.stubEnv('LMC_MASTER_KEY', 'ab'.repeat(32));
+            const app = { appKey: 'dingTEST0001', appSecret: 'TEST-secret-0001', corpId: 'dingCORP1', enabled: true };
+            updateDingtalkConfig({ ...app, botEnabled: true, botAllowedGroups: ['cidOLD01'] }, 'admin');
+            personalBotStore.update(owner, { ...app, allowedGroupIds: ['cidOLD02'] }, owner);
+        });
+
+        afterEach(() => {
+            vi.unstubAllEnvs();
+            resetDingtalkConfigCacheForTest();
+            resetPersonalBotStoreCacheForTest();
+            notificationInboxStore.resetCacheForTests();
+        });
+
+        function approvalWorld(ownerAccountId: string | null) {
+            const { fetch, calls } = mockFetchOk();
+            const audit = vi.fn(async () => {});
+            const clearBlockedGroup = vi.fn();
+            const personalAccess = vi.fn(async () => ({ enabled: true, personalBot: true, role: 'member' as const, approvalPending: false }));
+            const descriptor = buildDingtalkGroupApprovalCardDescriptor({ ...group, ownerAccountId, adminUrl: '' });
+            let clock = 1_798_200_000_000;
+            const roles = new Map<string, 'admin' | 'co_admin' | 'member'>();
+            const manager = createDingtalkApprovalCardManager({
+                fetch: fetch as any, now: () => clock,
+                resolveDeliveryChannel: async () => ({
+                    botScope: 'company', corpId: 'dingCORP1', robotCode: 'dingTEST0001',
+                    cardTemplateId: 'tpl-ctrl-1.schema', getAppToken: async () => 'test-token',
+                }),
+                resolveCardToken: async () => async () => 'test-token',
+                verifyActor: async ({ accountId }) => ({ accountId, displayName: accountId, role: roles.get(accountId) ?? 'admin' }),
+                executeAction: (input) => executeDingtalkGroupApproval(input, { audit, clearBlockedGroup, personalAccess }),
+            });
+            const reserve = () => manager.reserveGroupRequest(descriptor.targetKey);
+            const send = async () => {
+                const isPending = reserve();
+                expect(isPending).toBeTypeOf('function');
+                for (const n of [1, 2]) {
+                    expect(await manager.deliverCard({
+                        accountId: `admin-${n}`, staffId: `staff00${n}`, descriptor: { ...descriptor, isPending: isPending! },
+                    })).toBe(true);
+                }
+            };
+            const click = (n: number, slot = 'b0') => manager.handleCallback(
+                callbackPayload(String(calls[n - 1].body.outTrackId), { userId: `staff00${n}`, slot }), { botScope: 'company' });
+            return { manager, descriptor, audit, clearBlockedGroup, personalAccess, roles, calls, reserve, send, click, advance: (ms: number) => { clock += ms; } };
+        }
+
+        it('notifies only admins by Web Push, persisted inbox and private card with masked Markdown fallback', async () => {
+            const cards: ApprovalCardDescriptor[] = [];
+            const dm = vi.fn(async (_message: { text: string; userId: string }) => true);
+            const push = vi.fn(async (_id: string) => {});
+            const listManagers = vi.fn(async () => []);
+            await notifyDingtalkGroupAllowlistRequest({
+                origin: 'https://yulor.example', deliverWebPush: push, deliverDingtalkDm: dm, listManagers,
+                listAdmins: async () => [
+                    { accountId: 'admin-1', role: 'admin', dingtalkUserId: 'staff001' },
+                    { accountId: 'admin-2', role: 'admin', dingtalkUserId: 'staff002' },
+                    { accountId: 'co', role: 'co_admin', dingtalkUserId: 'coStaff' },
+                    { accountId: owner, role: 'member', dingtalkUserId: 'ownerStaff' },
+                ],
+                deliverDingtalkApprovalCard: async ({ descriptor, accountId }) => {
+                    cards.push(descriptor);
+                    return accountId === 'admin-1';
+                },
+                recordInbox: (items) => { notificationInboxStore.appendMany(items); },
+            }, { ...group, ownerAccountId: owner, ownerName: '李经理' });
+            expect(listManagers).not.toHaveBeenCalled();
+            expect(push.mock.calls.map(([id]) => id)).toEqual(['admin-1', 'admin-2']);
+            expect(cards).toHaveLength(2);
+            expect(cards[0]).toMatchObject({
+                kind: 'dingtalk_group', targetKey: 'dingtalk_group:personal:member-1:cidTEAM01',
+                buttons: [{ action: 'approve', label: '批准加白', primary: true }, { action: 'reject', label: '暂不开启' }],
+            });
+            expect(dm).toHaveBeenCalledTimes(1);
+            expect(dm.mock.calls[0][0].userId).toBe('staff002');
+            for (const value of ['设计\\[组\\] 测试', 'cidTEAM01', '张＊＊', '个人机器人', '李经理', 'https://yulor.example/settings?section=members']) {
+                expect(cards[0].body).toContain(value);
+                expect(dm.mock.calls[0][0].text).toContain(value);
+            }
+            expect(JSON.stringify([cards, dm.mock.calls, push.mock.calls])).not.toContain('张小明');
+            notificationInboxStore.resetCacheForTests();
+            expect(notificationInboxStore.list('admin-2').items[0]).toMatchObject({ kind: 'admin_action', statusBadge: '待审批' });
+            expect(notificationInboxStore.list('co').total).toBe(0);
+            expect(notificationInboxStore.list(owner).total).toBe(0);
+        });
+
+        it.each([null, owner])('requires live admin and approves only the recorded scope (%s), clearing block and cooldown', async (scope) => {
+            const w = approvalWorld(scope);
+            await w.send();
+            w.roles.set('admin-1', 'co_admin');
+            await w.click(1);
+            expect(w.audit).not.toHaveBeenCalled();
+            expect(w.clearBlockedGroup).not.toHaveBeenCalled();
+            expect(dingtalkConfigView().botAllowGroup).toBe(false);
+            expect(personalBotStore.view(owner, true).allowGroup).toBe(false);
+            expect(w.reserve()).toBeNull();
+            await w.click(2);
+            expect(w.clearBlockedGroup).toHaveBeenCalledWith(scope, group.conversationId);
+            expect(w.audit).toHaveBeenCalledWith(expect.objectContaining({
+                action: 'dingtalk.group.allowlist.approve', actorId: 'admin-2', targetId: scope ?? 'dingtalk',
+            }));
+            expect(dingtalkConfigView().botAllowGroup).toBe(scope === null);
+            expect(personalBotStore.view(owner, true).allowGroup).toBe(scope !== null);
+            if (scope === null) {
+                expect(dingtalkConfigView()).toMatchObject({ botAllowedGroups: ['cidOLD01', 'cidTEAM01'], botAllowedGroupNames: { cidTEAM01: '设计[组] 测试' } });
+            } else {
+                expect(personalBotStore.view(owner, true)).toMatchObject({ allowedGroupIds: ['cidOLD02', 'cidTEAM01'], allowedGroupNames: { cidTEAM01: '设计[组] 测试' } });
+            }
+            expect(w.reserve()).toBeTypeOf('function');
+            await w.click(2, 'b1');
+            expect(w.audit).toHaveBeenCalledTimes(1);
+        });
+
+        it('resolves committed approvals even when the audit sink fails', async () => {
+            const w = approvalWorld(null);
+            const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                await w.send();
+                w.audit.mockRejectedValueOnce(new Error('private error'));
+                await w.click(1);
+                expect(dingtalkConfigView().botAllowedGroups).toContain(group.conversationId);
+                expect(warning).toHaveBeenCalledWith('[dingtalk] Failed to audit group allowlist decision', 'approve');
+                expect(w.reserve()).toBeTypeOf('function');
+                expect(w.calls.filter(call => call.method === 'PUT')).toHaveLength(2);
+            } finally {
+                warning.mockRestore();
+            }
+        });
+
+        it('approves once across two concurrent administrator clicks and clears both cards', async () => {
+            const w = approvalWorld(null);
+            expect(w.descriptor.body).toContain('公司机器人');
+            await w.send();
+            await Promise.all([w.click(1), w.click(2, 'b1')]);
+            expect(w.audit).toHaveBeenCalledTimes(1);
+            expect(w.audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'dingtalk.group.allowlist.approve' }));
+            const updates = w.calls.filter((call) => call.method === 'PUT');
+            expect(updates).toHaveLength(2);
+            for (const update of updates) expect(update.body.cardData).toMatchObject({ cardParamMap: { b0: '', b1: '' } });
+        });
+
+        it('refuses an old personal request after the owner loses permission', async () => {
+            const w = approvalWorld(owner);
+            await w.send();
+            w.personalAccess.mockResolvedValueOnce({ enabled: true, personalBot: false, role: 'member', approvalPending: false });
+            await w.click(1);
+            expect(w.audit).not.toHaveBeenCalled();
+            expect(personalBotStore.view(owner, true).allowGroup).toBe(false);
+            expect(w.calls.filter((call) => call.method === 'PUT')).toHaveLength(2);
+        });
+
+        it('keeps the 12h notify interval independent by group and owner, then mutes 24h from rejection across restarts', async () => {
+            const w = approvalWorld(owner);
+            await w.send();
+            expect(w.manager.reserveGroupRequest(dingtalkGroupTargetKey(null, group.conversationId))).toBeTypeOf('function');
+            expect(w.manager.reserveGroupRequest(dingtalkGroupTargetKey('owner-2', group.conversationId))).toBeTypeOf('function');
+            expect(w.manager.reserveGroupRequest(dingtalkGroupTargetKey(owner, 'cidOTHER'))).toBeTypeOf('function');
+            w.advance(12 * hour - 1);
+            expect(w.reserve()).toBeNull();
+            w.advance(1);
+            expect(w.reserve()).toBeTypeOf('function');
+            await w.click(1, 'b1');
+            expect(w.audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'dingtalk.group.allowlist.reject' }));
+            expect(w.clearBlockedGroup).not.toHaveBeenCalled();
+            expect(personalBotStore.view(owner, true).allowGroup).toBe(false);
+            expect(w.calls.filter((call) => call.method === 'PUT')).toHaveLength(2);
+            w.manager.resetForTest();
+            await w.click(2);
+            expect(w.audit).toHaveBeenCalledTimes(1);
+            w.advance(24 * hour - 1);
+            expect(w.reserve()).toBeNull();
+            w.advance(1);
+            expect(w.reserve()).toBeTypeOf('function');
+        });
+
+        it('resolves Web approval during verification without letting an old reject click re-mute the group', async () => {
+            const w = approvalWorld(null);
+            await w.send();
+            const click = w.click(1, 'b1');
+            await w.manager.resolveByTargetKey(w.descriptor.targetKey, '已在管理后台加入群白名单', 'web-admin');
+            await click;
+            expect(w.audit).not.toHaveBeenCalled();
+            expect(w.calls.filter((call) => call.method === 'PUT')).toHaveLength(2);
+            expect(w.reserve()).toBeTypeOf('function');
+        });
+
+        it('does not deliver a stale prompt if Web approved before the delivery channel was ready', async () => {
+            const w = approvalWorld(owner);
+            const isPending = w.reserve()!;
+            const pending = w.manager.deliverCard({
+                accountId: 'admin-1', staffId: 'staff001', descriptor: { ...w.descriptor, isPending },
+            });
+            await w.manager.resolveByTargetKey(w.descriptor.targetKey, '已处理', 'admin-2');
+            expect(await pending).toBe(false);
+            expect(w.calls).toHaveLength(0);
+            expect(isPending()).toBe(false);
+        });
+
+        it('does not overflow the personal allowlist or clear buttons on a retryable failure', async () => {
+            const w = approvalWorld(owner);
+            const ids = Array.from({ length: 50 }, (_, i) => `cidGROUP${i}`);
+            personalBotStore.update(owner, { allowedGroupIds: ids }, 'admin');
+            await w.send();
+            await w.click(1);
+            expect(w.audit).not.toHaveBeenCalled();
+            expect(personalBotStore.view(owner, true).allowedGroupIds).toEqual(ids);
+            expect(w.manager.getRecordForTest(String(w.calls[0].body.outTrackId))?.resolved).toBeUndefined();
+        });
+    });
 
     it('builds flat control-card params with cleared unused slots and clean labels', () => {
         const params = buildApprovalCardParamMap({

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
  */
 
 export const INBOX_NOTIFICATION_KINDS = [
+    'admin_action',
     'feedback_status',
     'feedback_reply',
     'community_reply',

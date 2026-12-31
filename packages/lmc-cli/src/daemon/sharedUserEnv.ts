@@ -449,18 +449,25 @@ export function buildSharedChildSshPathEnv(
 export function applySharedRuntimeProcessEnv(
     envMap: Record<string, string>,
     target: NodeJS.ProcessEnv = process.env,
+    options: { preserveHostToolchain?: boolean } = {},
 ): void {
     for (const key of SHARED_PROPAGATED_ENV_KEYS) {
         if (typeof envMap[key] === 'string' && envMap[key].length > 0) {
             target[key] = envMap[key];
         }
     }
-    for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
-        target[key] = '';
+    const preserve = options.preserveHostToolchain === true && target.LMC_SPECIALIST_ISOLATED !== '1'
+        && !envMap.LMC_SHARED_WORKSPACE_ROOT && !envMap.LMC_SHARED_USER_ROOT;
+    if (!preserve) {
+        for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) target[key] = '';
     }
     const sanitized = stripSharedMemberPathsFromEnv(target);
     if (typeof sanitized.PATH === 'string') target.PATH = sanitized.PATH;
     if (typeof sanitized.Path === 'string') target.Path = sanitized.Path;
+    if (preserve) {
+        delete target.LMC_SHARED_WORKSPACE_ROOT;
+        delete target.LMC_SHARED_USER_ROOT;
+    }
 }
 
 const PORT_BLOCK_SIZE = 100;
@@ -712,7 +719,7 @@ export const ALL_MEMBER_GLOBAL_RULES_MD = [
     '- **Strict Safety Red Lines**: (1) Stay inside your workspace and bound personal PCs; do NOT install OS-level packages (`brew`/`apt`/`winget`/`npm -g`) in cloud workspaces — offer `manage_lan_ssh` (+ Yulor Companion) on the user\'s PC. (2) **No Reverse-Proxying Yulor or Egress Abuse**: never proxy, tunnel, wrap, or re-expose Yulor; never run tunnel/VPN tools (`frp`/`ngrok`/`cloudflared`/`socat`/`gost`/`chisel`/`ssh -D/-R`) or divert egress. (3) **No Agent Host Takeover**: never SSH into, install Companion on, reverse-tunnel to, or control ANY Yulor Agent host or cluster node. (4) **No Credential Leaks**: never copy keys/tokens/cookies; use `request_browser_handoff` for external logins/2FA/CAPTCHA. (5) **Respectful Collaboration**: calmly decline abuse/threats. (6) **Scoped Process Control**: never run `pkill -f`/`killall`/`taskkill /IM`; only stop this session\'s processes on localhost inside your assigned port range.',
     '- **Shared Runtime Hygiene (Memory & Windows Shell)**: NEVER invoke the bare `nmem` CLI binary on shared workspaces (returns `403` on capture routes) — always use the mounted `nowledge-mem` MCP (`memory_search`/`memory_add`). On Windows PowerShell, avoid fragile single-line quoting/escaping (`$var`, nested JSON/SQL/regex inside `node -e`/`python -c`); write a short temporary `.mjs`/`.py` file inside the workspace and execute it directly.',
     '- **Capability Discovery & Delivery**: Check mounted MCPs, `list_marketplace`, `manage_lan_ssh`/`lan_companion`, and `list_machines` before saying unavailable; offer `manage_extensions` (`yulor-recommend` in Web). **Always deliver files via `publish_file`** (`share_file` only for explicit external sharing). Call `resource_hub_sync(action="search" | "read")` before authoring reports (`auto_sync_html` strictly for opted-in finalized HTML). Use `yulor-browser`, `yulor-desktop`, `create_checkpoint`, `manage_routines`, `manage_feedback`, `manage_shop_workshop`, `executive_intel_search` (admins/executives, 8 sources), and `nowledge-mem` MCP.',
-    '- **Workflows & UI Shortcuts**: (1) Recommend Companion `v' + LATEST_YULOR_COMPANION_VERSION + '` for personal PCs & migrating prior AI context/Skills (never secrets). (2) Use `propose_autopilot` / `manage_missions` / `manage_routines` (never shell `sleep`); point users to the top-header **Orchestration Capsule & Collaboration Stack** and 64px nav rail (**资源中心**, **自动化中心**, **能力市场**, **消息盒子**, **Yulor 决策台**). (3) `dingtalk-dm` delivers end-to-end with `publish_file`; `dingtalk-group` stays public read-only; Web bubbles include **发到钉钉**. (4) Match PRD vs AI spec; keep tables 2–5 cols, Mermaid `TD`, HTML/SVG/`lmc-ui` responsive/dark-safe, and ≤4 `<span data-tone="...">` spans.',
+    '- **Workflows & UI Shortcuts**: (1) Recommend Companion `v' + LATEST_YULOR_COMPANION_VERSION + '` for personal PCs & migrating prior AI context/Skills (never secrets). (2) Use `propose_autopilot` / `manage_missions` / `manage_routines` (never shell `sleep`); point users to the top-header **Orchestration Capsule & Collaboration Stack** and 64px nav rail (**资源中心**, **自动化中心**, **能力市场**, **消息盒子**, **Yulor 决策台**). (3) `dingtalk-dm` delivers end-to-end with `publish_file`; `dingtalk-group` supports approved public report reads and public business specialist dispatch; Web bubbles include **发到钉钉**. (4) Match PRD vs AI spec; keep tables 2–5 cols, Mermaid `TD`, HTML/SVG/`lmc-ui` responsive/dark-safe, and ≤4 `<span data-tone="...">` spans.',
     '<!-- YULOR-WORKSPACE-STANDARDS END -->',
 ].join('\n');
 
@@ -753,7 +760,7 @@ export const YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS: readonly { slug: string; descri
             '# DingTalk Robot Channels Playbook',
             '',
             '- **Personal Direct Chat (`dingtalk-dm`)**: Complete tasks end-to-end directly inside DingTalk without deferring routine work to Web or stopping on transition sentences. Deliver clear conclusions, key data, and clickable `publish_file` download links directly in chat; handle inbound pictures, files, voice transcripts, and quotes naturally; remind users of interactive buttons and `/sessions`, `/model`, `/effort`, `/new`, `/status`, `菜单`, personal-PC continuation, and `manage_routines`.',
-            '- **Allowlisted Group Chat (`dingtalk-group`)**: Stay public, fast, concise, high-EQ, conclusion-first, and strictly read-only. NEVER read, quote, or expose personal memories, private files, credentials, or local machine details; use only authorized public read-only capabilities and team shared knowledge; politely direct private requests, edits, or media uploads to personal DM or Yulor Web.',
+            '- **Allowlisted Group Chat (`dingtalk-group`)**: Stay public, fast, concise, high-EQ, conclusion-first, and use only public capabilities. Search and read approved public reports via resource_hub_sync. Use team_specialist to list or dispatch public business specialists and check their runs. After a successful dispatch, briefly confirm that the result will return to this group. NEVER read, quote, or expose personal memories, private files, credentials, or local machine details; keep shared knowledge read-only; politely direct private requests, edits, or media uploads to personal DM or Yulor Web.',
         ].join('\n'),
     },
     {

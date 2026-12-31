@@ -20,7 +20,7 @@ import { AgentWorkGroupView, type ToolGroupLayoutAnchor, ToolGroupView } from '.
 import { Metadata, Session } from '@/sync/storageTypes';
 import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
-import { DisplayItem, ToolGroupItem, isInvisibleMessage, useGroupedMessages } from '@/hooks/useGroupedMessages';
+import { DisplayItem, ToolGroupItem, isInvisibleMessage, latestTurnThinkingId, useGroupedMessages } from '@/hooks/useGroupedMessages';
 import { buildTurnSavedFilesIndex } from '@/utils/lmc/turnSavedFiles';
 import { attachInvertedMiddleClickAutoscroll } from '@/utils/lmc/invertedMiddleClickAutoscroll';
 import { TurnSavedFilesIndexContext } from '@/components/markdown/TurnSavedFilesContext';
@@ -350,6 +350,11 @@ const ChatListInternal = React.memo((props: {
         [collapseCurrentTurn, absorbedMessageIds],
     );
     const displayItems = useGroupedMessages(props.messages, groupToolCalls, groupingOptions);
+    // An id rather than a flag on every row: only the live row's props change when a turn starts or ends.
+    const activeThinkingId = React.useMemo(
+        () => (turnRunning && !hasPendingPermission ? latestTurnThinkingId(displayItems) : null),
+        [displayItems, turnRunning, hasPendingPermission],
+    );
     const agentCopyTextByMessageId = React.useMemo(
         () => buildAgentTurnCopyTextByMessageId(props.messages, {
             currentTurnComplete: collapseCurrentTurn,
@@ -650,10 +655,12 @@ const ChatListInternal = React.memo((props: {
                 sessionOwnerAccountId={props.sessionOwnerAccountId}
                 copyText={agentCopyTextByMessageId.get(item.message.id)}
                 attachedFiles={item.attachedFiles}
+                thinking={item.thinking}
+                thinkingActive={item.thinking !== undefined && item.id === activeThinkingId}
                 savedFiles={turnSavedFiles.byMessageId.get(item.message.id)}
             />
         );
-    }, [agentCopyTextByMessageId, turnSavedFiles, props.metadata, props.sessionId, props.sessionShared, props.sessionOwnerAccountId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
+    }, [activeThinkingId, agentCopyTextByMessageId, turnSavedFiles, props.metadata, props.sessionId, props.sessionShared, props.sessionOwnerAccountId, collapsedGroups, timelineChoices, handleToggleGroup, preserveToolGroupAnchor]);
 
     // Each row carries a marker so the session reveal can bring rows in one
     // by one on its copy of the list (useSessionReveal). No style, no layout.

@@ -7,6 +7,7 @@ import { ProviderIcon } from '@/components/ProviderIcon';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 import * as React from 'react';
 import { ActivityIndicator, Platform, View } from 'react-native';
+import { EdgePressable } from '@/components/EdgePressable';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
@@ -419,19 +420,18 @@ export function InlineWorkerRunCard({
                 ]}
             >
 
-                <Pressable
+                <EdgePressable
                     accessibilityRole="button"
                     accessibilityLabel={isZh ? `${identity.dutyLabel}，${statusMeta.label}` : `${identity.dutyLabel}, ${statusMeta.label}`}
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     onPress={() => setExpanded((v) => !v)}
-                    style={({ pressed }) => [
+                    style={[
                         styles.deskHead,
                         expanded
                             ? { borderTopLeftRadius: 15, borderTopRightRadius: 15, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
                             : { borderRadius: 15 },
                         Platform.OS === 'web' && ({ position: 'relative', zIndex: 2, transform: 'translateZ(0)' } as any),
-                        pressed && { opacity: 0.82 },
                     ]}
                 >
                     {/* Left 34x34 semantic-tinted rounded squircle with centered CLI engine icon */}
@@ -539,7 +539,7 @@ export function InlineWorkerRunCard({
                             </View>
                         )}
                     </View>
-                </Pressable>
+                </EdgePressable>
 
                 {/* Expanded live read-only worker stream (no input box!) */}
                 <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
@@ -553,17 +553,17 @@ export function InlineWorkerRunCard({
                         {/* Task brief toggle */}
                         {!!goalPreview && (
                             <View style={styles.subBlock}>
-                                <Pressable
+                                <EdgePressable
                                     accessibilityRole="button"
                                     onPress={() => setShowBrief((v) => !v)}
-                                    style={styles.subToggle}
+                                    style={[styles.subToggle, bleed(CARD_BODY_INSET)]}
                                 >
                                     <Ionicons name="document-text-outline" size={13} color={theme.colors.textSecondary} />
                                     <Text numberOfLines={1} style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {isZh ? `任务：${goalPreview}` : `Goal: ${goalPreview}`}
                                     </Text>
                                     <SmoothChevron expanded={showBrief} mode="forward-down" size={12} color={theme.colors.textSecondary} />
-                                </Pressable>
+                                </EdgePressable>
                                 <SmoothCollapsible expanded={showBrief}>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {envelope.fields.goal && <MarkdownView markdown={envelope.fields.goal} sessionId={hubSessionId} />}
@@ -604,17 +604,17 @@ export function InlineWorkerRunCard({
                         {/* Reasoning toggle (matching "🧠 Reasoning >") */}
                         {activity.reasoning.length > 0 && (
                             <View style={styles.subBlock}>
-                                <Pressable
+                                <EdgePressable
                                     accessibilityRole="button"
                                     onPress={() => setShowReasoning((v) => !v)}
-                                    style={styles.subToggle}
+                                    style={[styles.subToggle, bleed(CARD_BODY_INSET)]}
                                 >
                                     <Ionicons name="bulb-outline" size={13} color={theme.colors.textSecondary} />
                                     <Text style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {isZh ? `思考过程 (${activity.reasoning.length})` : `Reasoning (${activity.reasoning.length})`}
                                     </Text>
                                     <SmoothChevron expanded={showReasoning} mode="forward-down" size={12} color={theme.colors.textSecondary} />
-                                </Pressable>
+                                </EdgePressable>
                                 <SmoothCollapsible expanded={showReasoning} unmountWhenCollapsed>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {activity.reasoning.map((item) => (
@@ -630,17 +630,17 @@ export function InlineWorkerRunCard({
                         {/* Tool summary toggle (matching "🔧 已使用 X 个工具、已编辑 Y 个文件并已运行 Z 条命令 >") */}
                         {toolSummaryText && (
                             <View style={styles.subBlock}>
-                                <Pressable
+                                <EdgePressable
                                     accessibilityRole="button"
                                     onPress={() => setShowTools((v) => !v)}
-                                    style={styles.subToggle}
+                                    style={[styles.subToggle, bleed(CARD_BODY_INSET)]}
                                 >
                                     <Ionicons name="construct-outline" size={13} color={theme.colors.textSecondary} />
                                     <Text numberOfLines={1} style={[styles.subToggleText, { color: theme.colors.textSecondary }]}>
                                         {toolSummaryText}
                                     </Text>
                                     <SmoothChevron expanded={showTools} mode="forward-down" size={12} color={theme.colors.textSecondary} />
-                                </Pressable>
+                                </EdgePressable>
                                 <SmoothCollapsible expanded={showTools} unmountWhenCollapsed>
                                     <View style={[styles.subBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                         {activity.tools.map((tool) => (
@@ -796,19 +796,19 @@ function InlineWorkerReportSection({
             </View>
             {evidence && (
                 <View style={styles.evidence}>
-                    <Pressable
+                    <EdgePressable
                         accessibilityRole="button"
                         accessibilityLabel={showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}
                         accessibilityState={{ expanded: showEvidence }}
                         aria-expanded={showEvidence}
                         onPress={() => setShowEvidence((v) => !v)}
-                        style={[{ borderRadius: 8 }, styles.evidenceToggle]}
+                        style={[styles.evidenceToggle, bleed(INTERACTION_BOX_INSET)]}
                     >
                         <SmoothChevron expanded={showEvidence} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                         <Text style={[styles.evidenceLabel, { color: theme.colors.textSecondary }]}>
                             {showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}
                         </Text>
-                    </Pressable>
+                    </EdgePressable>
                     <SmoothCollapsible expanded={showEvidence} unmountWhenCollapsed>
                         <View style={[styles.evidenceBox, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
                             <Text selectable style={[styles.evidenceText, { color: theme.colors.textSecondary }]}>{evidence}</Text>
@@ -960,19 +960,18 @@ export function MailBlock({ text, sessionId }: { text: string; sessionId?: strin
         <View>
             <InterSessionFromLine />
             <View {...{ dataSet: { lmcMail: 'message' } }} testID="inter-session-card" style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-                <Pressable
+                <EdgePressable
                     testID={expanded ? 'mail-card-head' : 'mail-card-collapsed'}
                     accessibilityRole="button"
                     accessibilityState={{ expanded }}
                     aria-expanded={expanded}
                     accessibilityLabel={[label, duty, title || mail.who].filter(Boolean).join(' · ')}
                     onPress={() => setExpanded((v) => !v)}
-                    style={({ pressed }) => [
+                    style={[
                         expanded ? styles.compactHead : styles.compactCollapsed,
                         expanded
                             ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
                             : { borderRadius: 11 },
-                        pressed && { opacity: 0.78 },
                     ]}
                 >
                     <View style={styles.compactHeadRow}>
@@ -988,7 +987,7 @@ export function MailBlock({ text, sessionId }: { text: string; sessionId?: strin
                     {!expanded && !!preview && (
                         <Text testID="mail-card-preview" numberOfLines={1} style={[styles.summaryText, { color: theme.colors.textSecondary }]}>{preview}</Text>
                     )}
-                </Pressable>
+                </EdgePressable>
                 <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                     <View {...{ dataSet: { lmcMailSection: 'body' } }} style={[styles.compactBody, { borderTopColor: theme.colors.divider }]}>
                         <MarkdownView markdown={mail.body} sessionId={sessionId} />
@@ -1070,18 +1069,17 @@ function CompactEnvelopeCard({
     return (
         <View {...{ dataSet: { lmcMail: envelope.kind } }} style={[styles.compactCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
             {/* One Pressable covers the whole collapsed card, so hover/press lights it uniformly with no seam. */}
-            <Pressable
+            <EdgePressable
                 testID={expanded ? 'compact-envelope-head' : 'compact-envelope-collapsed'}
                 accessibilityRole="button"
                 accessibilityState={{ expanded }}
                 aria-expanded={expanded}
                 onPress={() => setExpanded((v) => !v)}
-                style={({ pressed }) => [
+                style={[
                     expanded ? styles.compactHead : styles.compactCollapsed,
                     expanded
                         ? { borderTopLeftRadius: 11, borderTopRightRadius: 11, borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
                         : { borderRadius: 11 },
-                    pressed && { opacity: 0.78 },
                 ]}
             >
                 <View style={styles.compactHeadRow}>
@@ -1114,7 +1112,7 @@ function CompactEnvelopeCard({
                         {previewText}
                     </Text>
                 )}
-            </Pressable>
+            </EdgePressable>
 
             <SmoothCollapsible expanded={expanded} unmountWhenCollapsed>
                 <View style={[styles.compactBody, { borderTopColor: theme.colors.divider }]}>
@@ -1133,17 +1131,17 @@ function CompactEnvelopeCard({
                     </View>
                     {evidence && (
                         <View style={styles.evidence}>
-                            <Pressable
+                            <EdgePressable
                                 accessibilityRole="button"
                                 accessibilityLabel={showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}
                                 accessibilityState={{ expanded: showEvidence }}
                                 aria-expanded={showEvidence}
                                 onPress={() => setShowEvidence((v) => !v)}
-                                style={[{ borderRadius: 8 }, styles.evidenceToggle]}
+                                style={[styles.evidenceToggle, bleed(CARD_BODY_INSET)]}
                             >
                                 <SmoothChevron expanded={showEvidence} mode="forward-down" size={12} color={theme.colors.textSecondary} />
                                 <Text style={[styles.evidenceLabel, { color: theme.colors.textSecondary }]}>{showEvidence ? t('lmc.orchestration.hideEvidence') : t('lmc.orchestration.showEvidence')}</Text>
-                            </Pressable>
+                            </EdgePressable>
                             <SmoothCollapsible expanded={showEvidence} unmountWhenCollapsed>
                                 <View style={[styles.evidenceBox, { backgroundColor: theme.colors.groupped.background, borderColor: theme.colors.divider }]}>
                                     <Text selectable style={[styles.evidenceText, { color: theme.colors.textSecondary }]}>{evidence}</Text>
@@ -1156,6 +1154,11 @@ function CompactEnvelopeCard({
         </View>
     );
 }
+
+const CARD_BODY_INSET = 12;
+const INTERACTION_BOX_INSET = 11;
+/** Takes a row inside a padded body out to its edges, leaving its text where it was. */
+const bleed = (inset: number) => ({ marginHorizontal: -inset, paddingHorizontal: inset });
 
 const styles = StyleSheet.create((theme) => ({
     plumbingRow: {
@@ -1274,18 +1277,19 @@ const styles = StyleSheet.create((theme) => ({
     },
     expandedBody: {
         borderTopWidth: StyleSheet.hairlineWidth,
-        paddingHorizontal: 12,
+        paddingHorizontal: CARD_BODY_INSET,
         paddingVertical: 10,
         gap: 10,
     },
     subBlock: {
         gap: 6,
     },
-    subToggle: { borderRadius: 6,
+    subToggle: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingVertical: 2,
+        paddingVertical: 5,
+        marginVertical: -3,
     },
     subToggleText: {
         fontSize: 12.5,
@@ -1338,7 +1342,7 @@ const styles = StyleSheet.create((theme) => ({
     inlineInteractionBox: {
         borderRadius: 12,
         borderWidth: StyleSheet.hairlineWidth,
-        paddingHorizontal: 11,
+        paddingHorizontal: INTERACTION_BOX_INSET,
         paddingVertical: 9,
         gap: 8,
         minWidth: 0,
@@ -1432,7 +1436,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     compactBody: {
         borderTopWidth: StyleSheet.hairlineWidth,
-        paddingHorizontal: 12,
+        paddingHorizontal: CARD_BODY_INSET,
         paddingVertical: 10,
         gap: 12,
     },
@@ -1457,7 +1461,7 @@ const styles = StyleSheet.create((theme) => ({
     pill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
     pillText: { fontSize: 11, lineHeight: 16, fontWeight: '600' },
     evidence: { gap: 6 },
-    evidenceToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 8, marginHorizontal: -8 },
+    evidenceToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36 },
     evidenceLabel: { fontSize: 12.5 },
     evidenceBox: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
     evidenceText: { fontSize: conversationFontSize(12.5), lineHeight: conversationLineHeight(18.5), ...Typography.mono() },

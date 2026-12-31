@@ -264,6 +264,9 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
   const builtBridgeModule = resolve(cliRoot, 'dist', 'codex', 'happyMcpStdioBridge.mjs');
 
   it.each(['ordinary', 'lead', 'child'])('preserves %s specialist authorization across the stdio bridge', async role => {
+    vi.stubEnv('LMC_SHARED_WORKSPACE_ROOT', undefined);
+    vi.stubEnv('LMC_SHARED_USER_ROOT', undefined);
+    vi.stubEnv('LMC_MCP_ACTOR_ROLE', 'admin');
     vi.stubEnv('LMC_SPECIALIST_ID', 'sp_12345678');
     vi.stubEnv('LMC_SPECIALIST_RUN_ID', 'sr_1234567890');
     vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', role === 'lead' ? '1' : '0');
@@ -275,7 +278,7 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
     try {
       await client.connect(new StdioClientTransport({
         command: process.execPath,
-        args: [happyMcpBin, '--url', upstream.url, '--role', 'member'],
+        args: [happyMcpBin, '--url', upstream.url],
         env: { ...process.env, HAPPY_HTTP_MCP_TOKEN: upstream.authToken } as Record<string, string>,
         stderr: 'pipe',
       }));

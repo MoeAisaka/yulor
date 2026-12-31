@@ -143,6 +143,44 @@ describe('session collaboration aggregation', () => {
         expect(runs).toHaveLength(1);
     });
 
+    it('prefers a newer completed specialist run over an older failed run for the same specialist', () => {
+        const spec = makeSpecialist();
+        const view = buildSessionCollaborationView({
+            sessionId: 'sess-main',
+            viewerAccountId: 'acct-owner',
+            viewerRole: 'admin',
+            specialistsById: new Map([[spec.id, spec]]),
+            runsForSession: [
+                makeRun({
+                    id: 'sr_old_failed',
+                    status: 'failed',
+                    inputTitle: 'Older failed run',
+                    summary: null,
+                    error: 'Old historical blocker',
+                    updatedAt: 4_000,
+                }),
+                makeRun({
+                    id: 'sr_new_completed',
+                    status: 'completed',
+                    inputTitle: 'Newer completed run',
+                    summary: 'Latest task succeeded cleanly',
+                    error: null,
+                    updatedAt: 9_000,
+                }),
+            ],
+            liaisonRequestsForSession: [],
+        });
+        expect(view.specialists).toHaveLength(1);
+        expect(view.specialists[0]).toMatchObject({
+            status: 'completed',
+            latestRunId: 'sr_new_completed',
+            latestTitle: 'Newer completed run',
+            summary: 'Latest task succeeded cleanly',
+            error: null,
+            totalRuns: 2,
+        });
+    });
+
     it('keeps the parent visible when the child worker query fails', async () => {
         const app = Fastify();
         const listChildWorkers = vi.fn(async () => { throw new Error('unavailable'); });

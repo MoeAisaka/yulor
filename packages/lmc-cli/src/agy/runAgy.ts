@@ -68,7 +68,7 @@ import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
 import { formatAgyStatusMessageText, isAgyTurnCancelledError } from './stream';
-import { getSharedRuntime } from '@/daemon/sharedRuntime';
+import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
   migrateAgyConversationIfAbsent,
   prepareAgySharedAccountIsolation,
@@ -644,6 +644,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         quickAskOnly: isQuickAskSession,
         confidentialOnly: isConfidentialSession,
         specialistServiceOnly: isSpecialistServiceSession,
+        useHostAdminToolchain: canUseHostAdminToolchain(sharedRuntime),
         getAuthToken: sharedAuthTokenGetter,
         workspaceDir: sharedRuntime ? process.cwd() : undefined,
         engine: 'agy',
@@ -814,7 +815,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     }
   }
   if (sharedPolicyRuntime) {
-    applySharedRuntimeProcessEnv(sharedPolicyRuntime.env);
+    applySharedRuntimeProcessEnv(sharedPolicyRuntime.env, process.env, sharedPolicyRuntime);
   }
   const currentAgyScrubTarget = () => {
     const convId = activeConversationId
@@ -1463,6 +1464,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     } : {}),
   });
   nudgeSessionMissionLoop = happyServer.nudgeMissionLoop;
+  if (marketplaceBundle?.groupSafeOnly) nativeEnvironment.LMC_MCP_GROUP_TOOLS = happyServer.toolNames.join(',');
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
@@ -1820,13 +1822,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
                     quickAskOnly: isQuickAskSession,
                     confidentialOnly: isConfidentialSession,
                     specialistServiceOnly: isSpecialistServiceSession,
+                    useHostAdminToolchain: canUseHostAdminToolchain(sharedRuntime),
                     getAuthToken: sharedAuthTokenGetter,
                     workspaceDir: process.cwd(),
                     engine: 'agy',
                     lmcHomeDir: configuration.lmcHomeDir,
                   });
                   sharedPolicyRuntime = nextRuntime;
-                  applySharedRuntimeProcessEnv(nextRuntime.env);
+                  applySharedRuntimeProcessEnv(nextRuntime.env, process.env, nextRuntime);
                   Object.assign(nativeEnvironment, nextRuntime.env);
                   agyIsolation?.applyRecoveredMarketplaceBundle(recovered.bundle, nextRuntime.mcpServers);
                   refreshGroupSafeAccess(recovered.bundle);

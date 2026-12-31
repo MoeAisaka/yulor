@@ -2,7 +2,7 @@ import { specialistMemoryAccess } from '../agy/specialistMemoryAccess';
 import { isSpecialistAuthorizedPermissionRequest } from '../agy/AgyAcpSession';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as sharedRuntime from './sharedRuntime';
-import { applySharedRuntimeProcessEnv } from './sharedUserEnv';
+import { applySharedRuntimeProcessEnv, SHARED_CLEARED_HOST_TOKEN_KEYS } from './sharedUserEnv';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import net, { type AddressInfo } from 'node:net';
@@ -102,6 +102,97 @@ describe('sharedAccountPolicyProxy', () => {
     });
 
     it.each([
+        ['claude', 'owner', true], ['codex', 'owner', true], ['agy', 'owner', true],
+        ['claude', 'child', true], ['codex', 'child', true], ['agy', 'child', true],
+        ['claude', 'webhook', false], ['codex', 'toolchain-only', false], ['codex', 'metadata', false], ['agy', 'member', false], ['claude', 'shared', false],
+        ['codex', 'isolated', false], ['agy', 'managed', false], ['agy', 'cluster', false],
+        ['codex', 'transfer', false], ['claude', 'wrong-account', false], ['codex', 'wrong-engine', false],
+        ['agy', 'quick', false], ['agy', 'confidential', false], ['agy', 'nested', false],
+    ] as const)('keeps native toolchain only on an attested %s launch (%s)', async (engine, kind, allowed) => {
+        const root = makeTempDir('lmc-toolchain-');
+        const hostHomeDir = join(root, 'host');
+        const workspaceDir = join(root, 'project');
+        mkdirSync(hostHomeDir);
+        mkdirSync(workspaceDir);
+        const accountUsername = '__specialist__sp_12345678';
+        const launch = sharedRuntime.specialistRuntimeSchema.parse({
+            sessionId: 'session', accountId: 'service', accountUsername, machineId: 'machine',
+            engine: kind === 'wrong-engine' ? 'agy' : engine, resume: true, seq: 1,
+            token: 't'.repeat(43), key: Buffer.alloc(32).toString('base64'), publicKey: Buffer.alloc(32).toString('base64'),
+            specialistService: kind !== 'shared', specialistId: 'sp_12345678', specialistRunId: 'sr_1234567890',
+            metadata: { specialistAdminExclusive: true, specialistAdminToolchain: true, useHostAdminToolchain: true },
+            ...(!['metadata', 'member', 'toolchain-only'].includes(kind) ? { specialistAdminExclusive: true } : {}),
+            ...(!['metadata', 'member', 'webhook'].includes(kind) ? { specialistAdminToolchain: true } : {}),
+            ...(kind === 'owner' || kind === 'nested' ? { allowChildWorkers: true } : {}),
+            ...(kind === 'child' || kind === 'nested' ? { specialistChildWorker: true, parentSessionId: 'parent' } : {}),
+            ...(kind === 'isolated' ? { project: 'sp_12345678' } : {}),
+            ...(kind === 'managed' ? { managedDirectory: workspaceDir } : {}),
+            ...(kind === 'cluster' ? { clusterManaged: true } : {}),
+            ...(kind === 'transfer' ? { transferProvenance: { sourceAccountId: 'other', sourceIsHostOwner: true, transferredAt: 1 } } : {}),
+        });
+        const bootstrap = vi.spyOn(sharedRuntime, 'getSharedRuntime').mockReturnValue(launch);
+        try {
+            if (engine === 'agy' && allowed) {
+                vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
+                vi.stubEnv('XDG_CONFIG_HOME', join(hostHomeDir, '.config'));
+                vi.stubEnv('DOCKER_CONFIG', 'inherited');
+                mkdirSync(join(hostHomeDir, '.docker'));
+                writeFileSync(join(hostHomeDir, '.gitconfig'), '# test');
+            }
+            const policy = await startSharedAccountPolicyRuntime({
+                engine, accountId: kind === 'wrong-account' ? 'other' : 'service', accountUsername,
+                lmcHomeDir: join(root, 'agent'), hostHomeDir, codexHomeDir: join(hostHomeDir, '.codex'), workspaceDir,
+                specialistServiceOnly: kind !== 'shared', quickAskOnly: kind === 'quick', confidentialOnly: kind === 'confidential',
+                useHostAdminToolchain: true, // Even an explicit request cannot replace the private lease.
+            });
+            runtimes.push(policy);
+            const configs = ['GIT_CONFIG_GLOBAL', 'GIT_SSH_COMMAND', 'GH_CONFIG_DIR', 'DOCKER_CONFIG', 'NPM_CONFIG_USERCONFIG'];
+            const env = Object.fromEntries([...configs, ...SHARED_CLEARED_HOST_TOKEN_KEYS].map(k => [k, 'inherited']));
+            applySharedRuntimeProcessEnv(policy.env, env, policy);
+            expect(policy.preserveHostToolchain).toBe(allowed);
+            expect(policy.env.NMEM_IGNORE_HOST_CONFIG).toBe('1');
+            expect(policy.mcpServers).toEqual({});
+            if (engine === 'codex') expect(policy.env.CODEX_HOME).toContain('shared-profiles');
+            for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
+                expect(env[key]).toBe(allowed ? 'inherited' : '');
+                expect(policy.env[key]).not.toBe('inherited');
+            }
+            if (allowed) {
+                expect(env.LMC_SHARED_ACCOUNT_ID).toBe('service');
+                expect(env.LMC_SHARED_USER_ROOT).toBeUndefined();
+                expect(env.LMC_SHARED_WORKSPACE_ROOT).toBeUndefined();
+                expect(policy.userSshDir).toBeUndefined();
+                if (engine === 'agy') {
+                    const profile = prepareAgySharedAccountIsolation({
+                        accountId: 'service', accountUsername, workspaceDir, lmcHomeDir: join(root, 'agent'),
+                        hostHomeDir, managedEnv: policy.env, specialistServiceOnly: true,
+                    });
+                    expect(profile.env.HOME).not.toBe(hostHomeDir);
+                    expect(profile.env.GIT_CONFIG_GLOBAL).toBe(join(hostHomeDir, '.gitconfig'));
+                    expect(profile.env.DOCKER_CONFIG).toBeUndefined();
+                    profile.cleanupLinksForTesting?.();
+                }
+                for (const key of configs) {
+                    if (engine === 'agy' && key === 'GIT_CONFIG_GLOBAL') {
+                        expect(env[key]).toBe(join(hostHomeDir, '.gitconfig'));
+                    } else {
+                        expect(env[key]).toBe('inherited');
+                    }
+                }
+            } else {
+                expect(env.LMC_SHARED_USER_ROOT).toBeTruthy();
+                expect(env.LMC_SHARED_WORKSPACE_ROOT).toBeTruthy();
+                expect(env.GIT_CONFIG_GLOBAL).not.toBe('inherited');
+                if (kind !== 'quick') expect(env.GIT_SSH_COMMAND).not.toBe('inherited');
+            }
+        } finally {
+            vi.unstubAllEnvs();
+            bootstrap.mockRestore();
+        }
+    });
+
+    it.each([
+        ['darwin', 'manual', true], ['darwin', 'schedule', true], ['darwin', 'webhook', true],
         ['darwin', 'admin', true], ['darwin', 'child', true],
         ['darwin', 'shared', false], ['darwin', 'isolated', false],
         ['darwin', 'personal-member', false], ['darwin', 'missing-parent', false],
@@ -122,12 +213,15 @@ describe('sharedAccountPolicyProxy', () => {
             sessionId: 'session', machineId: 'machine', engine: 'claude', resume: false, seq: 0,
             token: 't'.repeat(43), key: Buffer.alloc(32).toString('base64'), publicKey: Buffer.alloc(32).toString('base64'),
             specialistService: kind !== 'shared', specialistId: 'sp_12345678', specialistRunId: 'sr_1234567890',
-            metadata: { specialistAdminExclusive: true },
+            metadata: { specialistAdminExclusive: true, specialistAdminToolchain: true },
+            ...(kind === 'manual' || kind === 'schedule' ? { specialistAdminToolchain: true } : {}),
             ...(kind !== 'personal-member' && kind !== 'metadata-only' ? { specialistAdminExclusive: true } : {}),
             ...(kind === 'isolated' ? { project: 'sp_12345678' } : {}),
             ...(kind === 'child' || kind === 'missing-parent' ? { specialistChildWorker: true } : {}),
             ...(kind === 'child' ? { parentSessionId: 'parent' } : {}),
         });
+        const hostTools = kind === 'manual' || kind === 'schedule';
+        expect(sharedRuntime.canUseHostAdminToolchain(launch)).toBe(hostTools);
         const check = sharedRuntime.canUseNativeClaudeKeychain;
         const platformCheck = vi.spyOn(sharedRuntime, 'canUseNativeClaudeKeychain').mockImplementation(run => check(run, platform));
         const bootstrap = vi.spyOn(sharedRuntime, 'getSharedRuntime').mockReturnValue(launch);
@@ -135,8 +229,10 @@ describe('sharedAccountPolicyProxy', () => {
             const policy = await startSharedAccountPolicyRuntime({
                 accountId, accountUsername: username, specialistServiceOnly: kind !== 'shared',
                 engine: 'claude', lmcHomeDir, hostHomeDir, hostClaudeConfigDir, workspaceDir,
+                useHostAdminToolchain: true,
             });
             runtimes.push(policy);
+            expect(policy.preserveHostToolchain).toBe(hostTools);
             const env = { CLAUDE_CONFIG_DIR: hostClaudeConfigDir };
             applySharedRuntimeProcessEnv(policy.env, env);
             const isolatedDir = join(lmcHomeDir, 'shared-profiles', accountId, 'claude-home');

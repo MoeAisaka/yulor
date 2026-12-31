@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { create } from 'zustand';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
+import { EdgePressable } from '@/components/EdgePressable';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { PROCESS_CONTENT_INSET, PROCESS_SURFACE_FRAME } from '@/components/processSurface';
 import { Text } from '@/components/StyledText';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
@@ -59,6 +61,12 @@ function Approval({ item, run, onSettled }: { item: SpecialistCard; run: Special
     </View>;
 }
 
+const AVATAR = 42;
+/** Inside the 1 px border, so the avatar and the chevron keep the distances of the other process cards. */
+const AVATAR_LEFT = PROCESS_SURFACE_FRAME.paddingHorizontal - 1;
+const INSET_RIGHT = PROCESS_CONTENT_INSET - 1;
+const INNER_RADIUS = PROCESS_SURFACE_FRAME.borderRadius - 1;
+
 export const InChatSpecialistCard = React.memo(function InChatSpecialistCard({ item }: { item: SpecialistCard }) {
     const { theme } = useUnistyles();
     const tones = quietPillTones(theme);
@@ -98,11 +106,15 @@ export const InChatSpecialistCard = React.memo(function InChatSpecialistCard({ i
     const reports = run?.deliverables.length ? run.deliverables : item.deliverables;
     const preview = item.summary.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*#`>]+/g, '').replace(/\s+/g, ' ').trim();
     const link = { color: theme.colors.text, fontSize: 13, lineHeight: 24 };
-    return <View testID="specialist-card" style={{ flex: 1, minWidth: 0, padding: 12, gap: 10, backgroundColor: tones.fill, borderColor: tones.line, borderWidth: 1, borderRadius: 15 }}>
-        <View style={{ flexDirection: 'row', gap: 11, alignItems: 'center' }}>
-            <CyberEmployeeAvatarWithBadge id={badge.id} name={name} avatarUrl={badge.avatarUrl} size={42}
-                onOpen={() => openCyberEmployeeBadge({ ...badge, flipPortrait: true })} />
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={toggle} style={{ flex: 1, minWidth: 0, gap: 4, borderRadius: 10 }}>
+    return <View testID="specialist-card" style={{ ...PROCESS_SURFACE_FRAME, paddingHorizontal: 0, minWidth: 0, overflow: 'hidden', backgroundColor: tones.fill, borderColor: tones.line, borderWidth: 1 }}>
+        <View>
+            <EdgePressable testID="specialist-card-toggle" tint={tones.hover} accessibilityRole="button" accessibilityState={{ expanded }} aria-expanded={expanded} onPress={toggle}
+                style={{
+                    minHeight: AVATAR + 28, justifyContent: 'center', gap: 4, paddingVertical: 12,
+                    paddingLeft: AVATAR_LEFT + AVATAR + 17, paddingRight: INSET_RIGHT,
+                    borderTopLeftRadius: INNER_RADIUS, borderTopRightRadius: INNER_RADIUS,
+                    borderBottomLeftRadius: expanded ? 0 : INNER_RADIUS, borderBottomRightRadius: expanded ? 0 : INNER_RADIUS,
+                }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
                     <Text numberOfLines={1} style={{ maxWidth: '35%', color: tones.ink, fontWeight: '600', fontSize: 14 }}>{name}</Text>
                     <MissionBadge tone={status.tone} label={item.dispatch && item.status === 'queued' ? t('lmc.specialists.sentTask') : status.label} />
@@ -110,9 +122,14 @@ export const InChatSpecialistCard = React.memo(function InChatSpecialistCard({ i
                     <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={14} color={tones.mute} />
                 </View>
                 {!expanded && <Text numberOfLines={1} style={{ fontSize: 13, color: tones.mute }}>{preview || reports[0]?.label || status.label}</Text>}
-            </Pressable>
+            </EdgePressable>
+            {/* Lies over the row rather than in it: a press on the portrait opens the badge and never reaches the toggle. */}
+            <View testID="specialist-card-avatar" pointerEvents="box-none" style={{ position: 'absolute', left: AVATAR_LEFT, top: 0, bottom: 0, justifyContent: 'center' }}>
+                <CyberEmployeeAvatarWithBadge id={badge.id} name={name} avatarUrl={badge.avatarUrl} size={AVATAR}
+                    onOpen={() => openCyberEmployeeBadge({ ...badge, flipPortrait: true })} />
+            </View>
         </View>
-        {expanded && <View style={{ gap: 8, borderTopWidth: 1, borderColor: tones.line, paddingTop: 10 }}>
+        {expanded && <View testID="specialist-card-body" style={{ gap: 8, borderTopWidth: 1, borderColor: tones.line, paddingTop: 10, paddingBottom: 12, paddingHorizontal: AVATAR_LEFT }}>
             <Text selectable style={{ color: tones.ink, fontWeight: '600' }}>{item.title}</Text>
             <MarkdownView markdown={item.summary} allowInteractive={false} allowRecommendations={false} allowHtmlImg={false} />
             {reports.map((report, i) => <Pressable key={i} accessibilityRole="link" style={{ borderRadius: 8, alignSelf: 'flex-start' }} onPress={() => openDeliverable(report, navigate)}>

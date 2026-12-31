@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { AccessError } from '../policy';
 import type { BotReplyTimers } from './botReply';
-import { createBotSessionStore, createDingtalkBotBridge, type BotSessionStore, type DingtalkBotBackend } from './botBridge';
+import { createBotSessionStore, createDingtalkBotBridge, type BotSessionStore, type DingtalkBotBackend, type DingtalkGroupAllowlistRequest } from './botBridge';
 import type { FetchLike } from './client';
 import {
     APP_KEY_RE,
@@ -435,6 +435,7 @@ export type PersonalBotManager = {
     startAll(): Promise<void>;
     stopAll(): void;
     status(accountId: string): Promise<DingtalkBotStatus>;
+    clearBlockedGroup(accountId: string, conversationId: string): void;
     /** False when the robot is not running. */
     reconnect(accountId: string): Promise<boolean>;
     view(accountId: string): Promise<PersonalDingtalkBotView>;
@@ -458,6 +459,7 @@ export function createPersonalBotManager(deps: {
     log?: (message: string) => void;
     /** Optional interceptor for proactive interactive approval cards on personal bots. */
     onApprovalCardCallback?: (payload: Record<string, unknown>, ownerAccountId: string) => Promise<boolean>;
+    onGroupAllowlistRequest?: (request: DingtalkGroupAllowlistRequest) => Promise<void>;
 }): PersonalBotManager {
     const log = deps.log ?? (() => {});
     const createBridge = deps.createBridge ?? createDingtalkBotBridge;
@@ -485,6 +487,7 @@ export function createPersonalBotManager(deps: {
             origin: deps.origin,
             sessions,
             personal: { ownerAccountId: accountId },
+            onGroupAllowlistRequest: deps.onGroupAllowlistRequest,
             // A stable, id-free prefix: the session file never shows which account a key belongs to beyond the key itself.
             sessionKeyPrefix: `personal:${createHash('sha256').update(accountId).digest('hex').slice(0, 16)}:`,
             sessionTtlMs: () => personalBotStore.sessionTtlMs(accountId),
@@ -544,6 +547,9 @@ export function createPersonalBotManager(deps: {
     return {
         reconcileAccount,
         stopAccount,
+        clearBlockedGroup(accountId, conversationId) {
+            bridges.get(accountId)?.clearBlockedGroup?.(conversationId);
+        },
         async startAll() {
             for (const accountId of personalBotStore.listEnabledAccountIds()) {
                 await reconcileAccount(accountId).catch(() => log('DingTalk personal robot failed to start'));

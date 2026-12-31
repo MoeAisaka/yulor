@@ -1,12 +1,18 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AccessError } from '../policy';
-import { DingtalkConfigError, DingtalkConfigPatchSchema, type DingtalkConfigPatch, type DingtalkConfigView } from './config';
+import {
+    BOT_GROUP_ID_RE, BOT_MAX_ALLOWED_GROUPS, cleanBotGroupName, dingtalkConfigView, updateDingtalkConfig,
+    DingtalkConfigError, DingtalkConfigPatchSchema, type DingtalkConfigPatch, type DingtalkConfigView,
+} from './config';
+import { dingtalkGroupTargetKey, type ApprovalCardActionOutcome, type ApprovalCardManagerDeps } from './approvalCards';
 import { CALLBACK_PATH, type CallbackResult, type DingtalkService } from './service';
 import type { AccountRole } from '../policy';
 import type { AccountDepartmentInfo, DepartmentListEntry } from './departments';
 import {
     PERSONAL_BOT_ADMIN_ONLY_FIELDS,
+    PERSONAL_BOT_MAX_ALLOWED_GROUPS,
+    personalBotStore,
     PersonalBotConfigError,
     PersonalBotConfigPatchSchema,
     PersonalBotGroupsPatchSchema,
@@ -41,6 +47,7 @@ export type DingtalkBotStatus = {
 /** The running robot, when this process hosts one. */
 export type DingtalkBotControl = {
     status: () => DingtalkBotStatus;
+    clearBlockedGroup?: (conversationId: string) => void;
     /** Starts, retunes or stops the robot after a settings change. */
     reconcile: () => void;
     /** Drops the current connection and connects again. */
@@ -61,6 +68,7 @@ type Deps = {
     sessionCookie: (token: string) => string;
     /** Absent when this process does not host the robot: status then reports `stopped`. */
     bot?: DingtalkBotControl;
+    resolveByTargetKey?: (targetKey: string, statusLine: string, actorId: string) => Promise<void>;
     /** Live role of an enabled account (null otherwise); used where co-admins are let in too. */
     accountRole?: (accountId: string) => Promise<AccountRole | null>;
     /** Personal independent robots (v2.10.50). Absent: those routes answer 404. */
@@ -77,12 +85,76 @@ export type PersonalBotRouteDeps = {
     update: (accountId: string, patch: PersonalBotConfigPatch, actorId: string) => { changes: Record<string, unknown> };
     reconcile: (accountId: string) => Promise<void>;
     status: (accountId: string) => Promise<DingtalkBotStatus>;
+    clearBlockedGroup?: (accountId: string, conversationId: string) => void;
     /** False when the robot is not running. */
     reconnect: (accountId: string) => Promise<boolean>;
 };
 export type { AccountDepartmentInfo };
 
 const accountParams = z.object({ accountId: z.string().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/) }).strict();
+
+/** The target comes exclusively from the persisted card, never from the recipient's bot or click payload. */
+export async function executeDingtalkGroupApproval(
+    { record, slot, actor }: Parameters<ApprovalCardManagerDeps['executeAction']>[0],
+    deps: {
+        audit: Deps['audit'];
+        personalAccess: PersonalBotRouteDeps['access'];
+        clearBlockedGroup: (ownerAccountId: string | null, conversationId: string) => void;
+    },
+): Promise<ApprovalCardActionOutcome> {
+    if (actor.role !== 'admin') return { outcome: 'forbidden', statusLine: '仅主管理员可审批群白名单' };
+    const { conversationId, ownerAccountId, conversationTitle } = record.meta;
+    if (record.kind !== 'dingtalk_group' || typeof conversationId !== 'string' || !BOT_GROUP_ID_RE.test(conversationId)
+        || (ownerAccountId !== null && (typeof ownerAccountId !== 'string' || !accountParams.safeParse({ accountId: ownerAccountId }).success))
+        || record.targetKey !== dingtalkGroupTargetKey(ownerAccountId, conversationId)
+        || (slot.action !== 'approve' && slot.action !== 'reject')) {
+        return { outcome: 'unavailable', statusLine: '群审批目标或操作无效' };
+    }
+    if (ownerAccountId !== null) {
+        const access = await deps.personalAccess(ownerAccountId);
+        if (!access?.enabled || access.approvalPending || !access.personalBot) {
+            return { outcome: 'unavailable', statusLine: '个人机器人负责人已停用或失去权限' };
+        }
+        if (record.resolved) return { outcome: 'already_resolved', statusLine: record.resolved.statusLine };
+    }
+    // Keep the read / merge / write synchronous so simultaneous approvals for different groups compose.
+    const current = ownerAccountId === null ? dingtalkConfigView() : personalBotStore.runtime(ownerAccountId, true);
+    if (!current.botActive) {
+        return { outcome: 'unavailable', statusLine: '该机器人已停用，请前往管理后台核对' };
+    }
+    const groups = current.botAllowedGroups;
+    const listed = groups.includes(conversationId);
+    if (listed && current.botAllowGroup) {
+        deps.clearBlockedGroup(ownerAccountId, conversationId);
+        return { outcome: 'already_resolved', statusLine: '本群已开启' };
+    }
+    const approved = slot.action === 'approve';
+    if (approved) {
+        if (!listed && groups.length >= (ownerAccountId === null ? BOT_MAX_ALLOWED_GROUPS : PERSONAL_BOT_MAX_ALLOWED_GROUPS)) {
+            return { outcome: 'retryable_error', statusLine: '群白名单已满，请先在管理后台移除不再使用的群' };
+        }
+        const ids = listed ? groups : [...groups, conversationId];
+        const title = cleanBotGroupName(conversationTitle);
+        const names = title ? { [conversationId]: title } : undefined;
+        if (ownerAccountId === null) {
+            updateDingtalkConfig({ botAllowGroup: true, botAllowedGroups: ids, botAllowedGroupNames: names }, actor.accountId);
+        } else {
+            personalBotStore.update(ownerAccountId, { allowGroup: true, allowedGroupIds: ids, allowedGroupNames: names }, actor.accountId);
+        }
+        deps.clearBlockedGroup(ownerAccountId, conversationId);
+    }
+    try {
+        await deps.audit({
+            actorId: actor.accountId, targetId: ownerAccountId ?? 'dingtalk',
+            action: `dingtalk.group.allowlist.${slot.action}`,
+            after: { channel: 'dingtalk_card', scope: ownerAccountId === null ? 'company' : 'personal', conversationId, ...(approved ? { allowGroup: true } : { muteHours: 24 }) },
+        });
+    } catch {
+        console.warn('[dingtalk] Failed to audit group allowlist decision', slot.action);
+    }
+    return { outcome: 'resolved', statusLine: approved ? '已批准加白并开启群聊' : '暂不开启，24 小时内不再提醒管理员' };
+}
+
 const startBody = z.object({ returnPath: z.string().max(512).optional() }).strict();
 const adminBindBody = z.object({ userId: z.string().min(1).max(128) }).strict();
 // The redirect comes back from DingTalk, which may add parameters of its own: read the ones named here and
@@ -119,6 +191,14 @@ function withResult(returnPath: string, result: string): string {
 }
 
 export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
+    function resolveAddedGroups(owner: string | null, actor: string, before: string[], after: string[], enabledNow: boolean) {
+        for (const id of new Set(after)) {
+            if (!enabledNow && before.includes(id)) continue;
+            if (owner === null) deps.bot?.clearBlockedGroup?.(id);
+            else deps.personalBots?.clearBlockedGroup?.(owner, id);
+            void deps.resolveByTargetKey?.(dingtalkGroupTargetKey(owner, id), '已在管理后台加入群白名单', actor).catch(() => {});
+        }
+    }
     const secure = deps.origin.startsWith('https:');
     const nonceCookie = (value: string, maxAge: number) =>
         `${NONCE_COOKIE}=${value}; Path=${CALLBACK_PATH}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
@@ -177,6 +257,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             const { userId } = await webUser(req);
             await deps.service.assertAdmin(userId);
             const patch = parse(DingtalkConfigPatchSchema, req.body);
+            const before = deps.config.view();
             let result;
             try {
                 result = deps.config.update(patch, userId);
@@ -186,6 +267,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
                 }
                 throw error;
             }
+            resolveAddedGroups(null, userId, before.botAllowedGroups, result.view.botAllowedGroups, !before.botAllowGroup && result.view.botAllowGroup);
             if (Object.keys(result.changes).length) {
                 await deps.audit({ actorId: userId, targetId: 'dingtalk', action: 'dingtalk.config.update', after: result.changes });
             }
@@ -246,9 +328,14 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             }
             return { personalBots, userId, isAdmin };
         };
-        const applyPersonalBotPatch = (personalBots: PersonalBotRouteDeps, accountId: string, patch: PersonalBotConfigPatch, actorId: string) => {
+        const applyPersonalBotPatch = async (personalBots: PersonalBotRouteDeps, accountId: string, patch: PersonalBotConfigPatch, actorId: string) => {
+            const before = patch.allowedGroupIds || patch.allowGroup ? await personalBots.view(accountId) : null;
             try {
-                return personalBots.update(accountId, patch, actorId);
+                const result = personalBots.update(accountId, patch, actorId);
+                if (before) {
+                    resolveAddedGroups(accountId, actorId, before.allowedGroupIds, patch.allowedGroupIds ?? before.allowedGroupIds, !before.allowGroup && patch.allowGroup === true);
+                }
+                return result;
             } catch (error) {
                 if (error instanceof PersonalBotConfigError) throw new AccessError(400, error.code, '开启前需要填写完整的 Client ID 与 App Secret');
                 throw error;
@@ -266,7 +353,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
                 throw new AccessError(403, 'admin_required', '群聊开关与群白名单仅管理员可设置');
             }
             const patch = parse(PersonalBotConfigPatchSchema, req.body);
-            const result = applyPersonalBotPatch(personalBots, userId, patch, userId);
+            const result = await applyPersonalBotPatch(personalBots, userId, patch, userId);
             if (Object.keys(result.changes).length) {
                 await deps.audit({ actorId: userId, targetId: userId, action: 'dingtalk.personal_bot.config.update', after: result.changes });
             }
@@ -302,7 +389,7 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
         scope.put('/v1/lmc/dingtalk/personal-bots/:accountId/groups', { bodyLimit: 32768 }, async (req) => {
             const { personalBots, userId, accountId } = await personalBotAdmin(req);
             const patch = parse(PersonalBotGroupsPatchSchema, req.body);
-            const result = applyPersonalBotPatch(personalBots, accountId, patch, userId);
+            const result = await applyPersonalBotPatch(personalBots, accountId, patch, userId);
             if (Object.keys(result.changes).length) {
                 await deps.audit({ actorId: userId, targetId: accountId, action: 'dingtalk.personal_bot.groups.update', after: result.changes });
             }

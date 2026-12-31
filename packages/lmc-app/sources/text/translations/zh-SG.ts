@@ -5156,7 +5156,7 @@ export const zhSG: TranslationStructure = {
             allowGroup: "允许在群里 @机器人",
             allowGroupHint: "关闭时只回复单聊。群聊中始终不使用个人记忆，也不能访问个人电脑。",
             allowedGroups: "允许的群",
-            allowedGroupsHint: "只有列在这里的群可以使用机器人。",
+            allowedGroupsHint: "只有名单内的群可以使用机器人。其他群首次提及时，会通知主管理员审批。开通后可查阅公开已审报告，也可向公开业务专员派单并在群里接收结果。",
             groupIdPlaceholder: "群会话 ID",
             addGroup: "添加",
             removeGroup: ({ id }: { id: string }) => `移除群 ${id}`,

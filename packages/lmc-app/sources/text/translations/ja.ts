@@ -5156,7 +5156,7 @@ export const ja: TranslationStructure = {
             allowGroup: "グループでの @メンションを許可",
             allowGroupHint: "オフのときはダイレクトメッセージにのみ応答します。グループでは個人のメモリや個人 PC へのアクセスは使われません。",
             allowedGroups: "許可するグループ",
-            allowedGroupsHint: "ここに登録したグループだけがロボットを利用できます。",
+            allowedGroupsHint: "リスト内のグループのみボットを利用できます。ほかのグループでメンションされると、主管理者に承認依頼が届きます。承認後は公開レポートの閲覧や、全社公開の業務担当者への依頼が可能です。",
             groupIdPlaceholder: "グループの会話 ID",
             addGroup: "追加",
             removeGroup: ({ id }: { id: string }) => `グループ ${id} を削除`,
