@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.230` · `Agent 1.2.370`** — Digitale Fachkräfte erhalten beidseitige Ausweise im Format 3:4 und können Ergebnisse an die Zentrale zurückmelden. Auf gemeinsam genutzten Hosts laufen autonome Aufgaben isoliert. Nutzungsberichte weisen die Nutzung von Mitgliedern und digitalen Fachkräften getrennt aus.
+> **`v2.10.231` · `Agent 1.2.371`** — Vorschauen und Profilkarten zeigen das vollständige Banner im Format 15:4. Mitgliedersitzungen lassen sich nach Personen und digitalen Fachkräften filtern. Bei digitalen Fachkräften siehst du Avatar, Personalnummer und zuständige Person. MCP-Tools laden jetzt auch unter Node.js 26 korrekt.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

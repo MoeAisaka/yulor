@@ -42,7 +42,7 @@ process.env.LMC_MCP_IGNORE_ARGV = '1';
 // and macOS including Homebrew symlinks pointing to the same Cellar binary). Avoids spawning a
 // duplicate node + conhost wrapper per Antigravity session and preserves process.ppid directly.
 if (sameBinary(nodeBin, process.execPath)) {
-  process.noDeprecation = true;
+  if (!process.noDeprecation) { try { process.noDeprecation = true; } catch {} }
   import(pathToFileURL(entry).href).catch((err) => {
     try {
       process.stderr.write(`[antigravity-mcp] Fatal: ${err instanceof Error ? err.message : String(err)}\n`);

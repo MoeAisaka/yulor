@@ -4663,7 +4663,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
             });
             void notifySharedSession(runtime.userId, sessionId);
-            const session = await readableSession(runtime.userId, sessionId, runtime.kind);
+            const session = await readableSession(runtime.userId, sessionId, runtime.kind, { includeIdentity: true });
             return { session: sessionResponse(session!) };
         });
         scope.post('/v1/lmc/runtime/:id/authorize', async req => {

@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.230` · `Agent 1.2.370`** — Digital specialists now have two-sided 3:4 badges and can report results back to the hub. Shared hosts isolate autonomous runs. Usage reports show members and digital specialists separately.
+> **`v2.10.231` · `Agent 1.2.371`** — Previews and profile cards show the full 15:4 banner. Filter Member Sessions by people or digital staff and see each specialist’s avatar, badge number, and owner. MCP tools now load correctly on Node.js 26.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

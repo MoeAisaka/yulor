@@ -13,6 +13,8 @@ import { projectPath } from '@/projectPath';
 export const KNOWN_LEGACY_STOCK_AGY_BRIDGE_SHA256 = new Set<string>([
     // Commit 970f5877 (legacy spawnSync wrapper)
     'e0530d9daba606100e79292a1038fa7fe14340334478ba25fec5a1079fa05d73',
+    // 1.2.370 in-process shim, before the Node 26 read-only flag guard
+    'ec8603503eca47bf608ead68e5491266d81089bb33f1bc030100903deb2308e5',
 ]);
 
 export function normalizedScriptSha256(content: Buffer | string): string {

@@ -24,7 +24,10 @@ export function ShopItemPreview({ item, zh, name, avatarUrl, level, compact = fa
     const { theme } = useUnistyles();
     const tint = SHOP_RARITY_PALETTES[item.rarityTag ?? 'common'][theme.dark ? 'dark' : 'light'];
     if (item.kind === 'banner' && isPublicBannerId(item.cosmeticId)) {
-        return <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} height={compact ? 48 : 96} />;
+        // A list thumbnail keeps its fixed strip; a card shows the whole 15:4 picture at any width.
+        return compact
+            ? <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} height={48} />
+            : <ProfileBannerArt bannerId={item.cosmeticId} assetUrl={item.assetUrl} responsive={{ aspectRatio: 15 / 4 }} />;
     }
     const titleLabel = zh ? item.titleZh || item.nameZh : item.titleEn || item.nameEn;
     const compactTitle = compact || titleLabel.length >= 7;

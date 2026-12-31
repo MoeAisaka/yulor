@@ -12,15 +12,19 @@ describe('isolated specialist launch', () => {
         metadata: { path: '/untrusted' }, permissionMode: 'yolo' } as const;
 
     it('binds only the service project, applies shared member tooling, and refuses missing isolation', async () => {
-        const root = mkdtempSync(join(tmpdir(), 'specialist-workspace-'));
+        const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'specialist-workspace-')));
+        const root = join(fixture, 'agent');
         try {
             expect(() => specialistWorkspace(runtime, root, () => false)).toThrow();
             expect(() => specialistWorkspace({ ...runtime, project: 'other' }, root, () => true)).toThrow();
             expect(() => specialistWorkspace({ ...runtime, accountUsername: 'human' }, root, () => true)).toThrow();
-            const managedDirectory = join(realpathSync(root), 'specialists', 'designer');
+            const managedDirectory = join(fixture, 'specialists', 'designer');
             mkdirSync(managedDirectory, { recursive: true });
             expect(specialistWorkspace({ ...runtime, managedDirectory }, root, () => true).projectDir).toBe(managedDirectory);
             expect(() => specialistWorkspace({ ...runtime, managedDirectory: root }, root, () => true)).toThrow();
+            const protectedDirectory = join(root, 'specialists', 'designer');
+            mkdirSync(protectedDirectory, { recursive: true });
+            expect(() => specialistWorkspace({ ...runtime, managedDirectory: protectedDirectory }, root, () => true)).toThrow();
             const alias = join(managedDirectory, '..', 'alias');
             symlinkSync(root, alias, 'dir');
             expect(() => specialistWorkspace({ ...runtime, managedDirectory: alias }, root, () => true)).toThrow();
@@ -45,7 +49,7 @@ describe('isolated specialist launch', () => {
             expect(() => specialistWorkspace(runtime, root, () => true)).toThrow();
         } finally {
             vi.unstubAllEnvs();
-            rmSync(root, { recursive: true, force: true });
+            rmSync(fixture, { recursive: true, force: true });
         }
     });
 });

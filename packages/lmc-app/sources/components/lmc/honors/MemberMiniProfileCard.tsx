@@ -83,7 +83,7 @@ export function MemberMiniProfileCard({ accountId, onClose }: { accountId: strin
         >
             <ScrollView style={{ flexGrow: 0 }} showsVerticalScrollIndicator={Platform.OS !== 'web'}>
                 {member?.equippedBannerId
-                    ? <ProfileBannerArt bannerId={member.equippedBannerId} assetUrl={member.equippedBannerAssetUrl} height={96} />
+                    ? <ProfileBannerArt bannerId={member.equippedBannerId} assetUrl={member.equippedBannerAssetUrl} responsive={{ aspectRatio: 15 / 4 }} />
                     : <View style={{ height: 56, backgroundColor: colors.subtle }} />}
                 <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 10 }}>
                     {member ? (

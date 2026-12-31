@@ -8,7 +8,7 @@ import { log } from "@/utils/log";
 import { randomKeyNaked } from "@/utils/randomKeyNaked";
 import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
-import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
+import { loadSharedSessionGrants, readableSession, sessionListResponse, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
 import { isConfidentialSessionTag } from '@/lmc/access/confidentialSession';
 import { retireChildWorker } from '@/lmc/specialists/workerCleanup';
 import type { RuntimeScope } from '@/lmc/access/runtimeScope';
@@ -117,23 +117,7 @@ export function sessionRoutes(app: Fastify) {
             sharedSessionIds: sharedIds,
             serverTime,
             delta: Boolean(ownSinceDate || sharedSinceDate),
-            sessions: visible.map((v) => ({
-                id: v.id,
-                seq: v.seq,
-                createdAt: v.createdAt.getTime(),
-                updatedAt: v.updatedAt.getTime(),
-                active: v.active,
-                activeAt: v.lastActiveAt.getTime(),
-                metadata: v.metadata,
-                metadataVersion: v.metadataVersion,
-                agentState: v.agentState,
-                agentStateVersion: v.agentStateVersion,
-                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-                projectId: v.projectId,
-                ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
-                lastMessage: null,
-            })),
+            sessions: visible.map(sessionResponse),
         });
     });
 
@@ -164,22 +148,7 @@ export function sessionRoutes(app: Fastify) {
 
         return reply.send({
             sharedSessionIds: sharedIds,
-            sessions: (await visibleSessionRows(userId, request.authKind, sessions, grantsBySessionId)).map((v) => ({
-                id: v.id,
-                seq: v.seq,
-                createdAt: v.createdAt.getTime(),
-                updatedAt: v.updatedAt.getTime(),
-                active: v.active,
-                activeAt: v.lastActiveAt.getTime(),
-                metadata: v.metadata,
-                metadataVersion: v.metadataVersion,
-                agentState: v.agentState,
-                agentStateVersion: v.agentStateVersion,
-                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-                projectId: v.projectId,
-                ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
-            }))
+            sessions: (await visibleSessionRows(userId, request.authKind, sessions, grantsBySessionId)).map(sessionListResponse)
         });
     });
 
@@ -231,22 +200,7 @@ export function sessionRoutes(app: Fastify) {
             where,
             orderBy,
             take: limit + 1, // Fetch one extra to determine if there are more
-            select: {
-                accountId: true,
-                id: true,
-                tag: true,
-                seq: true,
-                createdAt: true,
-                updatedAt: true,
-                metadata: true,
-                metadataVersion: true,
-                agentState: true,
-                agentStateVersion: true,
-                dataEncryptionKey: true,
-                projectId: true,
-                active: true,
-                lastActiveAt: true,
-            }
+            select: SESSION_LIST_SELECT,
         });
 
         // Check if there are more results
@@ -262,22 +216,7 @@ export function sessionRoutes(app: Fastify) {
 
         return reply.send({
             sharedSessionIds: sharedIds,
-            sessions: (await visibleSessionRows(userId, request.authKind, resultSessions, grantsBySessionId)).map((v) => ({
-                id: v.id,
-                seq: v.seq,
-                createdAt: v.createdAt.getTime(),
-                updatedAt: v.updatedAt.getTime(),
-                active: v.active,
-                activeAt: v.lastActiveAt.getTime(),
-                metadata: v.metadata,
-                metadataVersion: v.metadataVersion,
-                agentState: v.agentState,
-                agentStateVersion: v.agentStateVersion,
-                dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-                projectId: v.projectId,
-                ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
-            })),
+            sessions: (await visibleSessionRows(userId, request.authKind, resultSessions, grantsBySessionId)).map(sessionListResponse),
             nextCursor,
             hasNext
         });
@@ -288,7 +227,7 @@ export function sessionRoutes(app: Fastify) {
         schema: { params: z.object({ sessionId: z.string() }) },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
-        const session = await readableSession(request.userId, request.params.sessionId, request.authKind);
+        const session = await readableSession(request.userId, request.params.sessionId, request.authKind, { includeIdentity: true });
         if (!session) return reply.code(404).send({ error: 'Session not found' });
         return { session: sessionResponse(session) };
     });

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.230` · `Agent 1.2.370`** — Los especialistas digitales tienen credenciales de dos caras en formato 3:4 y pueden enviar los resultados al centro de coordinación. Los servidores compartidos aíslan las tareas autónomas. Los informes desglosan el consumo de los miembros y de los especialistas digitales.
+> **`v2.10.231` · `Agent 1.2.371`** — Las vistas previas y las tarjetas de perfil muestran el banner completo en formato 15:4. Filtra las sesiones por personas o especialistas digitales y consulta el avatar, el número de identificación y el responsable de cada especialista. Se corrigió la carga de herramientas MCP en Node.js 26.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

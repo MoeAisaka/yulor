@@ -519,7 +519,7 @@ function RangeControl({ testID, label, value, range, format, disabled, onChange,
     );
 }
 
-/** The top of a member card at its real 360×96, with an avatar over the edge. */
+/** The top of a member card at its real 15:4 (360×96 at full width), with an avatar over the edge. */
 function BannerPreview({ src, copy }: { src: string | null; copy: HonorCopy }) {
     const tokens = useSettingsTokens();
     const own = useOwnTierAvatar();
@@ -527,7 +527,7 @@ function BannerPreview({ src, copy }: { src: string | null; copy: HonorCopy }) {
         <View style={{ gap: 6 }}>
             <Text style={{ ...uiSettingsFont.body, color: tokens.theme.colors.text, ...Typography.default('semiBold') }}>{copy.bannerPreview}</Text>
             <View testID="shop-banner-preview" style={{ width: 360, maxWidth: '100%', borderRadius: 16, borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.theme.colors.surface, overflow: 'hidden' }}>
-                <ProfileBannerArt bannerId="banner:custom_preview" height={96} previewOverride={{ assetSrc: src }} testID="shop-banner-preview-art" />
+                <ProfileBannerArt bannerId="banner:custom_preview" responsive={{ aspectRatio: 15 / 4 }} previewOverride={{ assetSrc: src }} testID="shop-banner-preview-art" />
                 <View style={{ marginTop: -24, paddingHorizontal: 16, paddingBottom: 12, flexDirection: 'row' }}>
                     <View style={{ borderRadius: 999, padding: 2, backgroundColor: tokens.theme.colors.surface }}>
                         <MemberFramedAvatar name={own.fallbackInitial} avatarUrl={own.avatarUrl} size={56} />

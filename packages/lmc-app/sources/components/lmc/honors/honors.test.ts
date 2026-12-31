@@ -260,6 +260,44 @@ describe('per-member custom banner', () => {
     });
 });
 
+describe('15:4 banner sizing', () => {
+    const sizeOf = (tree: any, testID = 'profile-banner') => {
+        const [box] = byId(tree, testID);
+        const { width, aspectRatio, height, minHeight, maxHeight } = box.props.style;
+        return { width, aspectRatio, height, minHeight, maxHeight };
+    };
+    // No fixed or clamped height: any of them would slice the picture at some width.
+    const whole = { width: '100%', aspectRatio: 15 / 4, height: undefined, minHeight: undefined, maxHeight: undefined };
+    const shopBanner = (cosmeticId: string) => ({ kind: 'banner', cosmeticId, assetUrl: '/b.png', nameZh: 'b', nameEn: 'B' }) as any;
+
+    it('keeps the whole picture on the mini card, shop cards and the custom banner preview', () => {
+        for (const bannerId of ['banner:member_custom', 'banner:shop_aurora']) {
+            state.member = { ...member(), equippedBannerId: bannerId, equippedBannerAssetUrl: '/mine.png' };
+            expect(sizeOf(render(React.createElement(MemberMiniProfileCard, { accountId: 'a', onClose: vi.fn() }))), bannerId).toEqual(whole);
+        }
+        for (const id of ['banner:custom_sky', 'banner:shop_aurora']) {
+            expect(sizeOf(render(React.createElement(ShopItemPreview, { item: shopBanner(id), zh: false, name: 'A' }))), id).toEqual(whole);
+        }
+        const myHonors = { highestTierLevel: 2, wallet: { availablePoints: 0 }, cosmetics: { frameId: 'auto', titleId: null, bannerId: null }, customSlots: { titleCost: 1, bannerCost: 1, titleMinLen: 2, titleMaxLen: 6, customTitle: null, customBanner: { assetUrl: '/mine.png', updatedAt: 1 } } };
+        const shop = render(React.createElement(PersonalCustomShop, { kinds: ['banner'], myHonors, zh: false, run: vi.fn(), save: vi.fn(), avatar: { name: 'A' } } as any));
+        expect(sizeOf(shop, 'community-custom-banner-art')).toEqual(whole);
+    });
+
+    it('keeps list thumbnails a fixed strip', () => {
+        const row = render(React.createElement(ShopItemPreview, { item: shopBanner('banner:custom_sky'), zh: false, name: 'A', compact: true }));
+        expect(sizeOf(row)).toEqual({ width: '100%', height: 48, aspectRatio: undefined, minHeight: undefined, maxHeight: undefined });
+    });
+
+    it('states the size and the safe area in both languages', () => {
+        for (const zh of [true, false]) {
+            const hint = honorCopy(zh).imageHintBanner;
+            for (const part of ['1080×288', '15:4', '4 MB', '65%']) expect(hint).toContain(part);
+        }
+        expect(honorCopy(true).imageHintBanner).toContain('安全区');
+        expect(honorCopy(false).imageHintBanner).toContain('middle 65%');
+    });
+});
+
 describe('PersonalCustomShop', () => {
     const honors = (points: number, slots: object = {}, cosmetics: object = {}) => ({
         highestTierLevel: 2,
@@ -380,7 +418,7 @@ describe('PersonalCustomShop', () => {
         expect(spies.buyBanner).not.toHaveBeenCalled();
     });
 
-    it('previews a picked banner at 96 high, then buys it after a second confirmation', async () => {
+    it('previews a picked banner in full, then buys it after a second confirmation', async () => {
         const ui = shop(honors(1000));
         expect(ui.node('community-custom-banner-buy').props.disabled).toBe(true);
         spies.picked = 'size';
@@ -391,7 +429,7 @@ describe('PersonalCustomShop', () => {
         await ui.press('community-custom-banner-pick');
         expect(byId(ui.tree, 'community-custom-banner-error')).toHaveLength(0);
         const art = ui.node('community-custom-banner-art');
-        expect(art.props.style.height).toBe(96);
+        expect(art.props.style).toMatchObject({ width: '100%', aspectRatio: 15 / 4 });
         expect(art.findByType('Image').props.source).toEqual({ uri: 'data:image/png;base64,AAAA' });
         await ui.press('community-custom-banner-buy');
         expect(spies.buyBanner).not.toHaveBeenCalled();
@@ -1098,6 +1136,8 @@ describe('Creative Workshop panels', () => {
             expect(byId(tree, 'workshop-review-raw-bg-shop_item:ws_glow')).toHaveLength(1);
             expect(byId(tree, 'workshop-review-raw-sticker-shop_item:ws_glow')).toHaveLength(1);
             expect(byId(tree, 'workshop-review-banner-shop_item:ws_sky')).toHaveLength(1);
+            const reviewed = byId(tree, 'workshop-review-banner-shop_item:ws_sky')[0].props.style;
+            expect([reviewed.aspectRatio, reviewed.minHeight, reviewed.maxHeight]).toEqual([15 / 4, undefined, undefined]);
             // Tapping raw banner opens full-resolution lightbox with resolved blob URL.
             act(() => byId(tree, 'workshop-review-zoom-banner-shop_item:ws_sky')[0].props.onPress());
             expect(spies.zoomImage).toHaveBeenCalledWith('blob:/v1/lmc/honors/assets/bn.png', 'sky');

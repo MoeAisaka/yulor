@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.230` · `Agent 1.2.370`** — Les spécialistes numériques disposent de badges recto verso au format 3:4 et peuvent transmettre leurs résultats au centre de coordination. Les hôtes partagés isolent les tâches autonomes. Les rapports distinguent la consommation des membres de celle des spécialistes numériques.
+> **`v2.10.231` · `Agent 1.2.371`** — Les aperçus et les fiches de profil affichent la bannière entière au format 15:4. Filtrez les sessions par personne ou spécialiste numérique et consultez l’avatar, le matricule et le responsable de chaque spécialiste. Les outils MCP se chargent désormais correctement sous Node.js 26.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

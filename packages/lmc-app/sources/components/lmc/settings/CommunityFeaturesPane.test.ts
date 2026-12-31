@@ -328,6 +328,8 @@ describe('CommunityFeaturesPane', () => {
         state.store = { ...state.store, myHonors: data };
         const banners = (tree: any) => tree.root.findAll((n: any) => n.type === 'ProfileBannerArt').map((n: any) => [n.props.bannerId, n.props.assetUrl]);
         expect(banners(render())).toEqual([['banner:member_custom', '/mine.png']]);
+        const [hero] = render().root.findAll((n: any) => n.type === 'ProfileBannerArt' && n.props.testID === 'community-hero-banner');
+        expect(hero.props.responsive).toEqual({ aspectRatio: 15 / 4 });
         expect(banners(render('badges'))).toEqual([['banner:member_custom', '/mine.png'], ['banner:member_custom', '/mine.png']]);
     });
 

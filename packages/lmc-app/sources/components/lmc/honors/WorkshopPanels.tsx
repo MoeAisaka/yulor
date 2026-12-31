@@ -156,7 +156,7 @@ function WorkshopReviewInspector({ item, copy, zh, avatar }: {
                     <ProfileBannerArt
                         bannerId={item.cosmeticId}
                         assetUrl={item.assetUrl}
-                        responsive={{ aspectRatio: 15 / 4, minHeight: 96, maxHeight: 200 }}
+                        responsive={{ aspectRatio: 15 / 4 }}
                         testID={`workshop-review-banner-${item.id}`}
                     />
                 </Pressable>

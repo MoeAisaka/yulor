@@ -12,7 +12,7 @@ process.stdin.once('close', markEarlyClose);
 
 // Suppress deprecation chatter in-process instead of re-spawning a duplicate child Node process
 // (which doubled node + conhost processes on Windows and obscured process.ppid for orphan guards).
-process.noDeprecation = true;
+if (!process.noDeprecation) { try { process.noDeprecation = true; } catch {} }
 import('../dist/codex/happyMcpStdioBridge.mjs').catch((err) => {
   try {
     process.stderr.write(`[happy-mcp] Fatal: ${err instanceof Error ? err.message : String(err)}\n`);

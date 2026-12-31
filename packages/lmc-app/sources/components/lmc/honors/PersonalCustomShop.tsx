@@ -347,7 +347,7 @@ function CustomBannerCard({ myHonors, copy, run, save, locked, onBusy, wide, ava
                     <View testID="community-custom-banner-preview" style={{ width: 360, maxWidth: '100%', borderRadius: 14, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, overflow: 'hidden' }}>
                         <ProfileBannerArt
                             bannerId={CUSTOM_MEMBER_BANNER_ID}
-                            height={96}
+                            responsive={{ aspectRatio: 15 / 4 }}
                             assetUrl={currentUrl}
                             previewOverride={image ? { assetSrc: image.src } : undefined}
                             testID="community-custom-banner-art"

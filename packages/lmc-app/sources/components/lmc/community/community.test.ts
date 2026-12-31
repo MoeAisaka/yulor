@@ -254,6 +254,8 @@ describe('community identity', () => {
         const ui = await mount(React.createElement(CommunityAuthorHero, { accountId: 'a', name: 'Ann', department: 'Research', meta: 'now' }));
         expect(ui.all('community-author-department')[0].findByType('Text' as any).props.children).toBe('Research');
         expect(ui.tree.root.findByType('ProfileBannerArt' as any).props).toMatchObject({ bannerId: 'banner:member_custom', assetUrl: '/b.png' });
+        // A height limit would cut the picture's top and bottom on wide screens.
+        expect(ui.tree.root.findByType('ProfileBannerArt' as any).props.responsive).toEqual({ aspectRatio: 15 / 4 });
         expect(ui.tree.root.findByType('HonorTitleBadge' as any).props).toMatchObject({ titleId: 'title:member_custom', label: 'Bard', size: 'sm' });
         expect(ui.tree.root.findAllByType('HonorBadgePill' as any)).toHaveLength(3);
         await ui.press('community-author-hero');

@@ -1,7 +1,8 @@
-import { inspectableSpecialistSessions } from '../specialists/identity';
+import { indexIdentities, inspectableSpecialistSessions } from '../specialists/identity';
 import { isSpecialistServiceUsername } from '../specialists/serviceAccount';
-import { specialistToolApprover } from '../specialists/store';
+import { specialistStore, specialistToolApprover } from '../specialists/store';
 import { db } from '@/storage/db';
+import { memberPolicyStore } from './memberPolicies';
 import { multiAccountEnabled } from './features';
 import { isConfidentialSessionTag } from './confidentialSession';
 
@@ -86,12 +87,71 @@ export async function sharedSessionIds(accountId: string, authKind?: string) {
     return (await loadSharedSessionGrants(accountId, authKind)).sharedIds;
 }
 
+const humanIdentity = {
+    identityKind: 'human' as const, specialistId: null, badgeNumber: null,
+    specialistAvatarUrl: null, ownerDisplayName: null,
+};
+
+/** Enrich only authorized rows. The session/key owner must remain the service
+ * account even when the displayed name belongs to its human operator. */
+async function withSessionIdentities<T extends SessionRow & { shared: boolean }>(
+    rows: T[],
+    viewerAccountId: string,
+    authKind?: string,
+    viewerRoleHint?: string | null,
+) {
+    const tagged = rows.some(row => row.tag?.startsWith('specialist:'));
+    // Service accounts cannot sign in through the web. Ordinary personal
+    // sidebar refreshes need neither the specialist store nor a profile query.
+    if (!rows.length || (!tagged && authKind === 'web' && !rows.some(row => row.shared))) {
+        return rows.map(row => ({ ...row, ...humanIdentity }));
+    }
+
+    const specs = specialistStore.listSpecialists();
+    const byService = new Map(specs.filter(s => s.serviceAccountId).map(s => [s.serviceAccountId, s]));
+    const ids = new Set<string>();
+    for (const row of rows) {
+        const spec = byService.get(row.accountId);
+        if (spec) ids.add(spec.ownerAccountId);
+        if (spec || row.shared || row.tag?.startsWith('specialist:')) ids.add(row.accountId);
+    }
+    if (!ids.size) return rows.map(row => ({ ...row, ...humanIdentity }));
+    if (!viewerRoleHint) ids.add(viewerAccountId);
+    const accounts = await db.account.findMany({
+        where: { id: { in: [...ids] } },
+        select: { id: true, username: true, firstName: true, lastName: true, role: true },
+    });
+    const viewerRole = viewerRoleHint ?? accounts.find(account => account.id === viewerAccountId)?.role ?? null;
+    const canSeeAdminNotes = viewerRole === 'admin' || viewerRole === 'co_admin' || viewerRole === 'executive';
+    const notes = canSeeAdminNotes ? memberPolicyStore.listAdminNotes([...ids]) : {};
+    const identify = indexIdentities(accounts, notes, specs);
+    const identities = new Map(accounts.map(account => [account.id, identify(account).fields]));
+    const byId = new Map(specs.map(spec => [spec.id, spec]));
+    return rows.map(row => {
+        const fields = identities.get(row.accountId) ?? humanIdentity;
+        // Legacy orders ran as the human owner. A caller-supplied tag alone
+        // must never be enough to impersonate a specialist.
+        if (fields.identityKind === 'human' && row.tag?.startsWith('specialist:')) {
+            const run = specialistStore.getRun(row.tag.slice('specialist:'.length));
+            const spec = run?.sessionId === row.id ? byId.get(run.specialistId) : null;
+            if (spec?.ownerAccountId === row.accountId) {
+                return { ...row, identityKind: 'specialist' as const, specialistId: spec.id,
+                    badgeNumber: spec.badgeNumber, ownerDisplayName: fields.ownerDisplayName,
+                    specialistAvatarUrl: spec.avatarFile ? '/v1/lmc/specialists/assets/' + encodeURIComponent(spec.avatarFile) : null };
+            }
+        }
+        const { identityKind, specialistId, badgeNumber, specialistAvatarUrl, ownerDisplayName } = fields;
+        return { ...row, identityKind, specialistId, badgeNumber, specialistAvatarUrl, ownerDisplayName };
+    });
+}
+
 /** Project linkage is private independently of a shared session. */
 export async function visibleSessionRows<T extends SessionRow>(
     accountId: string,
     authKind: string | undefined,
     rows: T[],
     preloadedGrants?: ReadonlyMap<string, SharedSessionGrantEntry>,
+    opts?: { includeIdentity?: boolean },
 ) {
     let grantLookup: ReadonlyMap<string, SharedSessionGrantEntry>;
     if (preloadedGrants) {
@@ -103,7 +163,7 @@ export async function visibleSessionRows<T extends SessionRow>(
     }
     const viewer = authKind === 'web' && rows.some(row => row.tag?.startsWith('specialist:') && grantLookup.has(row.id))
         ? await db.account.findUnique({ where: { id: accountId }, select: { enabled: true, role: true } }) : null;
-    return rows.flatMap(row => {
+    const visible = rows.flatMap(row => {
         if (row.accountId === accountId) return [{ ...row, ownerAccountId: row.accountId, shared: false, canApproveTools: true, accessVersion: 0, accessActions: ['read', 'send', 'stop', 'approve', 'configure'] }];
         if (isConfidentialSessionTag(row.tag)) return [];
         const grant = grantLookup.get(row.id);
@@ -113,18 +173,35 @@ export async function visibleSessionRows<T extends SessionRow>(
                 ? viewer?.enabled === true && specialistToolApprover(row, accountId, viewer.role)
                 : grant.actions.includes('approve'), accessVersion: grant.version, accessActions: grant.actions }];
     });
+    if (opts?.includeIdentity === false) {
+        return visible.map(row => ({ ...row, ...humanIdentity }));
+    }
+    return withSessionIdentities(visible, accountId, authKind, viewer?.enabled ? viewer.role : null);
 }
 
-export async function readableSession(accountId: string, sessionId: string, authKind?: string) {
+export async function readableSession(
+    accountId: string,
+    sessionId: string,
+    authKind?: string,
+    opts?: { includeIdentity?: boolean },
+) {
     const row = await db.session.findUnique({ where: { id: sessionId } });
     if (!row) return null;
-    return (await visibleSessionRows(accountId, authKind, [row]))[0] ?? null;
+    return (await visibleSessionRows(accountId, authKind, [row], undefined, { includeIdentity: opts?.includeIdentity === true }))[0] ?? null;
 }
 
-export function sessionResponse(v: Awaited<ReturnType<typeof readableSession>> & {}) {
+type VisibleSession = NonNullable<Awaited<ReturnType<typeof readableSession>>>;
+
+export function sessionListResponse(v: VisibleSession) {
     return { id: v.id, seq: v.seq, createdAt: v.createdAt.getTime(), updatedAt: v.updatedAt.getTime(),
         active: v.active, activeAt: v.lastActiveAt.getTime(), metadata: v.metadata, metadataVersion: v.metadataVersion,
         agentState: v.agentState, agentStateVersion: v.agentStateVersion,
         dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-        projectId: v.projectId, ownerAccountId: v.ownerAccountId, shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools, lastMessage: null };
+        identityKind: v.identityKind, specialistId: v.specialistId, badgeNumber: v.badgeNumber,
+        specialistAvatarUrl: v.specialistAvatarUrl, ownerDisplayName: v.ownerDisplayName,
+        projectId: v.projectId, ownerAccountId: v.ownerAccountId, shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools };
+}
+
+export function sessionResponse(v: VisibleSession) {
+    return { ...sessionListResponse(v), lastMessage: null };
 }

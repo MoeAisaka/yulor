@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -334,11 +335,16 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
     }
   }, 15_000);
 
-  it('antigravity-mcp.cjs exits with code 0 within 2s when stdin closes after an active tool call to live HTTP server', async () => {
+  it.each([
+    { script: agyBridgeScript, flags: [] },
+    { script: agyBridgeScript, flags: ['--no-warnings', '--no-deprecation'] },
+    { script: happyMcpBin, flags: ['--no-warnings', '--no-deprecation'] },
+  ])('$script $flags initializes, calls a tool and exits cleanly on stdin EOF', async ({ script, flags }) => {
     const shareFile = vi.fn(async () => ({ ok: true }));
     const upstream = await startHappyServer({ sessionId: 'bridge-eof-test', shareFile } as any);
     try {
-      const child = spawn(process.execPath, [agyBridgeScript], {
+      const args = script === happyMcpBin ? ['--url', upstream.url] : [];
+      const child = spawn(process.execPath, [...flags, script, ...args], {
         env: {
           ...process.env,
           LMC_AGY_MCP_MODULE: builtBridgeModule,
@@ -348,18 +354,37 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
-      const waitForId = (id: number) => new Promise<string>((resolveRes, rejectRes) => {
-        let buf = '';
-        const timer = setTimeout(() => rejectRes(new Error(`timeout waiting for id=${id}`)), 5000);
-        const onData = (chunk: Buffer) => {
-          buf += chunk.toString('utf8');
-          if (buf.includes(`"id":${id}`)) {
-            clearTimeout(timer);
-            child.stdout.off('data', onData);
-            resolveRes(buf);
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      const lines = createInterface({ input: child.stdout });
+      const waitForId = (id: number) => new Promise<unknown>((resolveRes, rejectRes) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          lines.off('line', onLine);
+          lines.off('close', onClose);
+        };
+        const onClose = () => {
+          cleanup();
+          rejectRes(new Error(`bridge closed before id=${id}: ${stderr}`));
+        };
+        const onLine = (line: string) => {
+          try {
+            const response = JSON.parse(line);
+            if (response.id !== id) return;
+            cleanup();
+            resolveRes(response);
+          } catch (error) {
+            cleanup();
+            rejectRes(error);
           }
         };
-        child.stdout.on('data', onData);
+        const timer = setTimeout(() => {
+          cleanup();
+          child.stdin.end();
+          rejectRes(new Error(`timeout waiting for id=${id}`));
+        }, 5000);
+        lines.on('line', onLine);
+        lines.once('close', onClose);
       });
 
       const initReady = waitForId(1);
@@ -369,7 +394,9 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
         method: 'initialize',
         params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'probe', version: '1.0' } },
       }) + '\n');
-      await initReady;
+      expect(await initReady).toMatchObject({
+        jsonrpc: '2.0', id: 1, result: { protocolVersion: expect.any(String), capabilities: expect.any(Object) },
+      });
 
       const toolReady = waitForId(2);
       child.stdin.write(JSON.stringify({
@@ -378,12 +405,15 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
         method: 'tools/call',
         params: { name: 'share_file', arguments: { action: 'create', asset_id: 'd686cc94-931b-40a0-b0c9-53c630fab2cf', public_requested: false } },
       }) + '\n');
-      await toolReady;
+      const toolResponse = await toolReady as { error?: unknown; result?: { isError?: boolean } };
+      expect(toolResponse.error).toBeUndefined();
+      expect(toolResponse.result?.isError).not.toBe(true);
+      expect(shareFile).toHaveBeenCalledTimes(1);
 
       const exitResult = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit, rejectExit) => {
         const timer = setTimeout(() => {
           child.kill('SIGKILL');
-          rejectExit(new Error('antigravity-mcp.cjs leaked after stdin EOF with open HTTP MCP client'));
+          rejectExit(new Error('bridge leaked after stdin EOF with open HTTP MCP client'));
         }, 3000);
         child.once('exit', (code, signal) => {
           clearTimeout(timer);
@@ -392,6 +422,7 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
       });
       child.stdin.end();
       const { code, signal } = await exitResult;
+      expect(stderr).not.toContain('TypeError');
       expect(signal).toBeNull();
       expect(code).toBe(0);
     } finally {
