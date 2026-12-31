@@ -162,11 +162,13 @@ function sanitizeRoleProfilePolicyForApply(
 }
 export const accountsService = {
     async me(id: string) {
-        await loadActor(id);
-        const account = await db.account.findUniqueOrThrow({
+        const account = await db.account.findUnique({
             where: { id },
             select: { ...publicAccount, firstName: true, lastName: true },
         });
+        if (!account?.enabled) {
+            throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
+        }
         const displayName = [account.firstName, account.lastName]
             .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
             .join(' ')

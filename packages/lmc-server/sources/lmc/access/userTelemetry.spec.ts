@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     clearSessionTelemetrySample,
     flushUserTrafficLedger,
+    flushUserTrafficLedgerAsync,
     getFleetLiveConcurrencySnapshot,
     getUserTelemetrySnapshot,
     queryAccountRollingTrafficRange,
@@ -295,6 +296,62 @@ describe('userTelemetry', () => {
             resetUserTelemetryForTests();
             expect(queryAccountRollingTrafficRange('u1', probeNow - 24 * hourMs, probeNow, probeNow).totalBytes).toBe(8_100);
             expect(queryAccountRollingTrafficRange('u1', probeNow - hourMs, probeNow, probeNow).totalBytes).toBe(100);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('persists compact numeric tuples asynchronously without losing legacy compatibility or dirty writes', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-async-compact-'));
+        try {
+            process.env.DATA_DIR = dir;
+            resetUserTelemetryForTests();
+            const now = Date.now();
+
+            recordAccountAiTraffic({ accountId: 'u_async', provider: 'openai', machineId: 'm_async', upBytes: 4096, downBytes: 1024, occurredAt: now });
+            recordAccountTraffic({ accountId: 'u_async', rxBytes: 256, txBytes: 512, countRequest: true, now });
+
+            await flushUserTrafficLedgerAsync(now);
+
+            const onDisk = JSON.parse(readFileSync(join(dir, 'lmc-account-traffic.json'), 'utf8'));
+            const secKey = String(Math.floor(now / 1000));
+            expect(Array.isArray(onDisk.fleetSeconds[secKey])).toBe(true);
+            expect(onDisk.fleetSeconds[secKey]).toEqual([4096, 1024, 256, 512, 1]);
+            expect(onDisk.machineSeconds.m_async[secKey]).toEqual([4096, 1024]);
+            expect(onDisk.accountSeconds.u_async[secKey]).toEqual([4096, 1024, 256, 512, 1]);
+
+            // Reload from compact tuple file and verify exact rolling queries
+            resetUserTelemetryForTests();
+            const fleet = queryFleetTrafficRange(now - 60_000, now + 1_000, now + 1_000);
+            expect(fleet.aiUpBytes).toBe(4096);
+            expect(fleet.aiDownBytes).toBe(1024);
+            expect(fleet.syncRxBytes).toBe(256);
+            expect(fleet.syncTxBytes).toBe(512);
+            expect(fleet.requests).toBe(1);
+            expect(fleet.byMachine.m_async.aiTotalBytes).toBe(5120);
+
+            const acct = queryAccountRollingTrafficRange('u_async', now - 60_000, now + 1_000, now + 1_000);
+            expect(acct.totalBytes).toBe(5888);
+
+            // Recording more traffic while an async flush is in flight keeps dirty state and persists cleanly
+            recordAccountAiTraffic({ accountId: 'u_async', provider: 'openai', machineId: 'm_async', upBytes: 100, downBytes: 0, occurredAt: now + 1_000 });
+            const inflight = flushUserTrafficLedgerAsync(now + 1_000);
+            recordAccountAiTraffic({ accountId: 'u_async', provider: 'openai', machineId: 'm_async', upBytes: 200, downBytes: 0, occurredAt: now + 2_000 });
+            await inflight;
+            await flushUserTrafficLedgerAsync(now + 2_000);
+
+            resetUserTelemetryForTests();
+            expect(queryFleetTrafficRange(now - 60_000, now + 5_000, now + 5_000).aiUpBytes).toBe(4396);
+
+            // An interleaved synchronous shutdown flush must NEVER be overwritten by an older in-flight async flush.
+            recordAccountAiTraffic({ accountId: 'u_async', provider: 'openai', machineId: 'm_async', upBytes: 300, downBytes: 0, occurredAt: now + 3_000 });
+            const staleAsync = flushUserTrafficLedgerAsync(now + 3_000);
+            recordAccountAiTraffic({ accountId: 'u_async', provider: 'openai', machineId: 'm_async', upBytes: 400, downBytes: 0, occurredAt: now + 4_000 });
+            flushUserTrafficLedger(now + 4_000);
+            await staleAsync;
+
+            resetUserTelemetryForTests();
+            expect(queryFleetTrafficRange(now - 60_000, now + 10_000, now + 10_000).aiUpBytes).toBe(5096);
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }

@@ -7,6 +7,7 @@ import { initEncrypt } from '@/modules/encrypt';
 import { loadFiles } from '@/storage/files';
 import { startTimeout } from '@/app/presence/timeout';
 import { activityCache } from '@/app/presence/sessionCache';
+import { flushUserTrafficLedger } from './access/userTelemetry';
 import { startDatabaseMetricsUpdater } from '@/app/monitoring/metrics2';
 import { awaitShutdown, onShutdown } from '@/utils/shutdown';
 
@@ -16,6 +17,7 @@ process.env.HANDY_MASTER_SECRET=process.env.LMC_MASTER_KEY;
 await db.$connect();await initEncrypt();await loadFiles();
 onShutdown('lmc-db',()=>db.$disconnect());
 onShutdown('lmc-activity',async()=>activityCache.shutdown());
+onShutdown('lmc-user-telemetry',async()=>{flushUserTrafficLedger();});
 // Loopback by default: bare-metal centers stay behind the operator's reverse
 // proxy. In a container there is no loopback to share, so compose sets this to
 // 0.0.0.0 and publishes the port on the host's loopback instead.

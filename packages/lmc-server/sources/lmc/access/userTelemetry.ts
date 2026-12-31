@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -97,15 +98,18 @@ interface MinuteFleetTrafficBucket {
     requests: number;
 }
 
+type CompactMachineTrafficTuple = [number, number];
+type CompactMinuteFleetTuple = [number, number, number, number, number];
+
 interface StoredTrafficLedgerFile {
     schemaVersion: 1;
     accounts: Record<string, Record<string, HourlyAccountTrafficBucket>>;
     machines?: Record<string, Record<string, HourlyMachineTrafficBucket>>;
     fineRingStartedAtMs?: number | null;
     accountFineRingStartedAtMs?: number | null;
-    fleetSeconds?: Record<string, MinuteFleetTrafficBucket>;
-    machineSeconds?: Record<string, Record<string, HourlyMachineTrafficBucket>>;
-    accountSeconds?: Record<string, Record<string, MinuteFleetTrafficBucket>>;
+    fleetSeconds?: Record<string, MinuteFleetTrafficBucket | CompactMinuteFleetTuple>;
+    machineSeconds?: Record<string, Record<string, HourlyMachineTrafficBucket | CompactMachineTrafficTuple>>;
+    accountSeconds?: Record<string, Record<string, MinuteFleetTrafficBucket | CompactMinuteFleetTuple>>;
 }
 
 const SESSION_MEMORY_TTL_MS = 120_000;
@@ -113,7 +117,7 @@ const REQUEST_WINDOW_MS = 24 * 3600_000;
 const MAX_TIMESTAMPS_PER_USER = 5000;
 const TRAFFIC_RETENTION_HOURS = 45 * 24;
 const SECOND_RING_RETENTION_SECONDS = 25 * 3600 + 60;
-const FLUSH_DEBOUNCE_MS = 10_000;
+const FLUSH_DEBOUNCE_MS = 60_000;
 const MAX_SINGLE_TRAFFIC_DELTA = 100 * 1024 * 1024 * 1024; // 100 GB sanity bound
 
 interface AccountTelemetryBucket {
@@ -139,7 +143,46 @@ let loadedLegacyHourlyWithoutAccountFineRing = false;
 
 let loadedLedgerPath: string | null = null;
 let ledgerDirty = false;
+let dirtyVersion = 0;
+let flushGeneration = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let asyncFlushInFlight: Promise<void> | null = null;
+
+function parseStoredMinuteFleetBucket(raw: unknown): MinuteFleetTrafficBucket | null {
+    if (Array.isArray(raw)) {
+        const b: MinuteFleetTrafficBucket = {
+            aiUpBytes: safeNonNegInt(raw[0]),
+            aiDownBytes: safeNonNegInt(raw[1]),
+            syncRxBytes: safeNonNegInt(raw[2]),
+            syncTxBytes: safeNonNegInt(raw[3]),
+            requests: safeNonNegInt(raw[4]),
+        };
+        return (b.aiUpBytes || b.aiDownBytes || b.syncRxBytes || b.syncTxBytes || b.requests) ? b : null;
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    const b: MinuteFleetTrafficBucket = {
+        aiUpBytes: safeNonNegInt(rec.aiUpBytes),
+        aiDownBytes: safeNonNegInt(rec.aiDownBytes),
+        syncRxBytes: safeNonNegInt(rec.syncRxBytes),
+        syncTxBytes: safeNonNegInt(rec.syncTxBytes),
+        requests: safeNonNegInt(rec.requests),
+    };
+    return (b.aiUpBytes || b.aiDownBytes || b.syncRxBytes || b.syncTxBytes || b.requests) ? b : null;
+}
+
+function parseStoredMachineBucket(raw: unknown): HourlyMachineTrafficBucket | null {
+    if (Array.isArray(raw)) {
+        const up = safeNonNegInt(raw[0]);
+        const down = safeNonNegInt(raw[1]);
+        return (up > 0 || down > 0) ? { aiUpBytes: up, aiDownBytes: down } : null;
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    const up = safeNonNegInt(rec.aiUpBytes);
+    const down = safeNonNegInt(rec.aiDownBytes);
+    return (up > 0 || down > 0) ? { aiUpBytes: up, aiDownBytes: down } : null;
+}
 
 function resolveLedgerPath(): string | null {
     const explicitDataDir = process.env.DATA_DIR?.trim();
@@ -204,6 +247,7 @@ function ensureLedgerLoaded(): void {
         clearTimeout(flushTimer);
         flushTimer = null;
     }
+    flushGeneration += 1;
     hourlyLedger.clear();
     machineHourlyLedger.clear();
     fleetSecondTraffic.clear();
@@ -214,6 +258,7 @@ function ensureLedgerLoaded(): void {
     accountFineRingStartedAtMs = null;
     loadedLegacyHourlyWithoutAccountFineRing = false;
     ledgerDirty = false;
+    dirtyVersion = 0;
     loadedLedgerPath = targetPath;
     if (!targetPath || !existsSync(targetPath)) return;
     try {
@@ -254,18 +299,9 @@ function ensureLedgerLoaded(): void {
         if (raw.fleetSeconds && typeof raw.fleetSeconds === 'object') {
             for (const [secStr, rawBucket] of Object.entries(raw.fleetSeconds)) {
                 const secEpoch = Number(secStr);
-                if (!Number.isInteger(secEpoch) || secEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
-                const rec = rawBucket as unknown as Record<string, unknown>;
-                const b: MinuteFleetTrafficBucket = {
-                    aiUpBytes: safeNonNegInt(rec.aiUpBytes),
-                    aiDownBytes: safeNonNegInt(rec.aiDownBytes),
-                    syncRxBytes: safeNonNegInt(rec.syncRxBytes),
-                    syncTxBytes: safeNonNegInt(rec.syncTxBytes),
-                    requests: safeNonNegInt(rec.requests),
-                };
-                if (b.aiUpBytes || b.aiDownBytes || b.syncRxBytes || b.syncTxBytes || b.requests) {
-                    fleetSecondTraffic.set(secEpoch, b);
-                }
+                if (!Number.isInteger(secEpoch) || secEpoch <= 0) continue;
+                const b = parseStoredMinuteFleetBucket(rawBucket);
+                if (b) fleetSecondTraffic.set(secEpoch, b);
             }
         }
         if (raw.machineSeconds && typeof raw.machineSeconds === 'object') {
@@ -274,13 +310,9 @@ function ensureLedgerLoaded(): void {
                 const mMap = new Map<number, HourlyMachineTrafficBucket>();
                 for (const [secStr, rawBucket] of Object.entries(secsObj)) {
                     const secEpoch = Number(secStr);
-                    if (!Number.isInteger(secEpoch) || secEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
-                    const rec = rawBucket as unknown as Record<string, unknown>;
-                    const up = safeNonNegInt(rec.aiUpBytes);
-                    const down = safeNonNegInt(rec.aiDownBytes);
-                    if (up > 0 || down > 0) {
-                        mMap.set(secEpoch, { aiUpBytes: up, aiDownBytes: down });
-                    }
+                    if (!Number.isInteger(secEpoch) || secEpoch <= 0) continue;
+                    const b = parseStoredMachineBucket(rawBucket);
+                    if (b) mMap.set(secEpoch, b);
                 }
                 if (mMap.size > 0) {
                     machineSecondTraffic.set(machineId, mMap);
@@ -293,18 +325,9 @@ function ensureLedgerLoaded(): void {
                 const aMap = new Map<number, MinuteFleetTrafficBucket>();
                 for (const [secStr, rawBucket] of Object.entries(secsObj)) {
                     const secEpoch = Number(secStr);
-                    if (!Number.isInteger(secEpoch) || secEpoch <= 0 || !rawBucket || typeof rawBucket !== 'object') continue;
-                    const rec = rawBucket as unknown as Record<string, unknown>;
-                    const b: MinuteFleetTrafficBucket = {
-                        aiUpBytes: safeNonNegInt(rec.aiUpBytes),
-                        aiDownBytes: safeNonNegInt(rec.aiDownBytes),
-                        syncRxBytes: safeNonNegInt(rec.syncRxBytes),
-                        syncTxBytes: safeNonNegInt(rec.syncTxBytes),
-                        requests: safeNonNegInt(rec.requests),
-                    };
-                    if (b.aiUpBytes || b.aiDownBytes || b.syncRxBytes || b.syncTxBytes || b.requests) {
-                        aMap.set(secEpoch, b);
-                    }
+                    if (!Number.isInteger(secEpoch) || secEpoch <= 0) continue;
+                    const b = parseStoredMinuteFleetBucket(rawBucket);
+                    if (b) aMap.set(secEpoch, b);
                 }
                 if (aMap.size > 0) {
                     accountSecondTraffic.set(accountId, aMap);
@@ -474,14 +497,7 @@ function getMachineHourlyBucket(machineId: string, now: number): HourlyMachineTr
     return bucket;
 }
 
-export function flushUserTrafficLedger(now = Date.now()): void {
-    ensureLedgerLoaded();
-    if (flushTimer) {
-        clearTimeout(flushTimer);
-        flushTimer = null;
-    }
-    const targetPath = loadedLedgerPath;
-    if (!targetPath || !ledgerDirty) return;
+function buildSerializedLedgerPayload(now: number): StoredTrafficLedgerFile {
     pruneOldHourlyBuckets(now);
     pruneMinuteRings(now);
 
@@ -505,15 +521,23 @@ export function flushUserTrafficLedger(now = Date.now()): void {
             machines[machineId] = serializedHours;
         }
     }
+    // Persist per-second ring entries as compact numeric tuples (~5x smaller JSON on disk)
+    // while keeping full backwards-compatible parsing of legacy object entries on load.
     const fleetSeconds: NonNullable<StoredTrafficLedgerFile['fleetSeconds']> = {};
     for (const [secEpoch, bucket] of fleetSecondTraffic) {
-        fleetSeconds[String(secEpoch)] = bucket;
+        fleetSeconds[String(secEpoch)] = [
+            bucket.aiUpBytes,
+            bucket.aiDownBytes,
+            bucket.syncRxBytes,
+            bucket.syncTxBytes,
+            bucket.requests,
+        ];
     }
     const machineSeconds: NonNullable<StoredTrafficLedgerFile['machineSeconds']> = {};
     for (const [machineId, secs] of machineSecondTraffic) {
-        const serializedSecs: Record<string, HourlyMachineTrafficBucket> = {};
+        const serializedSecs: Record<string, CompactMachineTrafficTuple> = {};
         for (const [secEpoch, bucket] of secs) {
-            serializedSecs[String(secEpoch)] = bucket;
+            serializedSecs[String(secEpoch)] = [bucket.aiUpBytes, bucket.aiDownBytes];
         }
         if (Object.keys(serializedSecs).length > 0) {
             machineSeconds[machineId] = serializedSecs;
@@ -521,15 +545,21 @@ export function flushUserTrafficLedger(now = Date.now()): void {
     }
     const accountSeconds: NonNullable<StoredTrafficLedgerFile['accountSeconds']> = {};
     for (const [accountId, secs] of accountSecondTraffic) {
-        const serializedSecs: Record<string, MinuteFleetTrafficBucket> = {};
+        const serializedSecs: Record<string, CompactMinuteFleetTuple> = {};
         for (const [secEpoch, bucket] of secs) {
-            serializedSecs[String(secEpoch)] = bucket;
+            serializedSecs[String(secEpoch)] = [
+                bucket.aiUpBytes,
+                bucket.aiDownBytes,
+                bucket.syncRxBytes,
+                bucket.syncTxBytes,
+                bucket.requests,
+            ];
         }
         if (Object.keys(serializedSecs).length > 0) {
             accountSeconds[accountId] = serializedSecs;
         }
     }
-    const payload: StoredTrafficLedgerFile = {
+    return {
         schemaVersion: 1,
         accounts,
         ...(Object.keys(machines).length > 0 ? { machines } : {}),
@@ -539,10 +569,78 @@ export function flushUserTrafficLedger(now = Date.now()): void {
         ...(Object.keys(machineSeconds).length > 0 ? { machineSeconds } : {}),
         ...(Object.keys(accountSeconds).length > 0 ? { accountSeconds } : {}),
     };
+}
+
+function armFlushTimer(): void {
+    if (!loadedLedgerPath || flushTimer || asyncFlushInFlight || !ledgerDirty) return;
+    flushTimer = setTimeout(() => {
+        flushTimer = null;
+        void flushUserTrafficLedgerAsync();
+    }, FLUSH_DEBOUNCE_MS);
+    flushTimer.unref?.();
+}
+
+export function flushUserTrafficLedgerAsync(now = Date.now()): Promise<void> {
+    ensureLedgerLoaded();
+    if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+    }
+    if (asyncFlushInFlight) return asyncFlushInFlight;
+    const targetPath = loadedLedgerPath;
+    if (!targetPath || !ledgerDirty) return Promise.resolve();
+
+    const startGen = flushGeneration;
+    const writtenVersion = dirtyVersion;
+    const serialized = JSON.stringify(buildSerializedLedgerPayload(now));
+    const tmp = `${targetPath}.${randomUUID()}.tmp`;
+
+    let task!: Promise<void>;
+    task = (async () => {
+        try {
+            if (flushGeneration !== startGen || loadedLedgerPath !== targetPath) return;
+            await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+            if (flushGeneration !== startGen || loadedLedgerPath !== targetPath) return;
+            await writeFile(tmp, serialized, { mode: 0o600, flag: 'wx' });
+            // Check generation and commit rename synchronously in the same event-loop turn so an
+            // interleaved synchronous shutdown flush can never be overwritten by an older snapshot.
+            if (flushGeneration !== startGen || loadedLedgerPath !== targetPath) return;
+            renameSync(tmp, targetPath);
+            if (flushGeneration === startGen && dirtyVersion === writtenVersion) {
+                ledgerDirty = false;
+            }
+        } catch {
+            // Best-effort disk write; keep dirty so next flush retries.
+        } finally {
+            try { await unlink(tmp); } catch { /* ignore */ }
+            if (asyncFlushInFlight === task) {
+                asyncFlushInFlight = null;
+            }
+            if (ledgerDirty && loadedLedgerPath) {
+                armFlushTimer();
+            }
+        }
+    })();
+
+    asyncFlushInFlight = task;
+    return task;
+}
+
+export function flushUserTrafficLedger(now = Date.now()): void {
+    ensureLedgerLoaded();
+    if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+    }
+    const targetPath = loadedLedgerPath;
+    if (!targetPath || !ledgerDirty) return;
+    // Invalidate any in-flight background async flush so it cannot overwrite this newer sync flush.
+    flushGeneration += 1;
+    const serialized = JSON.stringify(buildSerializedLedgerPayload(now));
     const tmp = `${targetPath}.${randomUUID()}.tmp`;
     try {
         mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
-        writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600, flag: 'wx' });
+        writeFileSync(tmp, serialized, { mode: 0o600, flag: 'wx' });
         renameSync(tmp, targetPath);
         ledgerDirty = false;
     } catch {
@@ -555,13 +653,9 @@ export function flushUserTrafficLedger(now = Date.now()): void {
 }
 
 function scheduleLedgerFlush(): void {
+    dirtyVersion += 1;
     ledgerDirty = true;
-    if (!loadedLedgerPath || flushTimer) return;
-    flushTimer = setTimeout(() => {
-        flushTimer = null;
-        flushUserTrafficLedger();
-    }, FLUSH_DEBOUNCE_MS);
-    flushTimer.unref?.();
+    armFlushTimer();
 }
 
 function getHourlyBucket(accountId: string, now: number): HourlyAccountTrafficBucket {
@@ -1399,6 +1493,7 @@ export function resetUserTelemetryForTests(): void {
         clearTimeout(flushTimer);
         flushTimer = null;
     }
+    flushGeneration += 1;
     sessionMemory.clear();
     sessionActivity.clear();
     accountBuckets.clear();
@@ -1413,4 +1508,5 @@ export function resetUserTelemetryForTests(): void {
     loadedLegacyHourlyWithoutAccountFineRing = false;
     loadedLedgerPath = null;
     ledgerDirty = false;
+    dirtyVersion = 0;
 }

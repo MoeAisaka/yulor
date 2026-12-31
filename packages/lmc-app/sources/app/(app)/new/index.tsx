@@ -106,7 +106,7 @@ import { supportsAntigravityProtocol, ANTIGRAVITY_UPGRADE_MESSAGE } from '@/sync
 import { isRunningOnMac } from '@/utils/platform';
 import { getNewSessionSidebarLayout } from '@/utils/newSessionSidebarLayout';
 import { useAccountQuota } from '@/sync/useAccountQuota';
-import { refreshAdminSharingOverview, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { refreshAdminSharingOverviewIfStale, useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { filterEffortsByPolicy, filterEnginesForInteractive, filterModelsByPolicy, isEffortAllowedByPolicy, isFastModeAllowedByPolicy } from '@/utils/lmc/memberModelPolicy';
 import { filterAgentsBySignIn, useDeviceEngineStatuses } from '@/sync/deviceEngineReadiness';
 import { formatMachineQuotaHint, type QuotaProviderEngine } from '@/sync/quotaDisplay';
@@ -618,7 +618,7 @@ function NewSessionScreen() {
     // recent admin permission changes take effect immediately without a manual reload.
     React.useEffect(() => {
         void sync.refreshMachines().catch(() => {});
-        refreshAdminSharingOverview(true);
+        refreshAdminSharingOverviewIfStale(5_000);
     }, []);
 
     // Real data sources (merge owned machines + executable shared devices so members get the identical New Session experience)

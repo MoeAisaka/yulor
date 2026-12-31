@@ -297,4 +297,101 @@ describe('adminSharingOverview', () => {
         expect(seen[seen.length - 1]).toEqual({ username: 'sso_user', displayName: 'Alex Rivera' });
         await act(async () => tree.unmount());
     });
+
+    it('coalesces concurrent mount/stale refreshes onto one in-flight fetch and uses a single visibilitychange listener', async () => {
+        const addedListeners: Array<() => void> = [];
+        const removedListeners: Array<() => void> = [];
+        const prevDoc = (globalThis as any).document;
+        (globalThis as any).document = {
+            visibilityState: 'visible',
+            addEventListener: (_type: string, fn: () => void) => { addedListeners.push(fn); },
+            removeEventListener: (_type: string, fn: () => void) => { removedListeners.push(fn); },
+        };
+        try {
+            let resolveMe!: (val: unknown) => void;
+            accountMeMock.mockImplementation(() => new Promise((resolve) => { resolveMe = resolve; }));
+            accountDirectoryMock.mockResolvedValue({ accounts: [{ id: 'm-1', username: 'alice' }] });
+
+            function Consumer() {
+                useCurrentLmcAccount();
+                return null;
+            }
+
+            let tree: any;
+            await act(async () => {
+                tree = create(React.createElement(React.Fragment, null,
+                    React.createElement(Consumer),
+                    React.createElement(Consumer),
+                    React.createElement(Consumer),
+                    React.createElement(Consumer),
+                ));
+            });
+
+            // All 4 concurrent mounts must coalesce into ONE /accounts/me call and ONE visibility listener.
+            expect(accountMeMock).toHaveBeenCalledTimes(1);
+            expect(addedListeners).toHaveLength(1);
+
+            // Firing visibilitychange while in-flight must also coalesce instead of cancelling/restarting.
+            addedListeners[0]();
+            refreshAdminSharingOverviewIfStale(0);
+            expect(accountMeMock).toHaveBeenCalledTimes(1);
+
+            resolveMe({
+                account: { id: 'm-1', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+            });
+            listManagedResourcesMock.mockResolvedValue({ resources: [] });
+            await act(async () => { await flushMicrotasks(); });
+
+            expect(getAdminSharingOverviewSnapshot().loaded).toBe(true);
+            expect(getAdminSharingOverviewSnapshot().isAdmin).toBe(true);
+            expect(accountMeMock).toHaveBeenCalledTimes(1);
+            expect(accountDirectoryMock).toHaveBeenCalledTimes(1);
+
+            // Start an in-flight refresh for tok-admin, then switch to tok-other BEFORE it resolves:
+            // old admin state must clear immediately and late resolution of tok-admin must NOT overwrite tok-other.
+            let resolveStaleAdmin!: (val: unknown) => void;
+            let resolveNewMember!: (val: unknown) => void;
+            accountMeMock
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveStaleAdmin = resolve; }))
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveNewMember = resolve; }));
+
+            refreshAdminSharingOverview(true);
+            expect(accountMeMock).toHaveBeenCalledTimes(2);
+
+            getCredentialsMock.mockReturnValue({ token: 'tok-other', secret: 'sec' });
+            await act(async () => { refreshAdminSharingOverviewIfStale(60_000); });
+            expect(accountMeMock).toHaveBeenCalledTimes(3);
+            expect(getAdminSharingOverviewSnapshot().loaded).toBe(false);
+            expect(getAdminSharingOverviewSnapshot().isAdmin).toBe(false);
+
+            resolveNewMember({
+                account: { id: 'm-2', username: 'bob', role: 'member', enabled: true, accessVersion: 1 },
+            });
+            await act(async () => { await flushMicrotasks(); });
+            expect(getAdminSharingOverviewSnapshot().accountUsername).toBe('bob');
+            expect(getAdminSharingOverviewSnapshot().isAdmin).toBe(false);
+
+            // Late resolution of the superseded tok-admin request must be ignored cleanly.
+            resolveStaleAdmin({
+                account: { id: 'm-1', username: 'alice', role: 'admin', enabled: true, accessVersion: 1 },
+            });
+            await act(async () => { await flushMicrotasks(); });
+            expect(getAdminSharingOverviewSnapshot().accountUsername).toBe('bob');
+            expect(getAdminSharingOverviewSnapshot().isAdmin).toBe(false);
+
+            // Switching to a third token whose fetch fails must leave state cleared (never retain bob/admin).
+            accountMeMock.mockRejectedValueOnce(new Error('offline'));
+            getCredentialsMock.mockReturnValue({ token: 'tok-third', secret: 'sec' });
+            await act(async () => { refreshAdminSharingOverviewIfStale(60_000); });
+            expect(getAdminSharingOverviewSnapshot().loaded).toBe(false);
+            await act(async () => { await flushMicrotasks(); });
+            expect(getAdminSharingOverviewSnapshot().loaded).toBe(false);
+            expect(getAdminSharingOverviewSnapshot().accountUsername).toBeNull();
+
+            await act(async () => tree.unmount());
+            expect(removedListeners).toHaveLength(1);
+        } finally {
+            (globalThis as any).document = prevDoc;
+        }
+    });
 });

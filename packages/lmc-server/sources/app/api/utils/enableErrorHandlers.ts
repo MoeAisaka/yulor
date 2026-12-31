@@ -8,15 +8,27 @@ export interface EnableErrorHandlersOptions {
 }
 
 export function resolveErrorStatusCode(replyStatusCode: number, errorStatusCode?: number): number {
-    if (errorStatusCode) return errorStatusCode;
+    if (errorStatusCode && errorStatusCode >= 400) return errorStatusCode;
     return replyStatusCode >= 400 ? replyStatusCode : 500;
+}
+
+export function extractErrorStatusCode(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const candidate = error as { statusCode?: unknown; status?: unknown };
+    if (typeof candidate.statusCode === 'number' && Number.isFinite(candidate.statusCode) && candidate.statusCode >= 400) {
+        return Math.trunc(candidate.statusCode);
+    }
+    if (typeof candidate.status === 'number' && Number.isFinite(candidate.status) && candidate.status >= 400) {
+        return Math.trunc(candidate.status);
+    }
+    return undefined;
 }
 
 export function enableErrorHandlers(app: Fastify, options: EnableErrorHandlersOptions = {}) {
     // Global error handler
     app.setErrorHandler(async (error: FastifyError, request, reply) => {
         // Return appropriate error response
-        const statusCode = error.statusCode || 500;
+        const statusCode = extractErrorStatusCode(error) || 500;
 
         if (statusCode >= 500) {
             // Internal server errors - don't expose details
@@ -48,7 +60,7 @@ export function enableErrorHandlers(app: Fastify, options: EnableErrorHandlersOp
         const method = request.method;
         const route = request.routeOptions?.url || '<unmatched>';
         const durationMs = Date.now() - (request.startTime || Date.now());
-        const statusCode = resolveErrorStatusCode(reply.statusCode, error.statusCode);
+        const statusCode = resolveErrorStatusCode(reply.statusCode, extractErrorStatusCode(error));
         const txTimeout = isTransactionTimeout(error);
 
         recordProductionError(error);

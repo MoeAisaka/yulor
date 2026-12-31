@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -597,5 +597,47 @@ describe('memberPolicies', () => {
         expect(fullyCorruptMember.teamLiaisonEnabled).toBe(false);
         expect(fullyCorruptMember.clusterAccess.enabled).toBe(false);
         expect(() => memberPolicyStore.setAdminNote('acct_other', 'should fail', 'acct_admin')).toThrow();
+    });
+
+    it('isolates cached policy reads from caller mutations and refreshes when modified externally', () => {
+        memberPolicyStore.set('acct_cache', {
+            promptReviewLevel: 'none',
+            modelPolicy: {
+                allowedModels: { claude: ['claude-sonnet-4-6'] },
+                allowFastMode: true,
+            },
+        }, 'acct_admin');
+
+        const first = memberPolicyStore.get('acct_cache');
+        expect(first?.modelPolicy?.allowedModels?.claude).toEqual(['claude-sonnet-4-6']);
+        // Mutating a returned copy must NEVER corrupt the in-memory cache.
+        first!.modelPolicy!.allowedModels!.claude!.push('tampered-model');
+        expect(memberPolicyStore.get('acct_cache')?.modelPolicy?.allowedModels?.claude).toEqual(['claude-sonnet-4-6']);
+
+        // External disk modification must invalidate the stat-keyed cache.
+        const storeFile = join(tempDir, 'lmc-member-policies.json');
+        const raw = JSON.parse(readFileSync(storeFile, 'utf8'));
+        raw.accounts.acct_cache.adminNote = 'external-update';
+        writeFileSync(storeFile, JSON.stringify(raw, null, 2));
+        expect(memberPolicyStore.getAdminNote('acct_cache')).toBe('external-update');
+
+        // Same-size external atomic replacement with preserved mtime MUST invalidate pending approval cache too.
+        const baseA = JSON.stringify({ schemaVersion: 1, accounts: { acct_a: { approvalPending: false } } });
+        const baseB = JSON.stringify({ schemaVersion: 1, accounts: { acct_a: { approvalPending: true } } }).padEnd(baseA.length, ' ');
+        expect(baseA.length).toBe(baseB.length);
+        writeFileSync(storeFile, baseA, 'utf8');
+        const origStat = statSync(storeFile);
+        expect(memberPolicyStore.isApprovalPending('acct_a')).toBe(false);
+
+        const tmpReplace = `${storeFile}.replace`;
+        writeFileSync(tmpReplace, baseB, 'utf8');
+        utimesSync(tmpReplace, origStat.atime, origStat.mtime);
+        renameSync(tmpReplace, storeFile);
+        expect(memberPolicyStore.isApprovalPending('acct_a')).toBe(true);
+
+        // Unexpected disappearance of an already-observed policy store must fail CLOSED instead of open.
+        unlinkSync(storeFile);
+        expect(memberPolicyStore.isApprovalPending('acct_a')).toBe(true);
+        expect(resolveEffectiveMemberPolicy('acct_a', 'member').modelPolicy.allowFastMode).toBe(false);
     });
 });

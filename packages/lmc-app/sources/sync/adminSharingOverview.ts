@@ -80,15 +80,40 @@ const EMPTY_STATE: AdminSharingOverviewState = {
     outboundGrantsBySessionId: {},
 };
 
-const DEFAULT_STALE_MS = 15_000;
+const DEFAULT_STALE_MS = 60_000;
+const SESSION_COUNT_REFRESH_STALE_MS = 15_000;
 
 let state: AdminSharingOverviewState = EMPTY_STATE;
+let activeToken: string | null = null;
 let loadedToken: string | null = null;
 let resourcesLoaded = false;
 let lastFetchedAt = 0;
 let generation = 0;
 let inFlight: Promise<void> | null = null;
+let inFlightToken: string | null = null;
 const listeners = new Set<() => void>();
+let visibilityListenerTarget: Pick<Document, 'addEventListener' | 'removeEventListener'> | null = null;
+
+function handleVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        refreshAdminSharingOverviewIfStale(DEFAULT_STALE_MS);
+    }
+}
+
+function attachVisibilityListenerIfNeeded(): void {
+    if (visibilityListenerTarget) return;
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    visibilityListenerTarget = document;
+}
+
+function detachVisibilityListenerIfUnused(): void {
+    if (!visibilityListenerTarget || listeners.size > 0) return;
+    if (typeof visibilityListenerTarget.removeEventListener === 'function') {
+        visibilityListenerTarget.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    visibilityListenerTarget = null;
+}
 
 function emit() {
     setAccountPolicyContext({ memberPolicy: state.effectivePolicy, accountRole: state.accountRole });
@@ -97,8 +122,10 @@ function emit() {
 
 function subscribe(listener: () => void): () => void {
     listeners.add(listener);
+    attachVisibilityListenerIfNeeded();
     return () => {
         listeners.delete(listener);
+        detachVisibilityListenerIfUnused();
     };
 }
 
@@ -218,24 +245,45 @@ async function fetchOverview(token: string, expectedGen: number): Promise<void> 
 export function refreshAdminSharingOverview(force = false): void {
     const token = sync.getCredentials()?.token ?? null;
     if (!token) {
-        if (state !== EMPTY_STATE || loadedToken !== null) {
+        if (state !== EMPTY_STATE || activeToken !== null || loadedToken !== null || inFlight !== null) {
             generation += 1;
+            activeToken = null;
             loadedToken = null;
             resourcesLoaded = false;
             lastFetchedAt = 0;
             inFlight = null;
+            inFlightToken = null;
             state = EMPTY_STATE;
             emit();
         }
         return;
     }
-    if (!force && loadedToken === token && resourcesLoaded) return;
-    if (!force && inFlight) return;
+    // Switching credentials must immediately clear any previous account's snapshot & policy context
+    // so stale admin/member privileges can never linger if the new fetch is slow or fails.
+    const tokenChanged = activeToken !== null && activeToken !== token;
+    if (tokenChanged) {
+        activeToken = token;
+        loadedToken = null;
+        resourcesLoaded = false;
+        lastFetchedAt = 0;
+        if (state !== EMPTY_STATE) {
+            state = EMPTY_STATE;
+            emit();
+        }
+    } else if (activeToken === null) {
+        activeToken = token;
+    }
+    if (!force && !tokenChanged && loadedToken === token && resourcesLoaded) return;
+    if (!force && !tokenChanged && inFlight && inFlightToken === token) return;
 
     generation += 1;
     const expectedGen = generation;
+    inFlightToken = token;
     const task = fetchOverview(token, expectedGen).finally(() => {
-        if (inFlight === task) inFlight = null;
+        if (inFlight === task) {
+            inFlight = null;
+            inFlightToken = null;
+        }
     });
     inFlight = task;
 }
@@ -246,6 +294,13 @@ export function refreshAdminSharingOverviewIfStale(maxAgeMs = DEFAULT_STALE_MS):
         refreshAdminSharingOverview(false);
         return;
     }
+    if (activeToken !== null && activeToken !== token) {
+        refreshAdminSharingOverview(true);
+        return;
+    }
+    // Coalesce concurrent mount / focus callers onto the active request for the same token
+    // instead of cancelling in-flight fetches and triggering a thundering herd.
+    if (inFlight && inFlightToken === token) return;
     const stale = loadedToken !== token || !resourcesLoaded || (Date.now() - lastFetchedAt >= maxAgeMs);
     if (stale) {
         refreshAdminSharingOverview(true);
@@ -265,36 +320,33 @@ export function getAdminSharingOverviewSnapshot(): AdminSharingOverviewState {
 
 export function __resetAdminSharingOverviewForTest(): void {
     generation += 1;
+    activeToken = null;
     loadedToken = null;
     resourcesLoaded = false;
     lastFetchedAt = 0;
     inFlight = null;
+    inFlightToken = null;
     state = EMPTY_STATE;
+    if (visibilityListenerTarget && typeof visibilityListenerTarget.removeEventListener === 'function') {
+        visibilityListenerTarget.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    visibilityListenerTarget = null;
     setAccountPolicyContext({ memberPolicy: null, accountRole: null });
 }
 
 export function useAdminSharingOverview(sessionCountKey: number): AdminSharingOverviewState {
     const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    const prevSessionCountRef = React.useRef(sessionCountKey);
     React.useEffect(() => {
         refreshAdminSharingOverviewIfStale(DEFAULT_STALE_MS);
     }, []);
     React.useEffect(() => {
+        if (prevSessionCountRef.current === sessionCountKey) return;
+        prevSessionCountRef.current = sessionCountKey;
         if (sessionCountKey > 0 && snapshot.loaded && snapshot.isAdmin) {
-            refreshAdminSharingOverview(true);
+            refreshAdminSharingOverviewIfStale(SESSION_COUNT_REFRESH_STALE_MS);
         }
     }, [sessionCountKey]);
-    React.useEffect(() => {
-        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-        const onVisibilityChange = () => {
-            if (document.visibilityState === 'visible') {
-                refreshAdminSharingOverviewIfStale(DEFAULT_STALE_MS);
-            }
-        };
-        document.addEventListener('visibilitychange', onVisibilityChange);
-        return () => {
-            document.removeEventListener('visibilitychange', onVisibilityChange);
-        };
-    }, []);
     return snapshot;
 }
 

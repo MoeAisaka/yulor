@@ -403,19 +403,78 @@ const FAIL_CLOSED_UNPARSEABLE_POLICY: MemberGovernancePolicy = {
     resourceHubAdmin: false,
 };
 
+let stateCache: {
+    path: string;
+    exists: boolean;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+    size: bigint;
+    ino: bigint;
+    result: ReadMemberPoliciesResult | { ok: false };
+} | null = null;
+const observedPolicyFiles = new Set<string>();
+
 function readStateChecked(): ReadMemberPoliciesResult | { ok: false } {
     const filePath = storePath();
-    if (!existsSync(filePath)) {
-        return { ok: true, state: { schemaVersion: 1, accounts: {} }, unparseableAccounts: {}, extraTopLevel: {} };
+    let exists = false;
+    let mtimeNs = 0n;
+    let ctimeNs = 0n;
+    let size = 0n;
+    let ino = 0n;
+    try {
+        const st = statSync(filePath, { bigint: true });
+        exists = true;
+        mtimeNs = st.mtimeNs;
+        ctimeNs = st.ctimeNs;
+        size = st.size;
+        ino = st.ino;
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+            return { ok: false };
+        }
     }
+    if (
+        stateCache
+        && stateCache.path === filePath
+        && stateCache.exists === exists
+        && (!exists || (
+            stateCache.mtimeNs === mtimeNs
+            && stateCache.ctimeNs === ctimeNs
+            && stateCache.size === size
+            && stateCache.ino === ino
+        ))
+    ) {
+        return stateCache.result;
+    }
+    if (!exists) {
+        if (observedPolicyFiles.has(filePath)) {
+            console.error('[memberPolicies] Policy store file disappeared unexpectedly; failing closed for all non-admin members');
+            const fail: { ok: false } = { ok: false };
+            stateCache = { path: filePath, exists: false, mtimeNs: 0n, ctimeNs: 0n, size: 0n, ino: 0n, result: fail };
+            return fail;
+        }
+        const empty: ReadMemberPoliciesResult = {
+            ok: true,
+            state: { schemaVersion: 1, accounts: {} },
+            unparseableAccounts: {},
+            extraTopLevel: {},
+        };
+        stateCache = { path: filePath, exists: false, mtimeNs: 0n, ctimeNs: 0n, size: 0n, ino: 0n, result: empty };
+        return empty;
+    }
+    observedPolicyFiles.add(filePath);
     try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8'));
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-            return { ok: false };
+            const fail: { ok: false } = { ok: false };
+            stateCache = { path: filePath, exists: true, mtimeNs, ctimeNs, size, ino, result: fail };
+            return fail;
         }
         const rawObj = raw as Record<string, unknown>;
         if (rawObj.accounts !== undefined && (!rawObj.accounts || typeof rawObj.accounts !== 'object' || Array.isArray(rawObj.accounts))) {
-            return { ok: false };
+            const fail: { ok: false } = { ok: false };
+            stateCache = { path: filePath, exists: true, mtimeNs, ctimeNs, size, ino, result: fail };
+            return fail;
         }
         const extraTopLevel: Record<string, unknown> = {};
         for (const [key, val] of Object.entries(rawObj)) {
@@ -448,9 +507,13 @@ function readStateChecked(): ReadMemberPoliciesResult | { ok: false } {
                 }
             }
         }
-        return { ok: true, state: { schemaVersion: 1, accounts }, unparseableAccounts, extraTopLevel };
+        const result: ReadMemberPoliciesResult = { ok: true, state: { schemaVersion: 1, accounts }, unparseableAccounts, extraTopLevel };
+        stateCache = { path: filePath, exists: true, mtimeNs, ctimeNs, size, ino, result };
+        return result;
     } catch {
-        return { ok: false };
+        const fail: { ok: false } = { ok: false };
+        stateCache = { path: filePath, exists: true, mtimeNs, ctimeNs, size, ino, result: fail };
+        return fail;
     }
 }
 
@@ -467,20 +530,21 @@ function readStateForMutation(): StoredMemberPolicies & {
     if (!checked.ok) {
         throw new AccessError(500, 'member_policy_store_corrupt', '成员策略文件损坏，已拒绝覆盖写入');
     }
+    // Deep-clone from cache so in-flight mutations never pollute cached read state.
     const result: StoredMemberPolicies & {
         __unparseableAccounts?: Record<string, unknown>;
         __extraTopLevel?: Record<string, unknown>;
-    } = checked.state;
+    } = structuredClone(checked.state);
     if (Object.keys(checked.unparseableAccounts).length > 0) {
         Object.defineProperty(result, '__unparseableAccounts', {
-            value: checked.unparseableAccounts,
+            value: structuredClone(checked.unparseableAccounts),
             enumerable: false,
             configurable: true,
         });
     }
     if (Object.keys(checked.extraTopLevel).length > 0) {
         Object.defineProperty(result, '__extraTopLevel', {
-            value: checked.extraTopLevel,
+            value: structuredClone(checked.extraTopLevel),
             enumerable: false,
             configurable: true,
         });
@@ -515,7 +579,9 @@ function writeState(state: StoredMemberPolicies & {
     try {
         writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600, flag: 'wx' });
         renameSync(tmp, filePath);
+        observedPolicyFiles.add(filePath);
     } finally {
+        stateCache = null;
         pendingCache = null;
         if (existsSync(tmp)) {
             try {
@@ -527,38 +593,30 @@ function writeState(state: StoredMemberPolicies & {
 
 /**
  * Hot-path index of pending-approval accounts (consulted on every authenticated request).
- * Keyed by file path + mtime + size so it follows DATA_DIR switches in tests and writes made
- * by another process, and is dropped on every local write.
+ * Shares the exact nanosecond stat + inode cache from `readStateChecked()` so external
+ * replacements, corrupt files, stat errors, and unexpected deletions invalidate in lockstep.
  */
-let pendingCache: { path: string; mtimeMs: number; size: number; pending: Map<string, number | null>; corruptFailClosed?: boolean } | null = null;
+let pendingCache: {
+    checkedRef: ReadMemberPoliciesResult | { ok: false };
+    pending: Map<string, number | null>;
+    corruptFailClosed: boolean;
+} | null = null;
 
 function pendingIndex(): { pending: Map<string, number | null>; corruptFailClosed: boolean } {
-    const filePath = storePath();
-    let mtimeMs = -1;
-    let size = -1;
-    try {
-        const st = statSync(filePath);
-        mtimeMs = st.mtimeMs;
-        size = st.size;
-    } catch {
-        // Missing file: nobody is pending.
-    }
-    if (pendingCache && pendingCache.path === filePath && pendingCache.mtimeMs === mtimeMs && pendingCache.size === size) {
-        return { pending: pendingCache.pending, corruptFailClosed: pendingCache.corruptFailClosed === true };
+    const checked = readStateChecked();
+    if (pendingCache && pendingCache.checkedRef === checked) {
+        return { pending: pendingCache.pending, corruptFailClosed: pendingCache.corruptFailClosed };
     }
     const pending = new Map<string, number | null>();
-    if (size >= 0) {
-        const checked = readStateChecked();
-        if (!checked.ok) {
-            console.error('[memberPolicies] Policy store file is corrupt; failing closed for all non-admin members');
-            pendingCache = { path: filePath, mtimeMs, size, pending, corruptFailClosed: true };
-            return { pending, corruptFailClosed: true };
-        }
-        for (const [id, entry] of Object.entries(checked.state.accounts)) {
-            if (entry.approvalPending === true) pending.set(id, entry.approvalRequestedAt ?? null);
-        }
+    if (!checked.ok) {
+        console.error('[memberPolicies] Policy store file is corrupt or unavailable; failing closed for all non-admin members');
+        pendingCache = { checkedRef: checked, pending, corruptFailClosed: true };
+        return { pending, corruptFailClosed: true };
     }
-    pendingCache = { path: filePath, mtimeMs, size, pending, corruptFailClosed: false };
+    for (const [id, entry] of Object.entries(checked.state.accounts)) {
+        if (entry.approvalPending === true) pending.set(id, entry.approvalRequestedAt ?? null);
+    }
+    pendingCache = { checkedRef: checked, pending, corruptFailClosed: false };
     return { pending, corruptFailClosed: false };
 }
 
@@ -856,13 +914,14 @@ export function assertModelSelectionAllowed(input: {
 export const memberPolicyStore = {
     get(accountId: string): MemberGovernancePolicy | null {
         if (!SAFE_ID.test(accountId)) return null;
-        return readState().accounts[accountId] ?? null;
+        const entry = readState().accounts[accountId];
+        return entry ? structuredClone(entry) : null;
     },
     list(accountIds: string[]): Record<string, MemberGovernancePolicy> {
         const state = readState();
         const out: Record<string, MemberGovernancePolicy> = {};
         for (const id of accountIds) {
-            if (state.accounts[id]) out[id] = state.accounts[id];
+            if (state.accounts[id]) out[id] = structuredClone(state.accounts[id]);
         }
         return out;
     },
@@ -1131,14 +1190,16 @@ export const memberPolicyStore = {
         if (!SAFE_ID.test(accountId)) return null;
         const checked = readStateChecked();
         if (!checked.ok) return { companyBot: false, personalBot: false };
-        return checked.state.accounts[accountId]?.dingtalkBotAccess ?? null;
+        const val = checked.state.accounts[accountId]?.dingtalkBotAccess;
+        return val ? { ...val } : null;
     },
     /** Whether this account is allowed by admin policy to participate in Team Colleague AI Liaison. */
     getTeamLiaisonPolicy(accountId: string): MemberTeamLiaisonPolicy | null {
         if (!SAFE_ID.test(accountId)) return null;
         const checked = readStateChecked();
         if (!checked.ok) return { enabled: false };
-        return checked.state.accounts[accountId]?.teamLiaison ?? null;
+        const val = checked.state.accounts[accountId]?.teamLiaison;
+        return val ? { ...val } : null;
     },
     /** Whether an administrator explicitly granted this account the Executive Briefing Room landing & shelf. */
     getExecutiveBriefing(accountId: string): boolean {

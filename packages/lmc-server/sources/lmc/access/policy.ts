@@ -109,12 +109,16 @@ export function buildSharedMachineCliAvailability(
 }
 
 export class AccessError extends Error {
+    readonly statusCode: number;
     constructor(
         readonly status: number,
         readonly code: string,
         message: string,
         readonly details?: Record<string, unknown>,
-    ) { super(message); }
+    ) {
+        super(message);
+        this.statusCode = status;
+    }
 }
 export function canManage(actor: Actor, policy: Policy): boolean {
     return actor.enabled && (actor.role === 'admin' || (actor.id === policy.ownerAccountId && !policy.adminManaged));
