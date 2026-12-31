@@ -1688,7 +1688,7 @@ export const es: TranslationStructure = {
             agents: "Valores predeterminados del agente",
             agentsKeywords: "modelo razonamiento esfuerzo permiso predeterminado",
             marketplace: "Mercado",
-            marketplaceKeywords: "mercado mcp skills workflows extensiones herramientas",
+            marketplaceKeywords: "mercado mcp skills workflows extensiones herramientas DingTalk tareas calendario contactos aprobaciones OA informes chat de grupo mensajes del bot",
             agentsSubtitle: "Modelo · Razonamiento · Permisos",
             account: "Cuenta y acceso de dispositivos",
             accountKeywords: "iniciar sesión vincular autorizar cerrar sesión cuenta perfil avatar compartir miembros permisos invitar",

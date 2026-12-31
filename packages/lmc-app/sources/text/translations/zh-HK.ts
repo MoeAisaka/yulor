@@ -1688,7 +1688,7 @@ export const zhHK: TranslationStructure = {
             agents: "Agent 預設參數",
             agentsKeywords: "模型 思考 層級 權限 預設",
             marketplace: "能力市場",
-            marketplaceKeywords: "能力市場 MCP Skills Workflows 擴充 技能 工作流 釘釘 雲效 Figma GitHub 金鑰",
+            marketplaceKeywords: "能力市場 MCP Skills Workflows 擴充 技能 工作流 釘釘 雲效 Figma GitHub 金鑰 待辦 日曆 通訊錄 OA 審批 日誌 群組聊天 機械人訊息",
             agentsSubtitle: "模型 · 思考層級 · 權限",
             account: "帳戶與裝置授權",
             accountKeywords: "登入 配對 授權 登出 帳戶 個人資料 頭像 共享 我的共享 資源共享 成員 權限 邀請",

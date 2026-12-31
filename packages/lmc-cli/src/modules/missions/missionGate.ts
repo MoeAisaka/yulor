@@ -1,3 +1,4 @@
+import { taskRunLine } from '../orchestration/envelope';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -517,7 +518,7 @@ function classifyShellArgv(tokens: string[], worktreeRoot?: string, baseCwd?: st
             if (tArgs[0] !== 'run') return { tier: 'red', reason: 'npx vitest must use explicit "run" subcommand' };
             for (const a of tArgs.slice(1)) {
                 if (a.startsWith('-')) return { tier: 'red', reason: `Disallowed vitest flag (blocks --config/--setupFiles): ${a}` };
-                const check = inspectPathContainment(a, worktreeRoot);
+                const check = inspectPathContainment(a, worktreeRoot, baseCwd);
                 if (!check.ok || isClosureOrCredentialPath(check.relPosix)) {
                     return { tier: 'red', reason: `vitest target escapes worktree: ${a}` };
                 }
@@ -542,7 +543,7 @@ function classifyShellArgv(tokens: string[], worktreeRoot?: string, baseCwd?: st
                     if (a === '-v' || a === '-count=1' || a === '-race') continue;
                     return { tier: 'red', reason: `Disallowed go test flag (blocks -exec): ${a}` };
                 }
-                if (a !== './...' && !a.startsWith('./')) {
+                if (!a.startsWith('./') || !inspectPathContainment(a, worktreeRoot, baseCwd).ok) {
                     return { tier: 'red', reason: `go test package must stay relative to repo: ${a}` };
                 }
             }
@@ -554,7 +555,7 @@ function classifyShellArgv(tokens: string[], worktreeRoot?: string, baseCwd?: st
                 if (a === '-q' || a === '-v' || a === '-x') continue;
                 return { tier: 'red', reason: `Disallowed pytest flag: ${a}` };
             }
-            const check = inspectPathContainment(a, worktreeRoot);
+            const check = inspectPathContainment(a, worktreeRoot, baseCwd);
             if (!check.ok || isClosureOrCredentialPath(check.relPosix)) {
                 return { tier: 'red', reason: `pytest path escapes worktree: ${a}` };
             }
@@ -604,7 +605,25 @@ function extractCommandCwdFromArgs(args: unknown): { ok: true; cwd?: string } | 
     return { ok: true, cwd: found };
 }
 
+function unwrapMissionMcp(action: MissionGateAction): MissionGateAction {
+    if (action.toolName.trim().toLowerCase() !== 'call_mcp_tool') return action;
+    const input = action.args as Record<string, unknown> | undefined;
+    if (!input || typeof input !== 'object') return action;
+    const keys = 'ServerName' in input ? ['ServerName', 'ToolName', 'Arguments'] : ['server_name', 'tool_name', 'arguments'];
+    if (Object.keys(input).some(key => !keys.includes(key))) return action;
+    const server = input[keys[0]], tool = input[keys[1]];
+    if (typeof server !== 'string' || !['lmc', 'happy', 'nowledge-mem'].includes(server)
+        || typeof tool !== 'string' || !/^[a-z][a-z0-9_]*$/.test(tool)) return action;
+    let args = input[keys[2]];
+    if (typeof args === 'string') {
+        try { args = JSON.parse(args); } catch { return action; }
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return action;
+    return { ...action, toolName: 'mcp__' + server + '__' + tool, args };
+}
+
 export function classifyMissionActionDetailed(action: MissionGateAction): MissionClassification {
+    action = unwrapMissionMcp(action);
     const name = action.toolName.trim().toLowerCase();
     const worktreeRoot = action.worktreeRoot ?? action.cwd;
     const extractedCwd = extractCommandCwdFromArgs(action.args);
@@ -617,6 +636,71 @@ export function classifyMissionActionDetailed(action: MissionGateAction): Missio
         const cwdCheck = inspectPathContainment(effectiveCwd, worktreeRoot);
         if (!cwdCheck.ok) {
             return { tier: 'red', reason: `Working directory escapes confined worktree: ${cwdCheck.reason}` };
+        }
+    }
+
+    const internal = /^mcp__(lmc|happy|nowledge-mem)__([a-z0-9_]+)$/.exec(name);
+    if (internal) {
+        const [, server, tool] = internal;
+        const args = action.args ?? {};
+        // Test the original strings: JSON escaping turns a newline before push into a word character.
+        const unsafeValue = (v: unknown, pattern: RegExp, depth = 0): boolean =>
+            depth > 16 || (typeof v === 'string' ? pattern.test(v)
+                : !!v && typeof v === 'object' && Object.values(v).some(child => unsafeValue(child, pattern, depth + 1)));
+        if (typeof args !== 'object' || Array.isArray(args)
+            || unsafeValue(args, /\bgit\b[^"]*\bpush\b|\brm\s+-|\.env\b|\.ssh\b|credentials\.json|id_rsa/i)) {
+            return { tier: 'red', reason: 'Unsafe internal MCP arguments' };
+        }
+        const values = args as Record<string, unknown>;
+        const worker = tool === 'spawn_worker' || tool === 'assign_task';
+        const review = tool === 'review_report';
+        if ((worker || review) && (!worktreeRoot || extractedCwd.cwd !== undefined)) {
+            return { tier: 'red', reason: 'Orchestration requires a known local worktree' };
+        }
+        if (worker) {
+            const overrides = Object.keys(values).some(k =>
+                /machine|remote|host|device/i.test(k) || (k !== 'permission_mode' && /permission/i.test(k)));
+            const mutating = /\b(?:push|publish|deploy|release|merge|commit|delete|remove|overwrite|modify|edit|write|install|sudo|ssh|scp|yolo|bypassPermissions)\b|推送|推到|推至|提交|部署|发布|删除|修改|写入|合并|覆盖|提权/i;
+            if ((values.permission_mode !== 'read-only' && values.permission_mode !== 'plan') || overrides
+                || taskRunLine(values) === null
+                || unsafeValue([values.goal, values.duty, values.scope, values.constraints,
+                    values.acceptance, values.stage, values.deliver, values.name], mutating)) {
+                return { tier: 'red', reason: 'Only local read-only worker tasks are eligible' };
+            }
+        }
+        let commandCwd = effectiveCwd ?? worktreeRoot;
+        const directoryKey = review ? 'repo' : 'directory';
+        for (const key of ['path', 'file_path', 'filePath', 'directory', ...(review ? ['repo'] : [])]) {
+            if (!(key in values)) continue;
+            const path = values[key];
+            if (typeof path !== 'string') return { tier: 'red', reason: 'Malformed internal path' };
+            const result = inspectPathContainment(path, worktreeRoot, effectiveCwd);
+            if (!result.ok || isSensitiveReadPath(result.relPosix) || isSensitiveReadPath(path)) {
+                return { tier: 'red', reason: 'Sensitive or unconfined internal path' };
+            }
+            if (key === directoryKey && worktreeRoot) commandCwd = resolve(effectiveCwd ?? worktreeRoot, path.trim());
+        }
+        if (values.run !== undefined) {
+            const commands = tool === 'assign_task' && typeof values.run === 'string' ? [values.run] : values.run;
+            if (!Array.isArray(commands) || !commands.length) return { tier: 'red', reason: 'Malformed verification commands' };
+            for (const cmd of commands) {
+                const tokens = typeof cmd === 'string' && tokenizeSimpleCommand(cmd);
+                if (!tokens || !tokens.length || classifyShellArgv(tokens, worktreeRoot, commandCwd).tier === 'red'
+                    || (worker && tokens[0].toLowerCase() === 'git' && ['add', 'commit'].includes(tokens[1]?.toLowerCase()))) {
+                    return { tier: 'red', reason: 'Untrusted verification command' };
+                }
+            }
+        }
+        const verb = values.action;
+        const read = server === 'nowledge-mem'
+            ? ['memory_search', 'get_memory_by_id', 'thread_search', 'read_working_memory'].includes(tool)
+            : ['list_sessions', 'read_session_transcript', 'list_machines', 'get_quota_status', 'list_marketplace', 'await_report'].includes(tool)
+                || (tool === 'manage_missions' && (verb === 'list' || verb === 'get'));
+        if (read) return { tier: 'green', reason: 'Internal read-only MCP' };
+        if (server !== 'nowledge-mem' && (['spawn_worker', 'assign_task', 'review_report', 'report_task',
+            'update_mission_progress', 'request_mission_completion'].includes(tool)
+            || (tool === 'manage_missions' && verb === 'progress'))) {
+            return { tier: 'yellow', reason: 'Internal orchestration or mission progress' };
         }
     }
 
@@ -900,7 +984,7 @@ export function translateAgyAcpPermissionToMissionAction(params: Record<string, 
         return { toolName: 'unknown_acp_tool_mismatch', args: mergedInput, cwd: worktreeRoot, worktreeRoot };
     }
     const actionCwd = extractedCwd.cwd ?? worktreeRoot;
-    return { toolName, args: mergedInput, cwd: actionCwd, worktreeRoot };
+    return unwrapMissionMcp({ toolName, args: mergedInput, cwd: actionCwd, worktreeRoot });
 }
 
 export interface MissionSelfCheckInput {

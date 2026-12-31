@@ -68,6 +68,7 @@ import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
 import { formatAgyStatusMessageText, isAgyTurnCancelledError } from './stream';
+import { specialistRunStorage } from '@/daemon/specialistWorkspace';
 import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
   migrateAgyConversationIfAbsent,
@@ -748,7 +749,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const appendSystemPromptTracker = createAgyAppendSystemPromptTracker();
   const agyIsolation = policyAccountId
     ? prepareAgySharedAccountIsolation({
-        accountId: policyAccountId,
+        accountId: specialistRunStorage(sharedRuntime)?.accountId ?? policyAccountId,
         accountUsername: sharedRuntime?.accountUsername,
         workspaceDir: process.cwd(),
         lmcHomeDir: configuration.lmcHomeDir,
@@ -1464,7 +1465,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     } : {}),
   });
   nudgeSessionMissionLoop = happyServer.nudgeMissionLoop;
-  if (marketplaceBundle?.groupSafeOnly) nativeEnvironment.LMC_MCP_GROUP_TOOLS = happyServer.toolNames.join(',');
+  if (marketplaceBundle?.groupSafeOnly) {
+    nativeEnvironment.LMC_MCP_GROUP_TOOLS = happyServer.toolNames.join(',');
+    nativeEnvironment.LMC_MCP_GROUP_SESSION = session.sessionId;
+  }
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
@@ -1546,18 +1550,22 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     const intent = readMessageIntent(message.meta);
     const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(parts.text);
     const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, parts.text);
+    // Preserve file ownership through batching, edits and interrupts. Prompt text is not a grant.
+    const files = parts.saved?.map(({ path, size, name }) => ({
+      file: { path, size }, name, mimeType: 'application/octet-stream', data: new Uint8Array(0),
+    }));
     const queueOpts = {
       key: message.localKey,
       ...(parts.attachmentNote ? { attachmentNote: parts.attachmentNote } : {}),
       ...(routineCoalesceKey ? { coalesceKey: routineCoalesceKey } : {}),
     };
     if (intent === 'interrupt') {
-      messageQueue.unshift(parts.text, mode, undefined, queueOpts);
+      messageQueue.unshift(parts.text, mode, files, queueOpts);
       if (turnActive || autonomousTurnActive) await handleAbort();
     } else if (isMissionMsg) {
-      messageQueue.pushIsolated(parts.text, mode, undefined, queueOpts);
+      messageQueue.pushIsolated(parts.text, mode, files, queueOpts);
     } else {
-      messageQueue.push(parts.text, mode, undefined, queueOpts);
+      messageQueue.push(parts.text, mode, files, queueOpts);
       if (intent === 'steer' && (turnActive || autonomousTurnActive)) {
         session.sendSessionEvent({ type: 'message', message: 'Antigravity 原生 CLI 暂不支持向执行中的回合追加消息，已排队等待下一轮。' });
       }
@@ -1907,7 +1915,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         const promptToSend = systemBlocks.length > 0
           ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
-        await backend.sendPrompt(process.cwd(), promptToSend);
+        await backend.sendPrompt(process.cwd(), promptToSend, marketplaceBundle?.groupSafeOnly ? {
+          sessionId: session.sessionId,
+          inbox: new Set(batch.attachments?.flatMap(a => a.file ? [a.file.path] : [])),
+        } : undefined);
         if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
         if (appendPromptPlan) appendSystemPromptTracker.commit(appendPromptPlan.nextState);
         if (shouldPrependAutoTitle) autoTitleAttempted = true;

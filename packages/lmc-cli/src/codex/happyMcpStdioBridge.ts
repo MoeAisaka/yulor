@@ -11,6 +11,7 @@
  * Note: This process must not print to stdout as it would break MCP STDIO.
  */
 
+import { memberWorkspaceTool } from '@/modules/yulor/memberWorkspace';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -26,9 +27,9 @@ import {
   type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
-import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
+import { groupPublishTool, FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
 import { SQL_READONLY_TOOL_DEFS, SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
-import { isSpecialistSessionEnv, specialistToolAllowed } from '@/modules/yulor/specialistRuntime';
+import { isSpecialistSessionEnv, readSpecialistBirthFromEnv, specialistToolAllowed } from '@/modules/yulor/specialistRuntime';
 
 function parseArgs(argv: string[]): {
   url: string | null;
@@ -220,16 +221,17 @@ async function main() {
 
   // Create STDIO MCP server
   const isSpecialist = isSpecialistSessionEnv();
+  const specialistBirth = isSpecialist ? readSpecialistBirthFromEnv() : null;
   const names = process.env.LMC_MCP_GROUP_TOOLS;
   const groupTools = names === undefined ? null : new Set(names.split(','));
   const offered = (name: string): boolean => (!groupTools || groupTools.has(name))
-    && (!isSpecialist || specialistToolAllowed(name));
+    && (!isSpecialist || specialistToolAllowed(name, specialistBirth));
   const server = new McpServer({
     name: 'Happy MCP Bridge',
     version: '1.0.0',
   });
   if (offered('publish_file')) {
-    server.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
+    server.registerTool('publish_file', groupTools ? groupPublishTool(process.env.LMC_MCP_GROUP_SESSION) : FILE_PUBLISH_TOOL, async (args) => {
       try { return await callForwardedTool('publish_file', args as Record<string, unknown>); }
       catch { return { isError: true, content: [{ type: 'text' as const, text: 'Persistent file publishing is unavailable. Upgrade the LMC center and Agent, then retry.' }] }; }
     });
@@ -327,6 +329,9 @@ async function main() {
     );
   }
 
+  if (isSpecialist && offered('read_member_workspace')) {
+    server.registerTool('read_member_workspace', memberWorkspaceTool, forward('read_member_workspace'));
+  }
   if (offered('read_session_transcript')) {
     server.registerTool(
       'read_session_transcript',

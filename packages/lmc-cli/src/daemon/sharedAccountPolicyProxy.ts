@@ -59,6 +59,7 @@ import {
     createMarketplaceInvocationReporter,
     isCommunityMarketplaceItemId,
 } from '@/modules/marketplace/invocationTracker';
+import { specialistRunStorage } from './specialistWorkspace';
 import { canUseHostAdminToolchain, canUseNativeClaudeKeychain, getSharedRuntime } from './sharedRuntime';
 import {
     combineNmemMultiReplies,
@@ -2397,6 +2398,13 @@ function specialistSpacesFor(bundle: MarketplaceRuntimeBundle | null | undefined
     const owner = bundle.specialistOwnerReadOnlySpaceId;
     if (dept !== undefined && (typeof dept !== 'string' || !/^dept-[A-Za-z0-9_-]{1,64}$/.test(dept))) return shared;
     if (own === undefined && owner === undefined) {
+        const caller = bundle.specialistCallerReadOnlySpaceId;
+        const callerDept = bundle.specialistCallerDeptSpaceId;
+        if (bundle.specialistMemberRun && caller && /^member-[A-Za-z0-9_-]{1,121}$/.test(caller)
+            && (!callerDept || /^dept-[A-Za-z0-9_-]{1,64}$/.test(callerDept))) {
+            const extraReadOnlySpaceIds = [...new Set([callerDept, dept].filter((id): id is string => !!id))];
+            return { spaces: { memberSpaceId: caller, extraReadOnlySpaceIds, sharedAllSpaceId: 'shared-all' }, writable: false };
+        }
         return dept ? { spaces: { memberSpaceId: dept, sharedAllSpaceId: 'shared-all' }, writable: false } : shared;
     }
     if (typeof own !== 'string' || !/^sp-sp_[a-z0-9]{8,24}$/.test(own)
@@ -2460,6 +2468,9 @@ export async function startSharedAccountPolicyRuntime(
     const specialistServiceOnly = !groupSafeOnly && !quickAskOnly && !confidentialOnly && (opts.specialistServiceOnly === true || opts.marketplaceBundle?.specialistServiceOnly === true);
     const matchingSpecialist = specialistServiceOnly && launch?.accountId === safeAccountId
         && launch.accountUsername === opts.accountUsername && launch.engine === opts.engine;
+    const runStorage = specialistRunStorage(launch);
+    if (runStorage && (!matchingSpecialist || !opts.workspaceDir)) throw new Error('Missing isolated run context');
+    const storage = runStorage ?? { accountId: safeAccountId, accountUsername: opts.accountUsername };
     const preserveHostToolchain = opts.useHostAdminToolchain === true && matchingSpecialist && canUseHostAdminToolchain(launch);
     const restrictedBundle = groupSafeOnly || quickAskOnly || specialistServiceOnly;
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
@@ -2543,19 +2554,20 @@ export async function startSharedAccountPolicyRuntime(
         : rawSpaceId;
 
     if (policy || opts.workspaceDir || opts.engine === 'codex') {
-        env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+        env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = storage.accountId;
         const wsPaths = resolveSharedAccountWorkspacePaths({
-            accountId: safeAccountId,
-            accountUsername: opts.accountUsername,
+            ...storage,
+            ...(runStorage ? { project: launch!.project } : {}),
             lmcHomeDir,
             hostHomeDir,
             ensureDirs: true,
         });
+        if (runStorage && resolve(opts.workspaceDir!) !== wsPaths.projectDir) throw new Error('Mismatched isolated run workspace');
         // Quick Ask sessions use a dedicated per-account subfolder so their slim rules, skills,
         // and MCP config never overwrite or strip the account's normal sessions running on this host.
         const profileSubdir = quickAskOnly
             ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'quick-ask')
-            : join(lmcHomeDir, 'shared-profiles', safeAccountId);
+            : join(lmcHomeDir, 'shared-profiles', storage.accountId);
         const effectiveUserRoot = quickAskOnly
             ? join(profileSubdir, 'workspace')
             : wsPaths.userRoot;
@@ -2620,16 +2632,14 @@ export async function startSharedAccountPolicyRuntime(
                     let sshInfo;
                     try {
                         sshInfo = ensureSharedAccountSsh({
-                            accountId: safeAccountId,
-                            accountUsername: opts.accountUsername,
+                            ...storage,
                             lmcHomeDir,
                             hostHomeDir,
                         });
                     } catch (keygenErr) {
                         logger.debug('[sharedAccountPolicyProxy] SSH keygen unavailable, keeping host ~/.ssh block:', keygenErr);
                         sshInfo = ensureSharedAccountSsh({
-                            accountId: safeAccountId,
-                            accountUsername: opts.accountUsername,
+                            ...storage,
                             lmcHomeDir,
                             hostHomeDir,
                             skipKeygen: true,
@@ -2685,6 +2695,7 @@ export async function startSharedAccountPolicyRuntime(
         const agyWillMaterializePlugin = opts.engine === 'agy';
         try {
             syncSharedUserRulesFiles({
+                useHostAdminToolchain: preserveHostToolchain,
                 userRoot: effectiveUserRoot,
                 spaceId: resolvedSpaceId,
                 sharedReadOnlySpaceId,
@@ -2710,7 +2721,8 @@ export async function startSharedAccountPolicyRuntime(
         // TOML merge to bleed host MCP credentials into a colliding member workspace MCP entry.
         if (opts.engine === 'codex') {
             const codexHome = prepareCodexSharedAccountHome({
-                accountId: safeAccountId,
+                useHostAdminToolchain: preserveHostToolchain,
+                accountId: storage.accountId,
                 lmcHomeDir,
                 hostHomeDir,
                 hostCodexHomeDir: codexHomeDir,
@@ -2773,6 +2785,7 @@ export async function startSharedAccountPolicyRuntime(
                 }
                 isolatedClaudeMdPath = join(claudeHomeDir, 'CLAUDE.md');
                 syncSharedUserRulesFiles({
+                    useHostAdminToolchain: preserveHostToolchain,
                     userRoot: effectiveUserRoot,
                     spaceId: resolvedSpaceId,
                     sharedReadOnlySpaceId,
@@ -2839,6 +2852,7 @@ export async function startSharedAccountPolicyRuntime(
                 );
                 const engineCarriesInlineContexts = extraTargets.length > 0 || opts.engine === 'agy';
                 syncSharedUserRulesFiles({
+                    useHostAdminToolchain: preserveHostToolchain,
                     userRoot: effectiveUserRoot,
                     spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
                     sharedReadOnlySpaceId: nextMemoryEnabled || restrictedMemoryOffered ? sharedReadOnlySpaceId : undefined,
@@ -2869,14 +2883,13 @@ export async function startSharedAccountPolicyRuntime(
     if (!quickAskOnly && (policy || opts.workspaceDir || isolatedBrowserCfg?.enabled === true) && isolatedBrowserCfg?.enabled !== false) {
         try {
             const browserProfile = provisionSharedAccountBrowserProfile({
-                accountId: safeAccountId,
-                accountUsername: opts.accountUsername,
+                ...storage,
                 lmcHomeDir,
                 hostHomeDir,
                 executablePath: discoverChromeExecutable(isolatedBrowserCfg?.executablePath),
                 mcpScript: discoverChromeDevtoolsMcpScript(hostHomeDir),
             });
-            env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+            env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = storage.accountId;
             env.LMC_ISOLATED_BROWSER_PROFILE_DIR = browserProfile.profileDir;
             env.LMC_ISOLATED_BROWSER_DOWNLOADS_DIR = browserProfile.downloadsDir;
         } catch (error) {
@@ -2906,13 +2919,12 @@ export async function startSharedAccountPolicyRuntime(
                 // `yulor-browser` points at this session's loopback proxy, which launches or wakes
                 // Chrome on the first actual browser tool call and tracks live CDP command activity.
                 lazyIsolatedBrowser = {
-                    accountId: safeAccountId,
+                    ...storage,
                     lmcHomeDir,
                     hostHomeDir,
-                    accountUsername: opts.accountUsername,
                     executablePath: chromeExecutable,
                 };
-                env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = safeAccountId;
+                env.LMC_ISOLATED_BROWSER_ACCOUNT_ID = storage.accountId;
             }
         } catch (error) {
             logger.debug('[sharedAccountPolicyProxy] Isolated browser unavailable for session:', error);
@@ -3315,7 +3327,16 @@ export async function startSharedAccountPolicyRuntime(
         return opcode === 0x01 || opcode === 0x00;
     };
 
-    const server = http.createServer((req, res) => {
+    const inheritedServers = new Set(opts.marketplaceBundle?.specialistMemberRun
+        ? opts.marketplaceBundle.mcpServers.filter(s => opts.marketplaceBundle?.specialistInheritedItemIds?.includes(s.itemId))
+            .map(s => s.serverName) : []);
+    const verifyInheritance = async () => {
+        const token = opts.getAuthToken?.();
+        if (!token || !opts.marketplaceBundle?.mcpRevision) return false;
+        const current = await fetchMarketplaceRevisions(token, { timeoutMs: 3500 });
+        return current.status === 'ok' && current.revisions.mcpRevision === opts.marketplaceBundle.mcpRevision;
+    };
+    const server = http.createServer(async (req, res) => {
         try {
             // Reject browser cross-origin requests and non-localhost Host headers (DNS rebinding guard).
             if (req.headers.origin) {
@@ -3394,6 +3415,10 @@ export async function startSharedAccountPolicyRuntime(
                     serverName = decodeURIComponent(rawName);
                 } catch {
                     sendJson(res, 400, { error: 'invalid_server_name' });
+                    return;
+                }
+                if (inheritedServers.has(serverName) && !await verifyInheritance().catch(() => false)) {
+                    sendJson(res, 403, { error: 'specialist_inheritance_revoked' });
                     return;
                 }
                 const sqlHandler = directSqlHandlers.get(serverName);

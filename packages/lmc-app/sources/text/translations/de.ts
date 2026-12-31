@@ -1688,7 +1688,7 @@ export const de: TranslationStructure = {
             agents: "Agent-Standards",
             agentsKeywords: "modell denkaufwand aufwand berechtigung standard",
             marketplace: "Marktplatz",
-            marketplaceKeywords: "marktplatz mcp skills workflows erweiterungen tools",
+            marketplaceKeywords: "marktplatz mcp skills workflows erweiterungen tools DingTalk Aufgaben Kalender Kontakte OA Genehmigungen Berichte Gruppenchat Bot-Nachrichten",
             agentsSubtitle: "Modell · Denkaufwand · Berechtigungen",
             account: "Konto und Gerätezugriff",
             accountKeywords: "anmelden koppeln autorisieren abmelden konto profil avatar teilen freigabe mitglieder berechtigungen einladen",

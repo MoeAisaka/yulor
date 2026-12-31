@@ -929,11 +929,17 @@ export function isGroupSafeMcpPermissionRequest(
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
   readOnlyNmem = false,
-  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean },
+  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean; groupFiles?: GroupTurnFiles },
 ): boolean {
   if (opts?.groupSafeOnly) {
+    const file = asPlainObject(params.toolCall);
+    if (file.name === 'write_file' || file.name === 'read_file') {
+      if (allowsGroupFile(file, opts.workspaceRoot, opts.groupFiles)) return true;
+      if (file.name === 'write_file') return false;
+    }
     const call = parseMcpToolCall(asPlainObject(params.toolCall));
     if (call?.server === 'lmc' && allowsGroupAction(call.tool, call.args.action)) return true;
+    if (call?.server === 'lmc' && call.tool === 'publish_file' && !call.args.device_alias) return true;
   }
   if (!opts?.groupSafeOnly && allowedServers.size === 0 && directSqlServers.size === 0 && !readOnlyNmem) return false;
   const toolCall = asPlainObject(params.toolCall);
@@ -974,6 +980,46 @@ const SPECIALIST_READ_FILE_ALLOWED_KEYS = new Set([
   'AudioOptions',
   'VideoOptions',
 ]);
+export type GroupTurnFiles = { sessionId: string; inbox: ReadonlySet<string> };
+
+function allowsGroupFile(tool: Record<string, any>, cwd?: string, turn?: GroupTurnFiles): boolean {
+  if (!cwd || !turn || !/^[\w-]{1,191}$/.test(turn.sessionId)) return false;
+  const payloads = [tool.args, tool.rawInput].filter(v => v !== undefined);
+  if (!payloads.length || !payloads.every(isPlainObject)
+      || (payloads.length === 2 && !isDeepStrictEqual(payloads[0], payloads[1]))) return false;
+  const input = payloads[0];
+  const write = tool.name === 'write_file';
+  const keys = write ? new Set(['Path', 'Content', 'Overwrite']) : SPECIALIST_READ_FILE_ALLOWED_KEYS;
+  if (!Object.keys(input).every(k => keys.has(k))
+      || (write && (typeof input.Content !== 'string' || (input.Overwrite !== undefined && typeof input.Overwrite !== 'boolean')))) return false;
+  const validPath = (p: unknown): p is string => typeof p === 'string' && !!p && p.trim() === p
+    && !/[\x00-\x1f]/.test(p) && !p.split(/[\\/]/).includes('..');
+  if (!validPath(input.Path)) return false;
+  try {
+    const root = realpathSync(cwd);
+    if (resolve(cwd) !== root) return false;
+    const target = resolve(root, input.Path);
+    if (tool.locations !== undefined && (!Array.isArray(tool.locations) || !tool.locations.every((loc: unknown) =>
+        isPlainObject(loc) && validPath(loc.path) && resolve(root, loc.path) === target))) return false;
+    if (write) {
+      const outputs = join(root, 'outputs');
+      const dir = join(outputs, turn.sessionId);
+      const leaf = basename(target);
+      if (dirname(target) !== dir || leaf.includes('..')
+          || !/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]{0,180}\.(?:xlsx|pdf|docx|csv|png|jpe?g)$/iu.test(leaf)) return false;
+      // Create one level at a time. A dangling symlink is never a missing path.
+      for (const parent of [outputs, dir]) {
+        try { mkdirSync(parent, { mode: 0o700 }); }
+        catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return false; }
+        if (!lstatSync(parent).isDirectory() || realpathSync(parent) !== parent) return false;
+      }
+    } else if (dirname(target) !== join(root, '.lmc-inbox') || !turn.inbox.has(target)
+        || !lstatSync(dirname(target)).isDirectory() || realpathSync(dirname(target)) !== dirname(target)) return false;
+    const info = lstatSync(target, { throwIfNoEntry: false });
+    return !info ? write : info.isFile() && info.nlink === 1 && realpathSync(target) === target;
+  } catch { return false; }
+}
+
 const SPECIALIST_SENSITIVE_SEGMENT_RE = /^\.(?:env(?:\..+)?|git|ssh|lmc|codex|claude|gemini|aws|gnupg|npmrc|netrc|pypirc|docker|kube)$/i;
 const SPECIALIST_SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)(?:\..+)?|(?:mcp_config|credentials|secrets|auth(?:\..+)?)\.json|.*\.(?:pem|key|p12|pfx|jks|kdbx|token|secret))$/i;
 
@@ -1068,7 +1114,7 @@ function isSpecialistSafeReadFileRequest(
           const hasSql = (opts.directSqlServers?.size ?? 0) > 0;
           serverAllowed = fileLower === 'instructions.md'
             || (fileLower.endsWith('.json') && (toolStem === 'change_title'
-              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'team_specialist' || toolStem === 'resource_hub_sync'))
+              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'team_specialist' || toolStem === 'resource_hub_sync' || toolStem === 'publish_file'))
               || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
         }
       } else {
@@ -1193,6 +1239,8 @@ export function isSpecialistAuthorizedPermissionRequest(
 
   if (call.server === 'lmc' || call.server === 'happy') {
     if (specialistWorkerTool(call.tool)) return true;
+    if (['list_machines', 'list_marketplace', 'get_quota_status', 'read_session_transcript', 'read_member_workspace'].includes(call.tool)
+      && specialistToolAllowed(call.tool)) return true;
     if (call.tool === 'team_specialist') return specialistToolAllowed(call.tool);
     if (call.tool === 'change_title') {
       const keys = Object.keys(call.args);
@@ -1269,6 +1317,7 @@ export function evaluateSpecialistPermissionOutcome(
 function selectAuthorizedPermissionOption(
   rawOptions: unknown,
   allow: boolean,
+  onceOnly = false,
 ): { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' } {
   if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
     return { outcome: 'cancelled' };
@@ -1291,7 +1340,8 @@ function selectAuthorizedPermissionOption(
     seen.add(kind);
   }
 
-  const preferredKinds = allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
+  const preferredKinds = onceOnly ? [allow ? 'allow_once' : 'reject_once']
+    : allow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];
   const allowedKindSet = allow ? ALLOW_KINDS : REJECT_KINDS;
 
   for (const preferredKind of preferredKinds) {
@@ -1360,6 +1410,7 @@ export class AgyAcpSession {
 
   private currentPermissionMode: PermissionMode = 'default';
   private groupSafeOnly = false;
+  private groupFiles?: GroupTurnFiles;
   private groupSafeMcpServers: ReadonlySet<string> = new Set();
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private groupSafeReadOnlyNmem = false;
@@ -1578,6 +1629,7 @@ export class AgyAcpSession {
 
   async runTurn(opts: {
     prompt: string;
+    groupFiles?: GroupTurnFiles;
     model?: string;
     permissionMode: PermissionMode;
     turnTimeoutMs?: number | null;
@@ -1592,8 +1644,10 @@ export class AgyAcpSession {
 
     await prevTurn;
     try {
+      this.groupFiles = this.groupSafeOnly ? opts.groupFiles : undefined;
       return await this.executeSerializedTurn(opts);
     } finally {
+      this.groupFiles = undefined;
       releaseTurnSlot();
     }
   }
@@ -3249,6 +3303,10 @@ export class AgyAcpSession {
     try {
       return buildAgyInlineMediaBlocks(promptText, this.promptCapabilities, {
         allowedRoots: [join(this.cwd, '.lmc-inbox'), ...(this.inboxRoots ?? [])],
+        // A copied or forged inbox note must not inline a previous turn's file either.
+        ...(this.groupSafeOnly ? { statSize: (path: string) =>
+          allowsGroupFile({ name: 'read_file', args: { Path: path } }, this.cwd, this.groupFiles)
+            ? lstatSync(path).size : null } : {}),
       });
     } catch (error) {
       this.log(`agy inline media skipped: ${error instanceof Error ? error.message : String(error)}`);
@@ -3370,6 +3428,7 @@ export class AgyAcpSession {
               {
                 agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
                 groupSafeOnly: this.groupSafeOnly,
+                groupFiles: this.groupFiles,
                 workspaceRoot: this.cwd,
               },
             )
@@ -3387,8 +3446,9 @@ export class AgyAcpSession {
       const permDecision = effectiveSpecialistMode
         ? evaluateSpecialistPermissionOutcome(allow, params.options)
         : null;
-      const outcome = permDecision ? permDecision.outcome : selectAuthorizedPermissionOption(params.options, allow);
       const permToolCall = asPlainObject(params.toolCall);
+      const onceOnly = this.groupSafeOnly && ['read_file', 'write_file'].includes(permToolCall.name);
+      const outcome = permDecision ? permDecision.outcome : selectAuthorizedPermissionOption(params.options, allow, onceOnly);
       if (effectiveSpecialistMode && permDecision && !permDecision.granted) {
         this.emit({
           type: 'event',

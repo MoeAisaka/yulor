@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.233` · `Agent 1.2.373`** — Les administrateurs peuvent approuver un groupe DingTalk en un clic. Les groupes approuvés peuvent demander des réponses aux spécialistes et des rapports publics. Les étapes de réflexion sont réunies dans une carte dépliable.
+> **`v2.10.234` · `Agent 1.2.374`** — Les spécialistes peuvent utiliser les outils autorisés pour une seule tâche. Les discussions DingTalk affichent la progression et permettent de recevoir des fichiers et des rapports adaptés au mobile.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

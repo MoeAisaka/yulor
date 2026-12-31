@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.233 — DingTalk Group Approvals, Specialist Replies, Unified Thinking Card & Edge-Aligned Hover",
+  "latestTitle": "Yulor 2.10.234 — Specialist access, DingTalk replies and Autopilot",
   "entries": [
+    {
+      "title": "Yulor 2.10.234 — Specialist access, DingTalk replies and Autopilot",
+      "summary": "2026-12-31 · Specialists can use approved member tools for a single task. DingTalk chats get live progress, native files and mobile-friendly reports.",
+      "markdown": "- **Specialist tasks** Manual dispatch combines the caller’s enabled remote tools and skills with the specialist’s own set. The specialist can read the unlocked source conversation, small text files in its shared project and authorized memory during the run. Private memory stays read-only.\n- **Company groups** Approved business queries prefer the current speaker’s access. Eligible read services can fall back to the host’s business account. Public specialists keep the original speaker for the task.\n- **DingTalk replies** Follow progress on streaming cards, open reports, ask follow-up questions and summon public specialists. Receive images and files directly, read wide tables on mobile and send screenshots or documents in approved company groups.\n- **Marketplace** Seven optional DingTalk integrations cover tasks, calendar, contacts, OA approvals, work reports, group chat and robot messages. Configure a personal endpoint and an optional token.\n- **Autopilot and Agent 1.2.374** In-chat missions pause reminders while workers or specialists are active. Antigravity recognizes trusted internal reads and progress updates. Destructive operations, pushes and external writes still require approval. Lead specialists can repeat an approved worker permission mode. Host tool rules follow the verified admin-only grant."
+    },
     {
       "title": "Yulor 2.10.233 — DingTalk Group Approvals, Specialist Replies, Unified Thinking Card & Edge-Aligned Hover",
       "summary": "2026-12-31 · Administrators can approve DingTalk groups in one tap, approved company groups support public reports and specialist replies, admin-exclusive personal specialists keep native host toolchains, thinking updates merge into one default-folded card with soft refresh, and transcript cards share edge-aligned hover fills.",

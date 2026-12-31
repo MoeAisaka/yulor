@@ -1688,7 +1688,7 @@ export const fr: TranslationStructure = {
             agents: "Paramètres d’Agent par défaut",
             agentsKeywords: "modèle raisonnement effort autorisation défaut agent",
             marketplace: "Marché",
-            marketplaceKeywords: "marché marketplace mcp skills workflows extensions outils",
+            marketplaceKeywords: "marché marketplace mcp skills workflows extensions outils DingTalk tâches calendrier contacts validations OA rapports discussion de groupe messages du robot",
             agentsSubtitle: "Modèle · Raisonnement · Autorisations",
             account: "Compte et accès des appareils",
             accountKeywords: "connexion jumeler autoriser déconnexion compte profil avatar partage membres permissions inviter",

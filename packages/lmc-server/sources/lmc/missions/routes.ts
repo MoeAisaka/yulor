@@ -22,6 +22,7 @@ import { isPendingApprovalBlocked } from '../access/pendingApproval';
 import { readSessionCookies } from '../sessionCookies';
 import { managedMissionHooksStore } from './hooksStore';
 import { missionStore } from './store';
+import { withDelegateBackoff } from './pacingScheduler';
 
 export interface ResolvedMissionSessionBinding {
     sessionId: string;
@@ -32,6 +33,7 @@ export interface ResolvedMissionSessionBinding {
     isWorker?: boolean;
     isGroupBot?: boolean;
     metadataUnreadable?: boolean;
+    hasDispatchedWorker?: boolean;
 }
 
 export interface MissionRouteDeps {
@@ -41,6 +43,7 @@ export interface MissionRouteDeps {
     verifySessionOwnership?: (accountId: string, sessionId: string) => Promise<boolean>;
     /** Resolves an account-owned Hub session's live binding (engine/model/machineId/path/role) for `current_session` missions. */
     resolveSessionBinding?: (accountId: string, sessionId: string) => Promise<ResolvedMissionSessionBinding | null>;
+    listSourceRuns?: (sessionId: string) => readonly { sourceSessionId?: string | null; triggeredByAccountId?: string | null; status: string }[];
     /** Best-effort notification hook when a mission parks on Red-Gate `awaiting_approval`. */
     onApprovalParked?: (input: { accountId: string; mission: AutopilotMission }) => Promise<void> | void;
     /** Best-effort hook when a pending Red-Gate approval is settled via Web (approve/reject/cancel). */
@@ -744,8 +747,18 @@ export function registerMissionRoutes(app: FastifyInstance<any, any, any, any>, 
             const { account, tokenKind, extras } = await requireRuntimeAuth(req);
             const { id } = req.params as { id: string };
             const body = pacingCheckBodySchema.parse(req.body ?? {});
-            const result = missionStore.evaluateAndRecordPacing(account.id, id, body, runtimeBinding(tokenKind, extras));
-            return { ok: true, mission: result.mission, pacingDecision: result.pacingDecision, serverNowMs: Date.now() };
+            const binding = runtimeBinding(tokenKind, extras);
+            const snapshot = missionStore.getForAccount(account.id, id);
+            const sid = snapshot?.workspaceMode === 'current_session' ? snapshot.sessionId : undefined;
+            const session = sid && (!binding || binding.callerSessionId === sid) && deps.resolveSessionBinding
+                ? await deps.resolveSessionBinding(account.id, sid).catch(() => null) : null;
+            // Validate the current lease and runtime after the asynchronous session lookup.
+            const result = missionStore.evaluateAndRecordPacing(account.id, id, body, binding);
+            const serverNowMs = Date.now();
+            const runs = sid && session?.sessionId === sid && !session.hasDispatchedWorker
+                ? deps.listSourceRuns?.(sid) ?? [] : [];
+            const pacingDecision = withDelegateBackoff(result.pacingDecision, result.mission, session, runs, serverNowMs);
+            return { ok: true, mission: result.mission, pacingDecision, serverNowMs };
         });
 
         scope.post('/v1/lmc/missions/:id/transition', { bodyLimit: 16 * 1024 }, async (req) => {

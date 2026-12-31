@@ -315,6 +315,7 @@ export async function runCodex(opts: {
     // Create session
     //
 
+    const sharedRuntime = getSharedRuntime();
     const specialistBirth = readSpecialistBirthFromEnv();
     const initialPermissionMode = specialistBirth
         ? specialistBirth.permissionMode
@@ -355,7 +356,6 @@ export async function runCodex(opts: {
         metadata.specialist = specialistBirth;
     }
 
-    const sharedRuntime = getSharedRuntime();
     const preSessionOverrideAccountId = !sharedRuntime
         ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
         : null;
@@ -1990,16 +1990,18 @@ export async function runCodex(opts: {
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
-                ...(marketplaceBundle?.groupSafeOnly ? { LMC_MCP_GROUP_TOOLS: happyServer.toolNames.join(',') } : {}),
+                ...(marketplaceBundle?.groupSafeOnly ? { LMC_MCP_GROUP_TOOLS: happyServer.toolNames.join(','), LMC_MCP_GROUP_SESSION: session.sessionId } : {}),
                 ...(specialistBirth ? buildSpecialistEnvVars(specialistBirth) : {}),
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
             tools: marketplaceBundle?.groupSafeOnly
-                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'resource_hub_sync')
+                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'resource_hub_sync' || name === 'publish_file')
                     .map(name => [name, { approval_mode: 'approve' as const }]))
                 : hubCodexMcpTools(session.getMetadata(),
-                    sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth : null, happyServer.toolNames),
+                    sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth
+                        : specialistBirth?.memberRun && marketplaceBundle?.specialistMemberRun
+                            ? { ...specialistBirth, allowChildWorkers: undefined } : null, happyServer.toolNames),
         },
     });
     let threadToolsKey = JSON.stringify(mcpServersForRole().happy.tools);

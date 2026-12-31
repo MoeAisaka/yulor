@@ -10,7 +10,7 @@ import { startAiTraffic } from './aiTraffic';
 import { startEgressHealth } from './egressHealth';
 import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
-import { specialistWorkspace, supportsSpecialistIsolation } from './specialistWorkspace';
+import { cleanupSpecialistWorkspace, specialistWorkspace, supportsSpecialistIsolation } from './specialistWorkspace';
 import { retireUnconfirmedSpecialist, SpecialistIsolationJournal } from './specialistIsolationJournal';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { killProcessTreeAsync, reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
@@ -1863,6 +1863,7 @@ export async function startDaemon(): Promise<void> {
       }
       let targetDir = isolated ? specialistWorkspace(parsedRuntime, configuration.lmcHomeDir).projectDir : baseDir;
       if (isolated && parsedRuntime) parsedRuntime.metadata.path = targetDir;
+      let dispatched = false;
       if (req.useWorktree) {
         try {
           const wt = await createManagedWorktree({
@@ -1937,8 +1938,13 @@ export async function startDaemon(): Promise<void> {
             return { ok: false, error: `专员会话启动后投递任务指令失败：${delivered.error}` };
           }
         }
+        dispatched = true;
         return { ok: true, sessionId, directory: targetDir };
       } finally {
+        if (!dispatched && isolated && parsedRuntime?.specialistMemberRun) {
+          await cleanupSpecialistWorkspace(specialistId, runId, configuration.lmcHomeDir)
+            .catch(() => logger.warn('[DAEMON] Failed to clean up an unsuccessful specialist launch'));
+        }
         if (runtimeFile) {
           await fs.unlink(runtimeFile).catch(() => {});
         }
@@ -2123,6 +2129,21 @@ export async function startDaemon(): Promise<void> {
       isolatedContinuations.add(id);
       try { return await continueSpecialist(params, true); }
       finally { isolatedContinuations.delete(id); }
+    });
+
+    if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-run-cleanup', async params => {
+      const parsed = z.object({
+        specialistId: z.string().regex(/^sp_[a-z0-9]{8,24}$/),
+        runId: z.string().regex(/^sr_[a-z0-9]{10,32}$/),
+      }).strict().safeParse(params);
+      if (!parsed.success) return { ok: false, error: 'Invalid specialist run.' };
+      // Match the server's terminal token flush window. Never stop the session from a cleanup RPC.
+      const { specialistId, runId } = parsed.data;
+      setTimeout(() => {
+        void cleanupSpecialistWorkspace(specialistId, runId, configuration.lmcHomeDir)
+          .catch(() => logger.warn('[DAEMON] Failed to clean up a terminal specialist workspace'));
+      }, 10_000).unref();
+      return { ok: true };
     });
 
     apiMachine.registerDeviceHandler('specialist-stop', async (params: unknown) => {

@@ -4,6 +4,7 @@ import { ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 export type SpecialistPermissionMode = 'default' | 'read-only' | 'yolo';
 
 export interface SpecialistBirthContext {
+    memberRun?: true;
     isHrSpecialist?: true;
     allowChildWorkers?: true;
     specialistChildWorker?: true;
@@ -74,6 +75,9 @@ export function specialistWorkerTool(name: string, birth = readSpecialistBirthFr
 }
 
 export function specialistToolAllowed(name: string, birth = readSpecialistBirthFromEnv()): boolean {
+    if (name === 'read_member_workspace') return !!birth?.memberRun && !birth.specialistChildWorker;
+    if (birth?.memberRun && !birth.specialistChildWorker
+        && ['list_marketplace', 'read_session_transcript', 'list_machines', 'get_quota_status'].includes(name)) return true;
     if (birth?.specialistChildWorker && (name === 'team_specialist' || name === 'collab_room')) return false;
     return !SPECIALIST_EXCLUDED_TOOL_NAMES.has(name) || specialistWorkerTool(name, birth);
 }
@@ -145,6 +149,7 @@ export function readSpecialistBirthFromEnv(env: NodeJS.ProcessEnv = process.env)
     return {
         specialistId,
         runId,
+        ...(env.LMC_SPECIALIST_MEMBER_RUN === '1' && env.LMC_SPECIALIST_CHILD_WORKER !== '1' ? { memberRun: true as const } : {}),
         ...(env.LMC_SPECIALIST_HR === '1' && env.LMC_SPECIALIST_CHILD_WORKER !== '1' ? { isHrSpecialist: true as const } : {}),
         ...(env.LMC_SPECIALIST_CHILD_WORKER === '1' ? { specialistChildWorker: true as const }
             : env.LMC_SPECIALIST_ALLOW_CHILD_WORKERS === '1' ? { allowChildWorkers: true as const } : {}),
@@ -157,6 +162,7 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
     const allowed = sanitizeSpecialistAllowedItems(ctx.allowedMarketplaceItemIds);
     return {
         LMC_SPECIALIST_ID: ctx.specialistId,
+        ...(ctx.memberRun && !ctx.specialistChildWorker ? { LMC_SPECIALIST_MEMBER_RUN: '1' } : {}),
         ...(ctx.isHrSpecialist && !ctx.specialistChildWorker ? { LMC_SPECIALIST_HR: '1' } : {}),
         ...(ctx.specialistChildWorker ? { LMC_SPECIALIST_CHILD_WORKER: '1' }
             : ctx.allowChildWorkers === true ? { LMC_SPECIALIST_ALLOW_CHILD_WORKERS: '1' } : {}),

@@ -72,6 +72,7 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'LMC_SPECIALIST_PERMISSION_MODE',
     'LMC_SPECIALIST_ISOLATED',
     'LMC_SPECIALIST_ALLOWED_ITEMS',
+    'LMC_SPECIALIST_MEMBER_RUN',
     'LMC_MASTER_KEY',
     'LMC_ISOLATED_BROWSER_URL',
     'LMC_ISOLATED_BROWSER_ACCOUNT_ID',
@@ -386,6 +387,12 @@ export interface MarketplaceRuntimeBundle {
     specialistDeptMemorySpace?: string;
     specialistPersonalSpaceId?: string;
     specialistOwnerReadOnlySpaceId?: string;
+    specialistCallerReadOnlySpaceId?: string;
+    specialistCallerDeptSpaceId?: string;
+    specialistInheritedItemIds?: string[];
+    specialistSourceSessionId?: string;
+    specialistMemberRun?: true;
+    specialistMemberProject?: { accountId: string; username?: string; project: string };
     /** Server-attested top-level organization department ID for active human members (omitted on restricted/offboarded bundles). */
     memberTopDeptId?: string;
     builtinRequiredMcps: string[];
@@ -1678,6 +1685,11 @@ export function applySpecialistCapabilityAllowlist(
     // Fail closed whenever a non-empty allowlist was configured: even if every token is invalid,
     // keep ONLY the core `lmc` server instead of falling open to the host's full bundle.
     allowedIds.add('lmc');
+    if (bundle.specialistServiceOnly && !bundle.groupSafeOnly && !bundle.confidentialOnly && !bundle.quickAskOnly) {
+        for (const id of bundle.specialistInheritedItemIds ?? []) {
+            if (/^[A-Za-z0-9._-]{1,64}$/.test(id)) allowedIds.add(id);
+        }
+    }
 
     const mcpServers = bundle.mcpServers.filter((m) => allowedIds.has(m.itemId));
     const skills = bundle.skills.filter((s) => allowedIds.has(s.itemId));
@@ -1885,7 +1897,7 @@ function resolveSafeManagedRootDir(rawDir: string, trustedBaseDirs?: readonly st
  * refuses symlinked roots and entries, and cleanly prunes previously managed entries once disabled.
  */
 export function materializeMarketplaceSkillsAndWorkflows(
-    bundle: Pick<MarketplaceRuntimeBundle, 'skills' | 'workflows'>,
+    bundle: Pick<MarketplaceRuntimeBundle, 'skills' | 'workflows' | 'specialistInheritedItemIds'>,
     opts: { skillDirs?: string[]; workflowDirs?: string[]; trustedBaseDirs?: string[] },
 ): { writtenSkills: string[]; writtenWorkflows: string[] } {
     const writtenSkills: string[] = [];
@@ -1901,6 +1913,8 @@ export function materializeMarketplaceSkillsAndWorkflows(
             }
             const activeSlugs = new Set<string>();
             for (const skill of bundle.skills) {
+                // Caller skills are fetched on demand by list_marketplace, never written into the shared provider profile.
+                if (bundle.specialistInheritedItemIds?.includes(skill.itemId)) continue;
                 if (!SAFE_SLUG_RE.test(skill.slug)) continue;
                 const targetDir = join(skillDirReal, skill.slug);
                 const markerPath = join(targetDir, MANAGED_SKILL_MARKER);

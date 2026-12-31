@@ -1,3 +1,5 @@
+import { memberWorkspaceTool, readMemberProject } from '@/modules/yulor/memberWorkspace';
+import { fetchMarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 /**
  * Happy MCP server
  * Provides LMC CLI specific tools including chat session title management
@@ -16,9 +18,10 @@ import { boardUpdate } from '@/modules/orchestration/board';
 import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 import { assignTask, awaitReport, configureWorker, reportTask, reviewReport, spawnWorker, type OrchestrationPort } from '@/modules/orchestration/tools';
 import { resumeDaemonSessionWith, spawnDaemonSessionWith } from '@/daemon/controlClient';
-import { realpathSync } from 'node:fs';
+import { realpathSync, lstatSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
+import { specialistRunStorage } from '@/daemon/specialistWorkspace';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
 import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
@@ -36,7 +39,7 @@ import { logger } from "@/ui/logger";
 import { ApiSessionClient, hubTitleFixed } from "@/api/apiSession";
 import { AGENT_MAIL_MAX_HOPS, type AgentMailClient, type DirectoryEntry } from "@/modules/agentMail/agentMail";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
+import { groupPublishTool, FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
 import { normalizeAutoSessionTitle } from '@/modules/common/sessionAutoTitle';
 import type { ShareFileInput } from '@/modules/common/fileShares';
 import type { FilePublication } from '@/modules/common/filePublications';
@@ -151,7 +154,6 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'get_workspace_recap',
     'get_reflect_recap',
     'list_published_files',
-    'publish_file',
     'list_review_items',
     'list_checkpoints',
     'diff_checkpoint',
@@ -240,9 +242,13 @@ export function createMcpServer(
         directSqlServers?: DirectSqlServerSpec[];
         directSqlAuditLog?: DirectSqlAuditLog;
         isGroupBot?: boolean;
+        outputRoot?: string;
         isQuickAsk?: boolean;
         isConfidential?: boolean;
         isSpecialistSession?: boolean;
+        memberRun?: boolean;
+        memberProject?: (path?: string) => Promise<YulorToolResponse>;
+        specialistCatalog?: (query?: string) => Promise<YulorToolResponse>;
         onSpecialistReported?: (action: string, runId?: string) => void;
         missionPort?: MissionToolPort | null;
         inspectTargetIsolation?: (targetSessionId: string) => Promise<'isolated' | 'allowed' | 'error'>;
@@ -268,7 +274,9 @@ export function createMcpServer(
         const meta = orchestration?.metadata();
         return meta?.peerCollaborationIsolated === true || meta?.peerCollaborationLocked === true;
     };
-    const checkCrossSessionAccess = async (targetId: string): Promise<string | null> => {
+    const checkCrossSessionAccess = async (targetId: string, transcriptOnly = false): Promise<string | null> => {
+        // Only the server reader may resolve the run-bound source. No cached key, mail or write grant.
+        if (specialistSession && transcriptOnly && actorOptions?.memberRun) return null;
         if (relation(targetId) !== null) return null;
         if (specialistSession) return 'Specialists may contact only their directly bound workers.';
         if (isCallerIsolated()) {
@@ -299,8 +307,12 @@ export function createMcpServer(
         try { return { content: [{ type: 'text' as const, text: JSON.stringify(await shareFile(args)) }] }; }
         catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'File sharing failed' }] }; }
     });
-    if (publishFile && offered('publish_file')) mcp.registerTool('publish_file', FILE_PUBLISH_TOOL, async (args) => {
+    if (publishFile && offered('publish_file')) mcp.registerTool('publish_file', groupBot ? groupPublishTool(yulor?.sessionId) : FILE_PUBLISH_TOOL, async (args) => {
         try {
+            if (groupBot && (!yulor?.sessionId || ('device_alias' in args && args.device_alias)
+                || (!args.job_id && !groupOutputFile(yulor.sessionId, args.path, actorOptions?.outputRoot)))) {
+                throw new Error('Group delivery requires a generated file under outputs/<session-id>/.');
+            }
             const result = fileDeliveryResult(await publishFile(args) as FilePublication, configuration.webappUrl);
             return { isError: result.state === 'failed', content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
         }
@@ -324,7 +336,7 @@ export function createMcpServer(
                 const targetId = args.session_id?.trim();
                 let reader = transcript;
                 if (targetId && targetId !== yulor?.sessionId) {
-                    const denied = await checkCrossSessionAccess(targetId);
+                    const denied = await checkCrossSessionAccess(targetId, true);
                     if (denied) {
                         return { content: [{ type: 'text', text: denied }], isError: true };
                     }
@@ -570,6 +582,10 @@ export function createMcpServer(
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
         };
+        if (specialistSession && actorOptions?.memberRun && actorOptions.memberProject && offered('read_member_workspace')) {
+            const read = actorOptions.memberProject;
+            mcp.registerTool('read_member_workspace', memberWorkspaceTool, args => wrapYulor(() => read(args.path))());
+        }
         if (offered('get_quota_status')) mcp.registerTool('get_quota_status', YULOR_PLATFORM_TOOL_DEFS.get_quota_status, (args) => wrapYulor(() => runGetQuotaStatus(yulor, args as any))());
         if (offered('list_machines')) mcp.registerTool('list_machines', YULOR_PLATFORM_TOOL_DEFS.list_machines, (args) => wrapYulor(() => runListMachines(yulor, args as any))());
         if (offered('send_notification')) mcp.registerTool('send_notification', YULOR_PLATFORM_TOOL_DEFS.send_notification, (args) => wrapYulor(() => runSendNotification(yulor, args as any))());
@@ -594,7 +610,9 @@ export function createMcpServer(
         if (offered('list_published_files')) mcp.registerTool('list_published_files', YULOR_PLATFORM_TOOL_DEFS.list_published_files, (args) => wrapYulor(() => runListPublishedFiles(yulor, args as any))());
         if (offered('manage_routines')) mcp.registerTool('manage_routines', YULOR_PLATFORM_TOOL_DEFS.manage_routines, (args) => wrapYulor(() => runManageRoutines(yulor, args as any))());
         if (!excludeAccountTools) {
-            if (offered('list_marketplace')) mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() => runListMarketplace(yulor, args as any))());
+            if (offered('list_marketplace')) mcp.registerTool('list_marketplace', YULOR_PLATFORM_TOOL_DEFS.list_marketplace, (args) => wrapYulor(() =>
+                specialistSession && actorOptions?.specialistCatalog
+                    ? actorOptions.specialistCatalog(typeof args.query === 'string' ? args.query : undefined) : runListMarketplace(yulor, args as any))());
             if (offered('manage_extensions')) mcp.registerTool('manage_extensions', YULOR_PLATFORM_TOOL_DEFS.manage_extensions, (args) => wrapYulor(() => runManageExtensions(yulor, args as any))());
             if (offered('run_workflow')) mcp.registerTool('run_workflow', YULOR_PLATFORM_TOOL_DEFS.run_workflow, (args) => wrapYulor(() => runWorkflowTool(yulor, args as any))());
             if (offered('manage_lan_ssh')) mcp.registerTool('manage_lan_ssh', YULOR_PLATFORM_TOOL_DEFS.manage_lan_ssh, (args) => wrapYulor(() => runManageLanSsh(yulor, args as any))());
@@ -748,6 +766,19 @@ export interface OrchestrationHost {
     missionId?: string | null;
 }
 
+export function groupOutputFile(sessionId: string, path?: string, cwd = process.cwd()): boolean {
+    if (!path?.startsWith('outputs/' + sessionId + '/') || !/^[\w-]{1,191}$/.test(sessionId) || path.includes('..') || path.includes('\\')) return false;
+    try {
+        const root = resolve(realpathSync(cwd), 'outputs', sessionId);
+        const full = resolve(realpathSync(cwd), path);
+        const leaf = relative(root, full);
+        if (!/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]{0,180}\.(?:xlsx|pdf|docx|csv|png|jpe?g)$/iu.test(leaf)
+            || realpathSync(full) !== full) return false;
+        const info = lstatSync(full);
+        return info.isFile() && info.nlink === 1;
+    } catch { return false; }
+}
+
 export async function startHappyServer(client: ApiSessionClient, mail: AgentMailClient | null = null, handoff: HandoffPort | null = null, host: OrchestrationHost | null = null) {
     logger.debug(`[happyMCP] server:start sessionId=${client.sessionId}`);
     const authToken = randomBytes(32).toString('hex');
@@ -810,6 +841,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 ? resolveSharedAccountWorkspacePaths({
                     accountId: sharedRuntimeInfo.accountId,
                     accountUsername: sharedRuntimeInfo.accountUsername,
+                    ...specialistRunStorage(sharedRuntimeInfo),
                     project,
                     lmcHomeDir: configuration.lmcHomeDir,
                     ensureDirs: false,
@@ -878,6 +910,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return resolveSharedAccountWorkspacePaths({
                 accountId: sharedRuntimeInfo.accountId,
                 accountUsername: sharedRuntimeInfo.accountUsername,
+                ...specialistRunStorage(sharedRuntimeInfo),
                 project: host?.sharedProject ?? sharedRuntimeInfo.project,
                 lmcHomeDir: configuration.lmcHomeDir,
                 ensureDirs: false,
@@ -1111,8 +1144,13 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             (other) => relationTo(client.getMetadata()?.orchestration, other),
             (update) => client.updateMetadata(update, { strict: true }),
             orchestration,
-            (other) => client.transcriptReaderFor(other),
-            input => client.publishFile(input),
+            (other) => client.transcriptReaderFor(other, isSpecialistSession),
+            input => {
+                if (!host?.isGroupBot) return client.publishFile(input);
+                if (input.job_id && !input.path) return client.filePublicationStatus(input.job_id);
+                if (!input.path || input.job_id || input.device_alias) throw new Error('Invalid group publication');
+                return client.filePublicationStatus(client.startFilePublication(input.path, undefined, { groupOutput: true }).id);
+            },
             input => client.shareFile(input),
             yulor,
             workspace,
@@ -1123,9 +1161,34 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 directSqlServers: host?.directSqlServers,
                 directSqlAuditLog,
                 isGroupBot: host?.isGroupBot === true,
+                outputRoot: client.getMetadata?.()?.path,
                 isQuickAsk,
                 isConfidential,
                 isSpecialistSession,
+                memberRun: sharedRuntimeInfo?.specialistMemberRun === true && !sharedRuntimeInfo.specialistChildWorker,
+                memberProject: async path => {
+                    try {
+                        const bundle = await fetchMarketplaceRuntimeBundle(sessionAuthToken);
+                        if (!bundle || bundle.accountId !== sharedRuntimeInfo?.accountId) throw new Error();
+                        const data = readMemberProject(bundle, path, configuration.lmcHomeDir);
+                        return { text: JSON.stringify(data), isError: false };
+                    } catch {
+                        return { text: 'Project unavailable or path not permitted.', isError: true };
+                    }
+                },
+                specialistCatalog: async query => {
+                    const bundle = await fetchMarketplaceRuntimeBundle(sessionAuthToken);
+                    if (!bundle?.specialistMemberRun || bundle.accountId !== sharedRuntimeInfo?.accountId) {
+                        return { text: 'Member capabilities are unavailable for this run.', isError: true };
+                    }
+                    const skill = query && bundle.skills.find(s => s.slug === query || s.itemId === query);
+                    const result = skill ? { name: skill.name, content: skill.content } : {
+                        servers: bundle.summary.activeMcps, skills: bundle.summary.activeSkills,
+                        sourceSessionId: bundle.specialistSourceSessionId,
+                        hint: 'Use list_marketplace with an exact skill slug as query to read it.',
+                    };
+                    return { text: JSON.stringify(result), isError: false };
+                },
                 onSpecialistReported: host?.onSpecialistReported,
                 inspectTargetIsolation: (other) => typeof (client as Partial<ApiSessionClient>).inspectPeerIsolation === 'function'
                     ? client.inspectPeerIsolation(other)
@@ -1193,7 +1256,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         actorRole,
         includeAdminTools,
         excludeAccountTools: isLegacyOverrideMember,
-        toolNames: HAPPY_MCP_TOOL_NAMES.filter(name => {
+        toolNames: [...HAPPY_MCP_TOOL_NAMES, 'read_member_workspace'].filter(name => {
+            if (name === 'read_member_workspace' && (!isSpecialistSession || !sharedRuntimeInfo?.specialistMemberRun)) return false;
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (isQuickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
             if (isConfidential && CONFIDENTIAL_EXCLUDED_TOOL_NAMES.has(name)) return false;

@@ -152,7 +152,12 @@ describe('sharedAccountPolicyProxy', () => {
             expect(policy.preserveHostToolchain).toBe(allowed);
             expect(policy.env.NMEM_IGNORE_HOST_CONFIG).toBe('1');
             expect(policy.mcpServers).toEqual({});
-            if (engine === 'codex') expect(policy.env.CODEX_HOME).toContain('shared-profiles');
+            if (engine === 'codex') {
+                expect(policy.env.CODEX_HOME).toContain('shared-profiles');
+                const rules = readFileSync(join(policy.env.CODEX_HOME!, 'AGENTS.md'), 'utf8');
+                expect(rules.includes('No Agent Host Takeover')).toBe(!allowed);
+                expect(rules).toContain('No Credential Leaks');
+            }
             for (const key of SHARED_CLEARED_HOST_TOKEN_KEYS) {
                 expect(env[key]).toBe(allowed ? 'inherited' : '');
                 expect(policy.env[key]).not.toBe('inherited');
@@ -2203,7 +2208,7 @@ describe('sharedAccountPolicyProxy', () => {
         }
     });
 
-    it.each(['public', 'department', 'personal', 'wrong-id', 'invalid-dept', 'missing-owner', 'foreign-bundle', 'wrong-owner', 'codex', 'claude'])(
+    it.each(['public', 'department', 'caller', 'personal', 'wrong-id', 'invalid-dept', 'missing-owner', 'foreign-bundle', 'wrong-owner', 'codex', 'claude'])(
         'enforces %s specialist spaces at the HTTP boundary without capture', async tier => {
         const nmem = await startFakeNmem();
         const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
@@ -2216,6 +2221,8 @@ describe('sharedAccountPolicyProxy', () => {
         const bundle = bundleOf({
             accountId: tier === 'foreign-bundle' ? 'other' : 'svc',
             builtinRequiredMcps: ['lmc'], specialistServiceOnly: true, specialistSharedMemorySpace: 'shared-all',
+            ...(tier === 'caller' ? { specialistMemberRun: true as const, specialistCallerReadOnlySpaceId: 'member-caller',
+                specialistCallerDeptSpaceId: 'dept-caller' } : {}),
             ...(tier !== 'public' ? { specialistDeptMemorySpace: tier === 'invalid-dept' ? 'dept-../42' : dept } : {}),
             ...(personal || ['wrong-id', 'missing-owner', 'foreign-bundle', 'wrong-owner'].includes(tier) ? {
                 specialistPersonalSpaceId: tier === 'wrong-id' ? 'sp-sp_ijklmnop' : own,
@@ -2247,7 +2254,7 @@ describe('sharedAccountPolicyProxy', () => {
         const names = (await call('')).result.tools.map((tool: any) => tool.name);
         expect(names.includes('memory_add')).toBe(personal);
         expect(names).not.toContain('sync_thread');
-        const readable = personal ? [own, owner, dept, 'shared-all'] : tier === 'department' ? [dept, 'shared-all'] : ['shared-all'];
+        const readable = tier === 'caller' ? ['member-caller', 'dept-caller', dept, 'shared-all'] : personal ? [own, owner, dept, 'shared-all'] : tier === 'department' ? [dept, 'shared-all'] : ['shared-all'];
         const before = nmem.mcpCalls().length;
         await call('memory_search', { query: 'test' });
         expect(nmem.mcpCalls().slice(before).map(c => c.headers['x-nmem-space-id']).sort()).toEqual([...readable].sort());
@@ -2267,7 +2274,7 @@ describe('sharedAccountPolicyProxy', () => {
             expect(c.headers['x-nmem-agent-id']).toBeUndefined();
             if (c.message.params?.name === 'memory_add') expect(c.headers['x-nmem-space-id']).toBe(own);
         }
-        if (personal || tier === 'department') {
+        if (personal || tier === 'department' || tier === 'caller') {
             const baseline = nmem.mcpCalls().length;
             currentBundle = null;
             expect((await call('memory_search')).error).toBe('specialist_memory_not_authorized');

@@ -56,6 +56,7 @@ import {
   combineRetrySafety,
   type AgyAcpAttemptRef,
   type AgyAcpRetryGate,
+  type GroupTurnFiles,
   type AgyRetrySafety,
   type AgyUsageHandoffFs,
 } from './AgyAcpSession';
@@ -450,7 +451,7 @@ export class AgyBackend implements AgentBackend {
     return { sessionId: this.cwd };
   }
 
-  async sendPrompt(sessionId: SessionId, prompt: string): Promise<void> {
+  async sendPrompt(sessionId: SessionId, prompt: string, groupFiles?: GroupTurnFiles): Promise<void> {
     const prev = this.promptChain;
     const mustWaitForPrior = this.activePrompts > 0 || this.retiringPrintPromises.size > 0;
     this.activePrompts += 1;
@@ -464,14 +465,14 @@ export class AgyBackend implements AgentBackend {
       if (mustWaitForPrior) {
         await prev.catch(() => {});
       }
-      await this.executeSendPrompt(sessionId, prompt);
+      await this.executeSendPrompt(sessionId, prompt, groupFiles);
     } finally {
       this.activePrompts -= 1;
       release();
     }
   }
 
-  private async executeSendPrompt(_sessionId: SessionId, prompt: string): Promise<void> {
+  private async executeSendPrompt(_sessionId: SessionId, prompt: string, groupFiles?: GroupTurnFiles): Promise<void> {
     if (this.disposed) {
       throw new AgyTurnCancelledError();
     }
@@ -522,7 +523,7 @@ export class AgyBackend implements AgentBackend {
 
       const outcome =
         this.transport === 'acp'
-          ? await this.runSingleAcpAttempt(currentPrompt, turnStartedAt, retryGateForAttempt)
+          ? await this.runSingleAcpAttempt(currentPrompt, turnStartedAt, retryGateForAttempt, groupFiles)
           : await this.runSinglePrintAttempt(currentPrompt);
 
       if (!outcome.ok) {
@@ -967,10 +968,11 @@ export class AgyBackend implements AgentBackend {
     prompt: string,
     turnStartedAt: number,
     retryGate?: AgyAcpRetryGate,
+    groupFiles?: GroupTurnFiles,
   ): Promise<AttemptOutcome> {
     const timeoutMs = parsePrintTimeoutMs(this.printTimeout);
     const acpOutcome = await this.acpSession!.runTurn({
-      prompt,
+      prompt, groupFiles,
       model: this.model,
       permissionMode: this.permissionMode,
       turnTimeoutMs: timeoutMs !== null ? timeoutMs + 30_000 : null,

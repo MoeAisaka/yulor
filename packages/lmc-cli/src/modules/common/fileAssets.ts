@@ -53,7 +53,7 @@ export async function publishFileAsset(
     target: string,
     progress?: (bytes: number, total: number) => void,
     signal?: AbortSignal,
-    options?: { displayName?: string },
+    options?: { displayName?: string; groupOutput?: true },
 ): Promise<SavedFile> {
     const capability = await port.http.get('/v1/files/capabilities', { signal }).catch(error => {
         if (axios.isAxiosError(error) && error.response?.status === 404) throw new Error('请先升级 LMC 中心以支持持久文件');
@@ -63,7 +63,7 @@ export async function publishFileAsset(
     const sharedIsolated = isSharedIsolatedProcess();
     const sharedRoots = getSharedConfinementRoots();
     const path = await resolveResourceFile(port.root(), target, sharedIsolated ? { confineToRoot: true, allowedRoots: sharedRoots } : undefined);
-    const openFlags = sharedIsolated && typeof constants.O_NOFOLLOW === 'number'
+    const openFlags = (sharedIsolated || options?.groupOutput) && typeof constants.O_NOFOLLOW === 'number'
         ? constants.O_RDONLY | constants.O_NOFOLLOW
         : constants.O_RDONLY;
     const handle = await open(path, openFlags);
@@ -83,6 +83,13 @@ export async function publishFileAsset(
             }
         }
         const initial = await handle.stat();
+        if (options?.groupOutput) {
+            const root = await realpath(port.root());
+            const expected = join(root, 'outputs', port.sessionId, basename(target));
+            const current = await lstat(expected);
+            if (await realpath(path) !== expected || !current.isFile() || initial.nlink !== 1
+                || initial.dev !== current.dev || initial.ino !== current.ino) throw new Error('Invalid group output');
+        }
         if (!initial.isFile() || initial.size > FILE_ASSET_MAX_SIZE) throw new Error('仅支持不超过 2 GiB 的普通文件');
         const key = getRandomBytes(32), id = randomUUID();
         const cleanDisplay = options?.displayName

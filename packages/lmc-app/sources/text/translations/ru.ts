@@ -1688,7 +1688,7 @@ export const ru: TranslationStructure = {
             agents: "Настройки агентов",
             agentsKeywords: "модель рассуждения усилие разрешения по умолчанию",
             marketplace: "Маркетплейс",
-            marketplaceKeywords: "маркетплейс mcp skills workflows расширения инструменты",
+            marketplaceKeywords: "маркетплейс mcp skills workflows расширения инструменты DingTalk задачи календарь контакты согласования OA отчёты групповой чат сообщения бота",
             agentsSubtitle: "Модель · Рассуждения · Разрешения",
             account: "Аккаунт и доступ устройств",
             accountKeywords: "вход привязка авторизация выход аккаунт профиль аватар общий доступ участники права приглашение",

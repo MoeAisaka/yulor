@@ -41,6 +41,17 @@ describe('persistent file transport with actual files and encryption', () => {
         port.root = () => target;
         return saved;
     }
+    it('checks the opened group report against the current session directory before uploading', async () => {
+        const dir = join(source, 'outputs', port.sessionId);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, 'report.csv'), 'report');
+        await writeFile(join(source, 'report.csv'), 'private');
+        const upload = (path: string) => publishFileAsset(port, path, undefined, undefined, { groupOutput: true });
+        await expect(upload('report.csv')).rejects.toThrow();
+        expect(port.http.post).not.toHaveBeenCalled();
+        await expect(upload('outputs/target/report.csv')).resolves.toMatchObject({ name: 'report.csv' });
+        expect(chunks.size).toBe(1);
+    });
     it('transfers a >32 MiB snapshot after the source disappears, using encrypted bounded parts', async () => {
         const bytes = Buffer.alloc(33 * 1024 * 1024 + 13, 0x7b);
         const saved = await publish(bytes);

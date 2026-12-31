@@ -1,27 +1,38 @@
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
-import { sharedMachineTarget } from '../access/execution';
+import { hasOnlineMachineRpc, sharedMachineTarget } from '../access/execution';
 import { multiAccountEnabled } from '../access/features';
 import { decryptResourceJson, encryptResourceJson } from '../access/resourceCrypto';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { childSlots } from './leadPolicy';
 import { specialistStore } from './store';
+import type { SpecialistRun } from './types';
 
 export function stopSpecialistSession({ machineId, sessionId }: { machineId: string; sessionId: string }) {
-    return stopOnHost(machineId, sessionId, false);
+    return requestHostCleanup(machineId, sessionId, false);
 }
 
-async function stopOnHost(machineId: string, sessionId: string, boundChild: boolean) {
+export async function cleanupMemberRunWorkspace(run: SpecialistRun) {
+    if (!run.executionSnapshot?.inheritMember || !['completed', 'failed', 'cancelled'].includes(run.status)) return;
+    return requestHostCleanup(run.executionSnapshot.machineId || run.machineId, run.sessionId, false,
+        { specialistId: run.specialistId, runId: run.id });
+}
+
+async function requestHostCleanup(machineId: string, sessionId: string | null, boundChild: boolean,
+    storage?: { specialistId: string; runId: string }) {
     const machine = await db.machine.findUnique({
         where: { id: machineId },
         include: { account: { select: { role: true, enabled: true } } },
     });
     if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
+    // Native owner-only launches have no run sandbox to remove.
+    if (storage && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-run-cleanup')) return { ok: true };
     if (multiAccountEnabled() && !machine.account?.enabled) {
         return { ok: false, error: '目标宿主机所属账号已停用' };
     }
     if (!boundChild && multiAccountEnabled() && machine.account.role !== 'admin') {
-        const owningRun = specialistStore.listRuns({ limit: 300 }).find((r) => r.sessionId === sessionId);
+        const owningRun = storage ? specialistStore.getRun(storage.runId)
+            : specialistStore.listRuns({ limit: 300 }).find((r) => r.sessionId === sessionId);
         const owningSpec = owningRun ? specialistStore.getSpecialist(owningRun.specialistId) : null;
         const allowedOwnerMachine = Boolean(owningSpec && owningSpec.ownerAccountId === machine.accountId);
         if (!allowedOwnerMachine) {
@@ -38,12 +49,12 @@ async function stopOnHost(machineId: string, sessionId: string, boundChild: bool
         lmcAuth.withResourceKey(
             tx,
             { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
-            (key) => encryptResourceJson(key, { sessionId }),
+            (key) => encryptResourceJson(key, storage ?? { sessionId }),
         ),
     );
     try {
         const raw = await target.timeout(15_000).emitWithAck('rpc-request', {
-            method: `${machineId}:specialist-stop`,
+            method: machineId + (storage ? ':specialist-run-cleanup' : ':specialist-stop'),
             params: encryptedParams,
         });
         if (typeof raw !== 'string') return { ok: false, error: '宿主机未响应停止指令' };
@@ -74,7 +85,7 @@ export async function retireChildWorker(
     // revocation failed, and never match a replacement that took the same tag.
     const [revoked] = await Promise.allSettled([
         lmcAuth.revokeSpecialistSessionTokens(accountId, sessionId),
-        machineId ? stopOnHost(machineId, sessionId, true) : undefined,
+        machineId ? requestHostCleanup(machineId, sessionId, true) : undefined,
     ]);
     if (revoked.status === 'rejected') throw revoked.reason;
     return db.session.updateMany({

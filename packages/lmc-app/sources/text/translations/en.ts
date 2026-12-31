@@ -1457,7 +1457,7 @@ export const en: TranslationStructure = {
             agents: 'Agent defaults',
             agentsKeywords: 'model reasoning effort permission default',
             marketplace: "Marketplace",
-            marketplaceKeywords: "marketplace mcp skills workflows extensions dingtalk yunxiao figma github secrets",
+            marketplaceKeywords: "marketplace mcp skills workflows extensions dingtalk yunxiao figma github secrets to-do calendar contacts OA approvals reports group chat bot messages",
             agentsSubtitle: 'Model · Reasoning · Permissions',
             account: 'Account and device access',
             accountKeywords: 'sign in pair authorise sign out account profile avatar sharing members permissions invite',

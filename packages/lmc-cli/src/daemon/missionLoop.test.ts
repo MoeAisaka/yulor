@@ -190,6 +190,43 @@ function makeDeps(missionList: AutopilotMission[], overrides: Partial<MissionLoo
 }
 
 describe('daemon missionLoop', () => {
+    it.each([false, true])('backs off in-chat reminders across restarts and releases on report activity (%s)', async callback => {
+        let now = BASE_NOW;
+        let busy = false;
+        const state = createMissionLoopState();
+        const mission = makeMission({ workspaceMode: 'current_session', sessionId: 'hub', worktreePath: process.cwd(), repoPath: process.cwd() });
+        const { deps, controlPlane } = makeDeps([mission], {
+            state, now: () => now, hasLiveSession: () => true, isSessionBusy: () => busy,
+            getQuotaSnapshot: undefined,
+        });
+        const normal = controlPlane.checkPacing.getMockImplementation()!;
+        controlPlane.checkPacing.mockImplementation(async input => {
+            const res = await normal(input);
+            if (!callback || now === BASE_NOW) {
+                res.pacingDecision = { ...res.pacingDecision, decision: 'delay', delayMs: 600_000,
+                    awaitingDelegates: true, nextEligibleAt: now + 600_000 };
+            }
+            return res;
+        });
+        expect((await runMissionLoopTick(deps)).deferred).toBe(1);
+        expect(state.nextEligibleLocalMs.get(mission.id)).toBe(BASE_NOW + 600_000);
+        now += 60_000;
+        expect((await runMissionLoopTick(deps)).promptsDispatched).toBe(0);
+        expect(controlPlane.checkPacing).toHaveBeenCalledTimes(1);
+        if (callback) {
+            busy = true;
+            await runMissionLoopTick(deps);
+            expect(state.nextEligibleLocalMs.has(mission.id)).toBe(false);
+            busy = false;
+            await runMissionLoopTick(deps);
+            now += HUMAN_INTERACTION_GRACE_MS + 1;
+        } else {
+            now = BASE_NOW + 600_000;
+        }
+        expect((await runMissionLoopTick(deps)).promptsDispatched).toBe(1);
+        expect(deps.dispatchToSession).toHaveBeenCalledTimes(1);
+    });
+
     it('never starts draft missions and exits fast when no actionable missions exist', async () => {
         const draft = makeMission({ status: 'draft', startedViaWebAt: undefined });
         const { deps, api } = makeDeps([draft]);

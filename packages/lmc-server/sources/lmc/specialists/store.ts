@@ -519,6 +519,7 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         : null;
     const executionSnapshot = rawSnap && typeof rawSnap.machineId === 'string' && rawSnap.machineId.trim()
         ? {
+            ...(rawSnap.inheritMember === true ? { inheritMember: true as const } : {}),
             ...(rawSnap.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
             machineId: rawSnap.machineId.trim().slice(0, 191),
             ...((obj.triggeredByAccountId === null || (typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)))
@@ -856,6 +857,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
     if (target && (input.triggerKind !== 'manual' || !isGroupPublicSpecialist(spec) || !spec.triggers.manualEnabled)) {
         throw new AccessError(403, 'group_bot_forbidden', '群会话仅可派单给开放人工派单的公开专员');
     }
+    const inheritMember = !roomRun && !target && input.triggerKind === 'manual' && !!input.triggeredByAccountId;
     const cleanSourceSessionId = !target && typeof input.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(input.sourceSessionId.trim())
         ? input.sourceSessionId.trim()
         : null;
@@ -867,7 +869,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         specialistIcon: spec.icon,
         triggerKind: input.triggerKind,
         ...(target ? { dingtalkGroupReplyTarget: target }
-            : !roomRun && isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
+            : !roomRun && !inheritMember && isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
         triggeredByAccountId: target ? null : input.triggeredByAccountId,
         triggeredByName: target ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
         ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
@@ -878,6 +880,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         machineId: spec.execution.machineId,
         executionSnapshot: {
             ...(spec.audience.mode === 'all' ? { groupPublicAtDispatch: true as const } : {}),
+            ...(inheritMember ? { inheritMember: true as const } : {}),
             ...(spec.isHrSpecialist && input.triggerKind === 'manual' && input.triggeredByAccountId
                 ? { hrAtDispatch: true as const } : {}),
             memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
@@ -1865,7 +1868,10 @@ export const specialistStore = {
         );
         const items: LiveReadingRoomSpecialist[] = visible.map((spec) => {
             const stats = computeSpecialistStats(data.runs, spec.id, nowMs);
-            const specRuns = data.runs.filter((r) => r.specialistId === spec.id);
+            // Public visibility of the specialist does not publish a caller's run.
+            const specRuns = data.runs.filter((r) => r.specialistId === spec.id
+                && (!r.executionSnapshot?.inheritMember || (viewer && (r.triggeredByAccountId === viewer.accountId
+                    || canAccountApproveSpecialist(spec, viewer.accountId, viewer.role)))));
             const latestCompleted = specRuns.find((r) => r.status === 'completed' && r.summary);
             const latestDeliverable = specRuns.find((r) => r.deliverables.length > 0)?.deliverables[0] ?? null;
             const hasAutoSchedule = spec.triggers.schedule?.enabled === true || Boolean(spec.triggers.externalScheduleLabel);

@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.233` · `Agent 1.2.373`** — Admins können DingTalk-Gruppen mit einem Klick freigeben. Freigegebene Gruppen können Antworten von Spezialisten und öffentliche Berichte anfordern. Denkschritte erscheinen in einer aufklappbaren Karte.
+> **`v2.10.234` · `Agent 1.2.374`** — Spezialisten können freigegebene Werkzeuge für eine einzelne Aufgabe nutzen. DingTalk zeigt den Fortschritt im Chat an und liefert Dateien und mobil lesbare Berichte direkt dort.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

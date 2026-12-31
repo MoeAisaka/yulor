@@ -49,6 +49,7 @@ export const specialistRuntimeSchema = SharedRuntimeSchema.extend({
     managedDirectory: z.string().min(1).max(2048).optional(),
     specialistAdminExclusive: z.literal(true).optional(),
     specialistAdminToolchain: z.literal(true).optional(),
+    specialistMemberRun: z.literal(true).optional(),
     isHrSpecialist: z.literal(true).optional(),
     allowChildWorkers: z.literal(true).optional(),
     specialistChildWorker: z.literal(true).optional(),
@@ -89,6 +90,12 @@ export function getSharedRuntime(): SessionRuntime | null {
         const stat = lstatSync(path);
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
         runtime = specialistRuntimeSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+        if (runtime.specialistService && runtime.specialistMemberRun && !runtime.specialistChildWorker
+            && runtime.accountUsername === '__specialist__' + runtime.specialistId) {
+            process.env.LMC_SPECIALIST_MEMBER_RUN = '1';
+        } else {
+            delete process.env.LMC_SPECIALIST_MEMBER_RUN;
+        }
         if (runtime.specialistService && runtime.project) {
             const workspace = specialistWorkspace(runtime, configuration.lmcHomeDir);
             if (realpathSync(workspace.projectDir) !== realpathSync(process.cwd())) throw new Error();

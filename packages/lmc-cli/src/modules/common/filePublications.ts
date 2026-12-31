@@ -3,6 +3,7 @@ import type { SavedFile } from './fileAssets';
 export type FilePublication = { id: string; state: 'uploading' | 'ready' | 'failed'; bytes: number; total: number; file?: SavedFile; error?: string };
 export interface FilePublicationStartOptions {
     displayName?: string;
+    groupOutput?: true;
     cleanupOnFinish?: () => Promise<void> | void;
 }
 type Job = { path: string; value: FilePublication; controller: AbortController; done: Promise<void> };
@@ -14,7 +15,7 @@ export class FilePublications {
             path: string,
             progress: (bytes: number, total: number) => void,
             signal: AbortSignal,
-            options?: { displayName?: string },
+            options?: { displayName?: string; groupOutput?: true },
         ) => Promise<SavedFile>,
     ) {}
     start(path: string, requestId: string = randomUUID(), options?: FilePublicationStartOptions): FilePublication {
@@ -27,7 +28,7 @@ export class FilePublications {
         const controller = new AbortController();
         const job: Job = { path, value, controller, done: Promise.resolve() };
         this.jobs.set(requestId, job);
-        job.done = this.publish(path, (bytes, total) => { value.bytes = bytes; value.total = total; }, controller.signal, options?.displayName ? { displayName: options.displayName } : undefined)
+        job.done = this.publish(path, (bytes, total) => { value.bytes = bytes; value.total = total; }, controller.signal, options?.groupOutput ? { groupOutput: true } : options?.displayName ? { displayName: options.displayName } : undefined)
             .then(file => { value.state = 'ready'; value.file = file; })
             .catch(error => { value.state = 'failed'; value.error = error instanceof Error ? error.message : '保存失败'; })
             .finally(async () => {

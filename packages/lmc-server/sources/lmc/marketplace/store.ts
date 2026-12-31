@@ -1106,6 +1106,20 @@ const GROUP_SAFE_BUILTIN_MCP = 'lmc';
 const MEMORY_BUILTIN_ITEM_ID = 'nowledge-mem';
 const GROUP_SAFE_SHARED_MEMORY_SPACE = 'shared-all';
 
+// Group credentials may only reach an admin-published read service with a fixed
+// authority or a curated DingTalk endpoint with the bound speaker's own subscription.
+function groupBusinessEntry(entry: UnifiedCatalogEntry): boolean {
+    if (entry.kind !== 'mcp' || entry.policy === 'disabled' || entry.audience?.mode === 'targeted'
+        || entry.requiresAdminGrant || entry.mcp?.transport !== 'http') return false;
+    if (entry.scope === 'builtin') return [
+        'dingtalk-docs', 'dingtalk-sheets', 'dingtalk-ai-table', 'dingtalk-todo', 'dingtalk-calendar',
+        'dingtalk-contacts', 'dingtalk-oa-approval', 'dingtalk-report', 'dingtalk-group-chat', 'dingtalk-robot-msg',
+    ].includes(entry.id);
+    return entry.scope === 'team' && !entry.mcp.fields?.some(field => field.target === 'url')
+        && (entry.mcp.quickAskAllowed === true || entry.mcp.serverRelay === true)
+        && /(?:^|[-_])(?:query|analytics|bi|docs|sheets|dataworks?|yunxiao|figma|sensors|content-hub)(?:$|[-_])/i.test(entry.mcp.serverName);
+}
+
 interface UnifiedCatalogEntry {
     id: string;
     kind: MarketplaceKind;
@@ -6611,6 +6625,43 @@ export const marketplaceStore = {
      * for live per-request server-side forwarding, enforcing audience, subscription policy,
      * active directory binding, and fresh `${yulor:identityToken}` signing.
      */
+    groupBusinessAccounts(itemId: string, speakerId: string | null, hostId: string): string[] {
+        const entry = collectCatalogEntriesForAccount(readState(), '', false).find(e => e.id === itemId);
+        if (!entry || !groupBusinessEntry(entry)) return [];
+        const accounts = new Set<string>();
+        if (speakerId) accounts.add(speakerId);
+        if (entry.scope === 'team') accounts.add(hostId);
+        return [...accounts];
+    },
+
+    groupBusinessServers(): RuntimeMcpServerSpec[] {
+        const entries = collectCatalogEntriesForAccount(readState(), '', false);
+        return entries.filter(groupBusinessEntry).map(entry => ({
+            itemId: entry.id, name: entry.name, serverName: entry.mcp!.serverName,
+            transport: 'http', adminManaged: true, locked: true, blindProxy: true, serverRelay: true,
+            url: 'https://server-relay.local/' + encodeURIComponent(entry.id),
+        }));
+    },
+
+    resolveGroupBusinessTarget(identity: MarketplaceRuntimeIdentity, itemId: string) {
+        const accountId = identity.accountId;
+        if (!accountId || identity.dingtalkOffboarded || identity.role !== 'member') return null;
+        const entry = collectCatalogEntriesForAccount(readState(), accountId, false).find(e => e.id === itemId);
+        if (!entry || !groupBusinessEntry(entry)) return null;
+        if (entry.scope === 'team') {
+            return this.resolveTeamMcpRelayTarget(accountId, 'member', itemId, identity, { groupBusinessOnly: true });
+        }
+        const bundle = this.resolveRuntimeBundle(accountId, 'member', identity, { skipCommunityUsage: true });
+        const server = bundle.mcpServers.find(s => s.itemId === itemId && s.transport === 'http');
+        if (!server?.url) return null;
+        const url = new URL(server.url);
+        if (url.protocol !== 'https:' || url.username || url.password || url.port
+            || !['mcp-gw.dingtalk.com', 'mcp.dingtalk.com'].includes(url.hostname)) return null;
+        return { itemId, serverName: server.serverName, transport: 'http' as const, url: server.url,
+            headers: server.headers ?? {}, tlsPinSha256: null, relayPolicy: null, personalRelayResources: {},
+            relayChannelRevisions: {} };
+    },
+
     resolveTeamMcpRelayTarget(
         accountId: string,
         role: AccountRole,
@@ -6618,6 +6669,7 @@ export const marketplaceStore = {
         identity: MarketplaceRuntimeIdentity | null,
         options?: {
             audienceContext?: AccountAudienceContext | null;
+            groupBusinessOnly?: boolean;
             quickAskOnly?: boolean;
             specialistServiceOnly?: boolean;
             specialistAllowedItemIds?: readonly string[];
@@ -6637,7 +6689,7 @@ export const marketplaceStore = {
         if (identity.dingtalkOffboarded === true) return null;
         const state = readState();
         const item = state.adminItems[itemId];
-        if (!item || item.kind !== 'mcp' || !item.mcp || item.mcp.serverRelay !== true) {
+        if (!item || item.kind !== 'mcp' || !item.mcp || (!options?.groupBusinessOnly && item.mcp.serverRelay !== true)) {
             return null;
         }
         const quickAskOnly = options?.quickAskOnly === true;
@@ -6668,7 +6720,7 @@ export const marketplaceStore = {
         const resolvedAudienceCtx = specialistServiceOnly ? null : audienceContextFromIdentity(options?.audienceContext, identity);
         const entries = collectCatalogEntriesForAccount(state, accountId, false);
         const entry = entries.find((e) => e.id === itemId && e.scope === 'team');
-        if (!entry || entry.policy === 'disabled') return null;
+        if (!entry || entry.policy === 'disabled' || (options?.groupBusinessOnly && !groupBusinessEntry(entry))) return null;
         if (specialistServiceOnly) {
             if (specialistAllowedSet) {
                 if (!specialistAllowedSet.has(entry.id)) return null;

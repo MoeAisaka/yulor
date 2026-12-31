@@ -1,5 +1,45 @@
 import type { BuiltinCatalogItem } from './types';
 
+function dingTalkService(
+    id: string, name: string, nameEn: string, icon: string, description: string, descriptionEn: string,
+): BuiltinCatalogItem {
+    return {
+        id, kind: 'mcp', name, nameEn, description, descriptionEn,
+        category: 'collaboration',
+        icon,
+        docsUrl: 'https://mcp.dingtalk.com/',
+        defaultPolicy: 'optional',
+        mcp: {
+            serverName: id,
+            transport: 'http',
+            fields: [
+                {
+                    key: 'url',
+                    label: 'MCP 服务地址',
+                    labelEn: 'MCP Server URL',
+                    placeholder: 'https://mcp-gw.dingtalk.com/server/...',
+                    helpText: '在钉钉 MCP 广场为本人账号生成专属 Streamable HTTP 地址（支持引用 ${secret:KEY}）',
+                    helpTextEn: 'Personal DingTalk MCP Streamable HTTP endpoint (supports ${secret:KEY})',
+                    secret: true,
+                    required: true,
+                    target: 'url',
+                },
+                {
+                    key: 'authHeader',
+                    label: '访问令牌（可选）',
+                    labelEn: 'Authorization Token (Optional)',
+                    placeholder: '留空或填写 Bearer Token',
+                    secret: true,
+                    required: false,
+                    target: 'header',
+                    targetName: 'Authorization',
+                    valuePrefix: 'Bearer ',
+                },
+            ],
+        },
+    };
+}
+
 /**
  * Curated generic built-in catalog for Yulor Marketplace (MCP + Skills + Workflows).
  * Strictly generic & open-source safe: zero hardcoded internal URLs, tokens, or company secrets.
@@ -74,46 +114,23 @@ export const BUILTIN_MARKETPLACE_CATALOG: readonly BuiltinCatalogItem[] = [
     },
 
     // ── Optional Curated MCP Templates ───────────────────────────────────────
-    {
-        id: 'dingtalk-docs',
-        kind: 'mcp',
-        name: '钉钉文档',
-        nameEn: 'DingTalk Docs',
-        description: '读写钉钉云文档、知识库目录与权限。每位成员独立配置自己的 MCP 地址或由管理员托管，绝不串用他人身份。',
-        descriptionEn: 'Read and edit DingTalk Docs with per-member endpoint/token isolation or admin-managed blind injection.',
-        category: 'collaboration',
-        icon: 'document-text-outline',
-        docsUrl: 'https://mcp.dingtalk.com/',
-        defaultPolicy: 'optional',
-        mcp: {
-            serverName: 'dingtalk-docs',
-            transport: 'http',
-            fields: [
-                {
-                    key: 'url',
-                    label: 'MCP 服务地址',
-                    labelEn: 'MCP Server URL',
-                    placeholder: 'https://mcp-gw.dingtalk.com/server/...',
-                    helpText: '在钉钉 MCP 广场为本人账号生成专属 Streamable HTTP 地址（支持引用 ${secret:KEY}）',
-                    helpTextEn: 'Personal DingTalk MCP Streamable HTTP endpoint (supports ${secret:KEY})',
-                    secret: true,
-                    required: true,
-                    target: 'url',
-                },
-                {
-                    key: 'authHeader',
-                    label: '访问令牌（可选）',
-                    labelEn: 'Authorization Token (Optional)',
-                    placeholder: '留空或填写 Bearer Token',
-                    secret: true,
-                    required: false,
-                    target: 'header',
-                    targetName: 'Authorization',
-                    valuePrefix: 'Bearer ',
-                },
-            ],
-        },
-    },
+    dingTalkService('dingtalk-docs', '钉钉文档', 'DingTalk Docs', 'document-text-outline',
+        '读写钉钉云文档、知识库目录与权限。每位成员独立配置自己的 MCP 地址或由管理员托管，绝不串用他人身份。',
+        'Read and edit DingTalk Docs with per-member endpoint/token isolation or admin-managed blind injection.'),
+    dingTalkService('dingtalk-todo', '钉钉待办', 'DingTalk To-Do', 'checkbox-outline',
+        '查看待办事项，跟进任务进度。', 'Review to-do items and track task progress.'),
+    dingTalkService('dingtalk-calendar', '钉钉日历', 'DingTalk Calendar', 'calendar-outline',
+        '查看日程与会议安排。', 'Check schedules and upcoming meetings.'),
+    dingTalkService('dingtalk-contacts', '钉钉通讯录', 'DingTalk Contacts', 'people-outline',
+        '查找授权范围内的同事与部门。', 'Find colleagues and departments in your authorized directory.'),
+    dingTalkService('dingtalk-oa-approval', '钉钉 OA 审批', 'DingTalk OA Approval', 'checkmark-done-outline',
+        '查看审批单与流程进度。', 'Review approval requests and follow their progress.'),
+    dingTalkService('dingtalk-report', '钉钉日志', 'DingTalk Work Reports', 'journal-outline',
+        '查看工作日志与团队汇报。', 'Review work logs and team reports.'),
+    dingTalkService('dingtalk-group-chat', '钉钉群聊', 'DingTalk Group Chat', 'chatbubbles-outline',
+        '在授权范围内使用群聊服务。', 'Work with group chats you have permission to access.'),
+    dingTalkService('dingtalk-robot-msg', '钉钉机器人消息', 'DingTalk Bot Messages', 'notifications-outline',
+        '通过已授权的钉钉机器人发送通知。', 'Send notifications through an authorized DingTalk bot.'),
     {
         id: 'dingtalk-sheets',
         kind: 'mcp',

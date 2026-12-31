@@ -618,6 +618,7 @@ export interface PrepareCodexSharedAccountHomeOptions {
     marketplaceCatalogBlock?: string;
     /** Optional profile subfolder variant (e.g. `'quick-ask'`) so isolated modes never clobber the account's normal profile. */
     profileVariant?: 'quick-ask';
+    useHostAdminToolchain?: boolean;
     platform?: NodeJS.Platform;
 }
 
@@ -715,6 +716,7 @@ export function prepareCodexSharedAccountHome(
     const agentsMdPath = join(codexHomeDir, 'AGENTS.md');
     syncSharedUserRulesFiles({
         userRoot: opts.userRoot ?? profileRoot,
+        useHostAdminToolchain: opts.useHostAdminToolchain,
         spaceId: opts.spaceId,
         sharedReadOnlySpaceId: opts.sharedReadOnlySpaceId,
         memoryEnabled: opts.memoryEnabled,

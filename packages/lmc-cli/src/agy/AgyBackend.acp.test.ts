@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -5278,6 +5279,46 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.sendPrompt('/work', 'group question');
     expect(outcomes).toEqual(['allow', 'deny', 'deny', 'deny', 'allow']);
     await backend.dispose();
+  });
+
+  it('expires group inbox access between ACP turns even when a previous file note is repeated', async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'group-acp-')));
+    const file = join(cwd, '.lmc-inbox', 'image.png');
+    mkdirSync(join(cwd, '.lmc-inbox'));
+    writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const outcomes: string[] = [];
+    const inline: boolean[] = [];
+    let promptId: unknown;
+    const spawnFn = (() => createMockAcpProcess((msg, self) => {
+      if (msg.method === 'initialize') {
+        self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: { image: true } } } });
+      } else if (msg.method === 'session/new') {
+        self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('conv') });
+      } else if (msg.method === 'session/prompt') {
+        promptId = msg.id;
+        inline.push(msg.params.prompt.some((part: { type: string }) => part.type === 'image'));
+        self.send({ jsonrpc: '2.0', id: 'file', method: 'session/request_permission', params: {
+          sessionId: 'conv', toolCall: { name: 'read_file', rawInput: { Path: file } },
+          options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+        } });
+      } else if (msg.id === 'file') {
+        outcomes.push(msg.result.outcome.optionId);
+        self.send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+      } else if (msg.method) self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    })) as unknown as SpawnFn;
+    const backend = new AgyBackend({ cwd, permissionMode: 'default', groupSafeOnly: true, autonomousPollMs: 0, spawnFn });
+    try {
+      await backend.startSession();
+      const prompt = '[用户随消息发来的文件已保存到本机，可直接读取]\n- ' + file + ' (8 B)';
+      await backend.sendPrompt(cwd, prompt, { sessionId: 'group', inbox: new Set([file]) });
+      await backend.sendPrompt(cwd, prompt, { sessionId: 'group', inbox: new Set() });
+      expect(outcomes).toEqual(['allow', 'deny']);
+      expect(inline).toEqual([true, false]);
+    } finally {
+      await backend.dispose();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('hibernates an idle warm ACP process while preserving conversationId and seamlessly resumes on next prompt', async () => {

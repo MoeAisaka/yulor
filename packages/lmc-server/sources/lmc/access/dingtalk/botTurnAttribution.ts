@@ -33,6 +33,20 @@ export function setActiveBotTurnAttribution(sessionId: string, attribution: BotT
     }
 }
 
+/** An unbound employee can have a live company turn. Never use the billing grace period for access. */
+export function hasLiveGroupSpeaker(sessionId: string): boolean {
+    const channel = channelTurns.get(sessionId);
+    return channel?.channel === 'dingtalk_group' && channel.endedAt === null && turns.get(sessionId)?.endedAt === null;
+}
+
+// Credentials must never inherit the billing grace period or the host account.
+export function getActiveGroupSpeakerAccountId(sessionId: string): string | null {
+    const turn = turns.get(sessionId);
+    const channel = channelTurns.get(sessionId);
+    return turn?.endedAt === null && channel?.channel === 'dingtalk_group'
+        && channel.endedAt === null ? turn.attribution.speakerAccountId : null;
+}
+
 /** Marks the turn as finished; its attribution stays readable for the grace period. */
 export function markBotTurnAttributionEnded(sessionId: string, now: number = Date.now()): void {
     const entry = turns.get(sessionId);

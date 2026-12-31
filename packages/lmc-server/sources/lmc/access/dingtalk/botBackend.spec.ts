@@ -495,6 +495,27 @@ describe('robot backend: single-chat autonomy, attachments and session list (v2.
         expect(h.s3[0].ref).toMatch(/^sessions\/sess-1\/attachments\/[0-9a-f-]{36}\.enc$/);
     });
 
+    it('requires a matching group scope and encrypted object storage, never local writes', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const bytes = Buffer.from('%PDF-test');
+        const input = { accountId: 'acct-1', sessionId: 'sess-1',
+            companyGroup: { conversationId: 'cidGROUP0001', text: '分析附件', engine: 'agy' as const },
+            files: [{ bytes, name: 'report.pdf', mimeType: 'application/pdf' }] };
+        const post = () => backend.postAttachments!(input);
+        await expect(post()).rejects.toMatchObject({ status: 403 });
+        h.session = sessionMarked({ mode: 'group', conversationId: 'cidOTHER0001' });
+        await expect(post()).rejects.toMatchObject({ status: 403 });
+        h.session = sessionMarked({ mode: 'group', conversationId: 'cidGROUP0001' });
+        await expect(post()).rejects.toMatchObject({ code: 'group_storage_unavailable' });
+        h.localStorage = false;
+        await expect(backend.postAttachments!({ ...input, files: [{ ...input.files[0], bytes: Buffer.from('MZ') }] })).rejects.toMatchObject({ status: 403 });
+        expect(h.s3).toHaveLength(0);
+        await expect(post()).resolves.toEqual({ count: 1 });
+        expect(h.s3).toHaveLength(1);
+        expect(h.s3[0].data.includes(bytes)).toBe(false);
+        expect(h.files).toHaveLength(0);
+    });
+
     it('takes attachments in an ordinary personal session, and in no group, oddly marked, unreadable or missing one', async () => {
         const backend = createDingtalkBotBackend({ client: () => null });
         const input = { accountId: 'acct-1', sessionId: 'sess-1', files: files() };

@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.233` · `Agent 1.2.373`** — Admins can approve DingTalk groups in one tap. Approved groups can request specialist replies and public reports. Thinking updates now share one collapsible card.
+> **`v2.10.234` · `Agent 1.2.374`** — Specialists can use approved tools for one task. DingTalk chats now show progress, deliver files directly and open reports formatted for mobile.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

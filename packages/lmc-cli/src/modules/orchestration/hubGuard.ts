@@ -42,9 +42,12 @@ export function hubCodexMcpTools(
     offered: readonly string[] = HAPPY_MCP_TOOL_NAMES,
 ): Record<string, { approval_mode: 'approve' }> | undefined {
     // Specialist delegation comes from the launch envelope, never mutable orchestration metadata.
-    if (birth?.allowChildWorkers || birth?.specialistChildWorker) {
+    if (birth?.allowChildWorkers || birth?.specialistChildWorker || birth?.memberRun) {
         const delivery = ['team_specialist', 'collab_room', 'publish_file', 'resource_hub_sync', 'change_title'];
-        const names = HAPPY_MCP_TOOL_NAMES.filter(name => offered.includes(name) && specialistToolAllowed(name, birth)
+        if (birth.memberRun && !birth.specialistChildWorker) {
+            delivery.push('list_marketplace', 'list_machines', 'get_quota_status', 'read_session_transcript', 'read_member_workspace');
+        }
+        const names = offered.filter(name => specialistToolAllowed(name, birth)
             && (specialistWorkerTool(name, birth) || delivery.includes(name)));
         return Object.fromEntries(names.map(name => [name, { approval_mode: 'approve' as const }]));
     }

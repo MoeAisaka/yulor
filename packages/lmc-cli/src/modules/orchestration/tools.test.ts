@@ -1,3 +1,5 @@
+import { classifyMissionAction } from '../missions/missionGate';
+import { applyWorkerConfig, configDirectives } from './workerConfig';
 import * as childProcess from 'node:child_process';
 import { mergeDelegationLedgers } from 'lmc-wire';
 import { describe, expect, it, vi } from 'vitest';
@@ -42,6 +44,34 @@ describe('orchestration tools', () => {
     const taskArgs = { ...contract, sessionId: 'W', id: 'bounded', goal: 'fix', acceptance: 'test passes' };
     const hub = () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', by: 'auto', boundAt: 1 }, { sessionId: 'W2', by: 'auto', boundAt: 1 }] } } as Metadata);
 
+    it.each([['claude', 'plan'], ['codex', 'read-only']] as const)(
+        'keeps %s read-only through the mission gate, task mail and worker config', async (flavor, permission_mode) => {
+            const args = { ...taskArgs, goal: 'inspect', permission_mode, run: 'git status' };
+            const gate = (input: typeof args) => classifyMissionAction({
+                toolName: 'mcp__happy__assign_task', cwd: process.cwd(), worktreeRoot: process.cwd(), args: input,
+            });
+            const p = port(hub());
+            for (const override of [
+                { run: 'ls ' + 'a'.repeat(1190) }, { run: 'ls permission=yolo' },
+                { model: 'test-permission=bypassPermissions' }, { effort: 'high-worker_default=full' },
+                { run: 'ls permissionMode: yolo' }, { run: 'ls permission_mode  yolo' },
+                { goal: 'inspect\rrun  permission=yolo' },
+            ]) {
+                const invalid = { ...args, ...override };
+                expect(gate(invalid)).toBe('red');
+                expect((await assignTask(p, invalid)).isError).toBe(true);
+            }
+            expect(p.mails).toHaveLength(0);
+            expect(gate(args)).toBe('yellow');
+            expect((await assignTask(p, args)).isError).toBe(false);
+            const mail = parseEnvelope(p.mails[0].text);
+            if (mail?.kind !== 'task') throw new Error('Expected task mail');
+            expect(mail.fields.run).toMatch(/^permission=.* · git status$/);
+            const worker = applyWorkerConfig({ flavor, permissionMode: 'yolo' } as Metadata, configDirectives(mail.fields.run));
+            expect(worker.permissionMode).toBe(permission_mode);
+            expect(worker.permissionModeSource).toBe('explicit');
+        });
+
     it('routes even local specialist children through the center, without daemon, relay, wake or autonomy grants', async () => {
         const args = { duty: 'checks', agent: 'codex' as const, model: 'test-model', effort: 'medium' };
         const spawnRemote = vi.fn(async () => ({ success: true, sessionId: 'W' }));
@@ -56,6 +86,36 @@ describe('orchestration tools', () => {
             spawnRemote: async () => ({ success: false, fallbackToAppRelay: true, error: 'denied' }) });
         expect((await spawnWorker(denied, args)).isError).toBe(true);
         expect(denied.metadataNow().orchestration).toBeUndefined();
+    });
+
+    it.each([
+        ['codex', 'yolo', 'yolo'], ['claude', 'yolo', 'bypassPermissions'],
+        ['agy', 'default', 'default'], ['claude', 'read-only', 'plan'],
+    ] as const)('accepts a %s specialist child launch assertion %s via %s without changing delivery', async (agent, mode, permission_mode) => {
+        const p = port({} as Metadata, { specialistLead: true, specialistPermissionMode: mode,
+            spawnRemote: async () => ({ success: true, sessionId: 'W' }) });
+        await spawnWorker(p, { duty: 'build', agent, model: 'test', effort: 'high' });
+        expect((await assignTask(p, { ...taskArgs, permission_mode })).isError).toBe(false);
+        expect(p.mails[0].text).not.toMatch(/permission=|worker_default=/);
+        const dispatch = p.metadataNow().delegationLedger!.bounded.dispatch;
+        expect((await assignTask(p, taskArgs)).isError).toBe(false);
+        expect(p.metadataNow().delegationLedger!.bounded.dispatch).toBe(dispatch);
+    });
+
+    it('rejects unknown launch modes, changed bindings and elevation before issuing mail', async () => {
+        const bound = (permissionMode?: string) => ({ orchestration: { role: 'hub', workers: [
+            { sessionId: 'W', by: 'auto', boundAt: 1, permissionMode },
+        ] } } as Metadata);
+        for (const p of [
+            port(bound(), { specialistLead: true }),
+            port(bound('default'), { specialistLead: true }),
+            port(bound('read-only'), { specialistLead: true }),
+            port(bound('yolo'), { specialistLead: true, updateMetadata: async update => { update(bound('default')); } }),
+        ]) {
+            expect((await assignTask(p, { ...taskArgs, permission_mode: 'yolo' })).isError).toBe(true);
+            expect(p.mails).toEqual([]);
+            expect(p.metadataNow().delegationLedger).toBeUndefined();
+        }
     });
 
     it('rejects an expired migrated task and a same-attempt ownership conflict at the actual dispatch gate', async () => {

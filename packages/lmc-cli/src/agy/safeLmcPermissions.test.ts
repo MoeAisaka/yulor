@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
@@ -106,6 +106,52 @@ describe('isGroupSafeMcpPermissionRequest', () => {
     const ask = (toolCall: Record<string, unknown>, servers = allowed, sql?: Set<string>) =>
         isGroupSafeMcpPermissionRequest({ toolCall }, servers, sql);
     const payload = { ServerName: 'team-data-query', ToolName: 'run_sql', Arguments: { sql: 'select 1' } };
+
+    it('limits group files to registered inbox entries and direct report files for this session', () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'group-permissions-')));
+        try {
+            const inbox = join(root, '.lmc-inbox');
+            mkdirSync(inbox);
+            const file = join(inbox, 'current.png');
+            const old = join(inbox, 'old.png');
+            writeFileSync(file, 'attachment');
+            writeFileSync(old, 'previous');
+            const entries = new Set([file]);
+            const check = (name: string, Path: string, extra = {}) => isGroupSafeMcpPermissionRequest({
+                toolCall: { name, rawInput: { Path, ...(name === 'write_file' ? { Content: 'report' } : {}) }, ...extra },
+            }, new Set(), new Set(), false, {
+                workspaceRoot: root, groupSafeOnly: true, groupFiles: { sessionId: 'active', inbox: entries },
+            });
+            expect(check('read_file', file)).toBe(true);
+            expect(check('read_file', old)).toBe(false);
+            expect(check('read_file', file, { args: { Path: old } })).toBe(false);
+            expect(check('read_file', file, { locations: [{ path: old }] })).toBe(false);
+            entries.clear();
+            expect(check('read_file', file)).toBe(false);
+            const alias = join(inbox, 'alias.png');
+            symlinkSync(old, alias);
+            entries.add(alias);
+            expect(check('read_file', alias)).toBe(false);
+            for (const ext of ['xlsx', 'pdf', 'docx', 'csv', 'png', 'jpg', 'jpeg']) {
+                expect(check('write_file', 'outputs/active/报告.' + ext)).toBe(true);
+            }
+            const dir = join(root, 'outputs', 'active');
+            writeFileSync(join(dir, 'ok.csv'), 'ok');
+            expect(check('write_file', join(dir, 'ok.csv'))).toBe(true);
+            expect(check('read_file', join(dir, 'ok.csv'))).toBe(false);
+            symlinkSync(old, join(dir, 'alias.csv'));
+            symlinkSync(join(root, 'missing'), join(dir, 'missing.csv'));
+            linkSync(old, join(dir, 'hard.csv'));
+            for (const path of [file, 'report.csv', 'outputs/other/report.csv', 'outputs/active/sub/report.csv',
+                'outputs/active/../active/a.csv', 'outputs/active/a.sh', 'outputs/active/.env.csv',
+                'outputs/active/alias.csv', 'outputs/active/hard.csv', 'outputs/active/missing.csv']) {
+                expect(check('write_file', path), path).toBe(false);
+            }
+            rmSync(dir, { recursive: true });
+            symlinkSync(inbox, dir, 'dir');
+            expect(check('write_file', 'outputs/active/ok.csv')).toBe(false);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
 
     it('allows an attested server in the frame agy 1.5.32 sends, and in the direct form', () => {
         expect(ask({

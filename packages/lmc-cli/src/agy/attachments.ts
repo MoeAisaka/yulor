@@ -1,7 +1,7 @@
 import type { ApiSessionClient } from '@/api/apiSession';
 import { downloadCodexFileEventAttachment } from '@/codex/utils/attachmentEvents';
 import { isLargeFileEvent, receiveLargeFileEvent } from '@/modules/common/largeFileEvent';
-import { saveAttachmentsToInbox, formatInboxNote } from '@/modules/common/attachmentInbox';
+import { saveAttachmentsToInbox, formatInboxNote, type SavedAttachment } from '@/modules/common/attachmentInbox';
 
 /** Use the same encrypted file events and per-message ownership as the other native engines. */
 export function registerAgyAttachments(session: ApiSessionClient, cwd: string): void {
@@ -20,7 +20,7 @@ export async function prepareAgyAttachmentParts(
     session: ApiSessionClient,
     text: string,
     cwd: string,
-): Promise<{ text: string; attachmentNote?: string }> {
+): Promise<{ text: string; attachmentNote?: string; saved?: SavedAttachment[] }> {
     const attachments = await session.drainAttachmentsForUserMessage();
     if (!attachments.length) return { text };
     const saved = await saveAttachmentsToInbox(attachments, { projectPath: cwd, sessionId: session.sessionId });
@@ -28,7 +28,7 @@ export async function prepareAgyAttachmentParts(
         session.sendSessionEvent({ type: 'message', message: '部分附件未能保存到设备，请重新发送；未保存的文件不会交给 Agent。' });
     }
     const note = formatInboxNote(saved);
-    return note ? { text, attachmentNote: note } : { text };
+    return note ? { text, attachmentNote: note, saved } : { text };
 }
 
 export async function prepareAgyAttachmentPrompt(session: ApiSessionClient, text: string, cwd: string): Promise<string> {

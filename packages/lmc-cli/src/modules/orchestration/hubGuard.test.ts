@@ -161,7 +161,7 @@ it('never registers or lists mutating/exec, scheduling, cross-session or LAN too
         }
         for (const newlyExcluded of [
             'list_sessions', 'search_sessions', 'read_session_transcript', 'recall_interactive_block',
-            'get_workspace_recap', 'get_reflect_recap', 'list_published_files', 'publish_file',
+            'get_workspace_recap', 'get_reflect_recap', 'list_published_files',
             'list_review_items', 'list_checkpoints', 'diff_checkpoint', 'list_marketplace',
             'get_quota_status', 'list_machines', 'terminal_read', 'preview_status', 'preview_inspect', 'run_workflow',
         ]) {
@@ -169,7 +169,7 @@ it('never registers or lists mutating/exec, scheduling, cross-session or LAN too
             expect(registered, newlyExcluded).not.toContain(newlyExcluded);
             expect(running.toolNames, newlyExcluded).not.toContain(newlyExcluded);
         }
-        for (const kept of ['change_title', 'present_interactive_panel', 'report_task', 'team_specialist', 'resource_hub_sync']) {
+        for (const kept of ['change_title', 'present_interactive_panel', 'report_task', 'team_specialist', 'resource_hub_sync', 'publish_file']) {
             expect(registered, kept).toContain(kept);
         }
     } finally {
@@ -220,9 +220,12 @@ it('excludes admin governance, extension, notification, sharing and review-queue
             expect(registered, name).not.toContain(name);
             expect(running.toolNames, name).not.toContain(name);
         }
-        // Account-private reads and file publishing are also excluded in group-bot mode; change_title remains.
+        // Only session-scoped output may be published. No personal device or cross-session reads.
         expect(registered).not.toContain('list_review_items');
-        expect(registered).not.toContain('publish_file');
+        expect(registered).toContain('publish_file');
+        const publish = register.mock.calls.find(call => call[0] === 'publish_file')!;
+        expect(publish[1]).not.toHaveProperty('inputSchema.device_alias');
+        expect(await (publish[2] as Function)({ path: '/unrelated.pdf' })).toMatchObject({ isError: true });
         expect(registered).toContain('change_title');
     } finally {
         running?.stop();
@@ -304,4 +307,12 @@ it('forbids empty-string or non-string enum values across all registered MCP too
         }
     }
     expect(violations).toEqual([]);
+});
+
+it('only trusts the offered member read surface for a server-attested manual specialist', () => {
+    const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'default' as const, memberRun: true as const };
+    const offered = ['read_member_workspace', 'read_session_transcript', 'spawn_worker', 'manage_lan_ssh', 'terminal_write'];
+    expect(Object.keys(hubCodexMcpTools(null, birth, offered)!).sort()).toEqual(['read_member_workspace', 'read_session_transcript']);
+    expect(hubCodexMcpTools(null, { ...birth, specialistChildWorker: true }, offered)).toEqual({});
+    expect(hubCodexMcpTools(null, { ...birth, memberRun: undefined }, offered)).toBeUndefined();
 });

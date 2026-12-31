@@ -93,6 +93,31 @@ export const ENVELOPE_LIMITS = {
 const HEAD = /^\s*\[(task|report|review)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,63})((?:[\s·|,\-]+[^\]·|,\s][^\]·|,]*)*)\]/i;
 const FIELD = /^([a-z]+)(?:\s{2,}|\t+|\s*:\s+|:\s*)(.*)$/i;
 
+// Keep gate sizing and delivery identical. The receiver parses only a bounded run
+// field and also recognizes legacy directive separators (see configDirectives).
+export function taskRunLine(args: {
+    model?: unknown; effort?: unknown; permission_mode?: unknown; run?: unknown;
+    stage?: unknown; goal?: unknown; scope?: unknown; acceptance?: unknown; constraints?: unknown; deliver?: unknown;
+}, specialistLead = false): string | null {
+    for (const token of [args.model, args.effort, args.permission_mode]) {
+        if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,128}$/.test(token))) return null;
+    }
+    // An indented continuation is still parsed as a field header after trim.
+    for (const value of [args.stage, args.goal, args.scope, args.acceptance, args.constraints, args.deliver]) {
+        if (typeof value === 'string' && value.split(/[\r\n]/).slice(1).some(line =>
+            FIELD.exec(line.trim())?.[1].toLowerCase() === 'run')) return null;
+    }
+    const commands = Array.isArray(args.run) ? args.run : args.run === undefined ? [] : [args.run];
+    if (commands.some(command => typeof command !== 'string'
+        || /\b(?:permission(?:_mode|Mode)?|model|effort|worker_default)(?:\s*[=:]|\s{2,}\S)/i.test(command))) return null;
+    const directives = [
+        !specialistLead && args.permission_mode && `permission=${args.permission_mode}`,
+        args.model && `model=${args.model}`, args.effort && `effort=${args.effort}`,
+    ].filter(Boolean).join(' ');
+    const line = [directives, specialistLead ? '' : 'worker_default=full', commands.join(' · ').trim()].filter(Boolean).join(' · ');
+    return line.length <= ENVELOPE_LIMITS.field ? line : null;
+}
+
 /** Whether this text carries an envelope head near its top — cheap, for routing. */
 export function looksLikeEnvelope(text: string): boolean {
     return HEAD.test(text.split('\n').slice(0, 3).join('\n'));

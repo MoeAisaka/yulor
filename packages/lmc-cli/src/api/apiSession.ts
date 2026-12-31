@@ -1244,8 +1244,9 @@ export class ApiSessionClient extends EventEmitter {
      * machine started the session, and falls back to same-account server-side decryption
      * (`GET /v1/lmc/sessions/:id/transcript`) for cross-host sessions owned by the same account.
      */
-    transcriptReaderFor(sessionId: string): ((opts: { limit: number; beforeSeq?: number }) => Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }>) | null {
+    transcriptReaderFor(sessionId: string, serverOnly = false): ((opts: { limit: number; beforeSeq?: number }) => Promise<{ entries: { seq: number; body: unknown }[]; hasMore: boolean }>) | null {
         if (sessionId === this.sessionId) return (opts) => this.readTranscript(opts);
+        if (serverOnly) return (opts) => this.readRemoteTranscript(sessionId, opts);
         const persisted = readPersistedSessions()[sessionId];
         if (persisted) {
             const key = decodeBase64(persisted.encryptionKey);

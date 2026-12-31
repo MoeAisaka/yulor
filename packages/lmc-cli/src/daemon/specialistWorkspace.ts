@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { SharedRuntime } from 'lmc-wire';
 import { resolveSharedAccountWorkspacePaths } from './sharedAccountWorkspace';
@@ -9,15 +10,48 @@ export function supportsSpecialistIsolation() {
     return process.platform === 'linux' && probeBwrapAvailable();
 }
 
+type SpecialistLaunch = Pick<SharedRuntime, 'specialistService' | 'accountId' | 'accountUsername' | 'specialistId' | 'specialistRunId' | 'project'>
+    & { managedDirectory?: string; specialistMemberRun?: boolean };
+
+// Filesystem namespace only. The policy, session, marketplace and memory identity stay with the service.
+function storageKey(specialistId: string, runId: string) {
+    if (!/^sp_[a-z0-9]{8,24}$/.test(specialistId) || !/^sr_[a-z0-9]{10,32}$/.test(runId)) throw new Error('Invalid specialist run');
+    return { accountId: runId + '_' + specialistId, accountUsername: runId };
+}
+
+export function specialistRunStorage(runtime?: SpecialistLaunch | null) {
+    if (!runtime?.specialistMemberRun || runtime.project === undefined) return undefined;
+    if (!runtime.specialistService || !runtime.specialistId || !runtime.specialistRunId
+        || runtime.project !== runtime.specialistId || runtime.accountUsername !== '__specialist__' + runtime.specialistId) {
+        throw new Error('Missing isolated specialist binding');
+    }
+    return storageKey(runtime.specialistId, runtime.specialistRunId);
+}
+
+/** A terminal RPC carries only server-minted IDs. Never remove a provider-supplied path or a shared project. */
+export async function cleanupSpecialistWorkspace(specialistId: string, runId: string, lmcHomeDir: string) {
+    const storage = storageKey(specialistId, runId);
+    const paths = resolveSharedAccountWorkspacePaths({ ...storage, lmcHomeDir, ensureDirs: false });
+    const profiles = resolve(lmcHomeDir, 'shared-profiles');
+    for (const [base, dir] of [[paths.workspaceRoot, paths.userRoot], [profiles, join(profiles, storage.accountId)]]) {
+        if (dirname(dir) !== base) throw new Error('Invalid specialist storage root');
+        const stat = lstatSync(dir, { throwIfNoEntry: false });
+        if (!stat) continue;
+        if (!stat.isDirectory() || realpathSync(dir) !== dir) throw new Error('Unsafe specialist storage directory');
+        await rm(dir, { recursive: true, force: true, maxRetries: 2 });
+    }
+}
+
 /** Never take a directory, user profile or native resume cwd from RPC metadata here. */
-export function specialistWorkspace(runtime: Pick<SharedRuntime, 'specialistService' | 'accountId' | 'accountUsername' | 'specialistId' | 'project'> & { managedDirectory?: string } | null, lmcHomeDir: string,
+export function specialistWorkspace(runtime: SpecialistLaunch | null, lmcHomeDir: string,
     available = supportsSpecialistIsolation) {
     if (!runtime?.specialistService || !runtime.specialistId || runtime.project !== runtime.specialistId
         || runtime.accountUsername !== '__specialist__' + runtime.specialistId || !available()) {
         throw new Error('该设备无法提供数字员工隔离工作区，请升级 Agent 并检查 Linux 沙箱');
     }
+    const storage = specialistRunStorage(runtime);
     const paths = resolveSharedAccountWorkspacePaths({
-        accountId: runtime.accountId, accountUsername: runtime.accountUsername, project: runtime.project,
+        accountId: runtime.accountId, accountUsername: runtime.accountUsername, ...storage, project: runtime.project,
         lmcHomeDir, ensureDirs: false,
     });
     mkdirSync(paths.workspaceRoot, { recursive: true, mode: 0o700 });
@@ -30,6 +64,8 @@ export function specialistWorkspace(runtime: Pick<SharedRuntime, 'specialistServ
             throw new Error('数字员工工作区路径无效');
         }
     }
+    // A dedicated managed folder still belongs to the entire specialist.
+    if (storage) return paths;
     const managed = runtime.managedDirectory;
     if (managed !== undefined) {
         // A separate server-stamped field, never the provider's mutable metadata.path.

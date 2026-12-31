@@ -17,6 +17,19 @@ export const FILE_PUBLISH_TOOL = {
     },
 };
 
+export function groupPublishTool(sessionId?: string) {
+    const folder = sessionId && /^[\w-]{1,191}$/.test(sessionId) ? 'outputs/' + sessionId + '/' : 'outputs/<session-id>/';
+    return {
+        title: 'Deliver group report',
+        description: 'Save a requested report generated for this conversation under ' + folder
+            + ' (xlsx, pdf, docx, csv, png, jpg). Use the relative path, then poll with job_id until ready.',
+        inputSchema: {
+            path: z.string().min(1).max(4096).optional().describe('Generated file under ' + folder),
+            job_id: FILE_PUBLISH_TOOL.inputSchema.job_id,
+        },
+    };
+}
+
 export const FILE_SHARE_TOOL = {
     title: 'Manage Expiring File Links',
     description: 'Explicit external sharing only. Create, list, or revoke a temporary anonymous download link for an already saved file. Default delivery remains publish_file and signed-in LMC download. Only create when the user explicitly requests external sharing or an app-import URL; anyone holding the link can download. Default 24 hours, maximum 7 days. Include expiry in the response. Keys are held only for files this Agent has published/received during this process; otherwise use the signed-in file page. Does not send messages to other people.',

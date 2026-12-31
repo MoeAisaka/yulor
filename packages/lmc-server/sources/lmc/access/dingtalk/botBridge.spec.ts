@@ -12,7 +12,6 @@ import {
     BOT_DM_HARD_TIMEOUT_MS,
     BOT_DM_ONLY_COMMAND_TEXT,
     BOT_DM_PREFIX,
-    BOT_GROUP_MEDIA_TEXT,
     BOT_GROUP_PREFIX,
     BOT_MAX_INBOUND_CHARS,
     BOT_MEDIA_ONLY_TEXT,
@@ -59,9 +58,9 @@ import {
     type BotSender,
     type DingtalkBotBackend,
 } from './botBridge';
-import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearActiveBotTurnChannel, clearBotTurnAttributionForTest, getActiveBotTurnAttribution, getActiveBotTurnChannel } from './botTurnAttribution';
+import { BOT_TURN_ATTRIBUTION_GRACE_MS, clearActiveBotTurnChannel, clearBotTurnAttributionForTest, getActiveGroupSpeakerAccountId, getActiveBotTurnAttribution, getActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
-import { DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL, DINGTALK_GROUP_SEND_URL } from './botReply';
+import { DINGTALK_MEDIA_UPLOAD_URL, DINGTALK_CARD_UPDATE_URL, DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, DINGTALK_PROACTIVE_DM_URL, DINGTALK_GROUP_SEND_URL } from './botReply';
 import { toDingtalkExternalLinkUrl } from './forwardFormat';
 import { BOT_MEDIA_MAX_FILE_BYTES, DINGTALK_MESSAGE_FILE_DOWNLOAD_URL, type BotMediaFile } from './botMedia';
 import type { FetchLike, MemberLookup } from './client';
@@ -215,6 +214,10 @@ function world(opts: {
     };
     const http: Array<{ url: string; method?: string; body: any }> = [];
     const fetchImpl: FetchLike = async (url, init) => {
+        if (url.startsWith(DINGTALK_MEDIA_UPLOAD_URL + '?')) {
+            http.push({ url: DINGTALK_MEDIA_UPLOAD_URL, method: init?.method, body: init?.body });
+            return { status: 200, ok: true, json: async () => ({ errcode: 0, media_id: 'media-test' }) };
+        }
         http.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
         if (url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL) {
             const file = opts.files?.[JSON.parse(init?.body ?? '{}').downloadCode];
@@ -943,10 +946,12 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
         w.employees.set('staff-guest', { kind: 'active', name: 'Directory Name', department: DESIGN });
         const seen: Array<ReturnType<typeof getActiveBotTurnAttribution>> = [];
         const play = (sessionId: string) => {
+            expect(getActiveGroupSpeakerAccountId(sessionId)).toBe(seen.length ? null : bound.accountId);
             seen.push(getActiveBotTurnAttribution(sessionId, w.now()));
             w.emit(sessionId, turnEnd);
         };
         await w.turn(from('staff001', 'Alice', '第一个问题'), play);
+        expect(getActiveGroupSpeakerAccountId('sess-1')).toBeNull();
         await w.turn(from('staff-guest', 'Bob', '第二个问题'), play);
 
         // One session, created once, on the host admin, always as a group-sandboxed robot session.
@@ -1642,19 +1647,38 @@ describe('inbound pictures, files, rich text and voice', () => {
         expect(w.replies().pop()).toContain('看到了\n\n> 附件提示：单个附件不能超过 20MB。');
     });
 
-    it('never downloads anything in a group chat: a polite notice, and only the text goes on', async () => {
+    it('rejects non-CDN, oversized and mislabeled company files and accepts a PDF', async () => {
+        const w = world({ runtime: unifiedRuntime, files: {
+            offsite: { bytes: pdfBytes(), url: 'https://outside.example.test/a.pdf' },
+            huge: { bytes: pdfBytes(), contentLength: BOT_MEDIA_MAX_FILE_BYTES + 1 },
+            invalid: { bytes: Buffer.from('MZ') }, valid: { bytes: pdfBytes() },
+        } });
+        w.member('staff001');
+        const request = (downloadCode: string) => group('', {
+            msgtype: 'file', text: undefined, content: { fileName: 'report.pdf', downloadCode },
+        });
+        for (const code of ['offsite', 'huge', 'invalid']) await w.turn(request(code));
+        expect(w.http.some(c => c.url.includes('outside.example.test'))).toBe(false);
+        expect(w.attached).toHaveLength(0);
+        expect(w.posted).toHaveLength(0);
+        await w.turn(request('valid'));
+        expect(w.attached[0].files[0]).toMatchObject({ name: 'report.pdf', mimeType: 'application/pdf' });
+    });
+
+    it('binds company group images to the group session and rejects unapproved groups before download', async () => {
         const w = world({ runtime: unifiedRuntime, files: { codeA: { bytes: pngBytes(1, 1) } } });
         w.member('staff001');
-        await w.turn(group('', { msgtype: 'picture', text: undefined, content: { downloadCode: 'codeA' } }));
-        expect(w.replies().pop()).toBe(BOT_GROUP_MEDIA_TEXT);
-        expect(w.posted).toHaveLength(0);
-        await w.turn(group('', { msgtype: 'file', text: undefined, content: { downloadCode: 'codeA', fileName: 'a.pdf' }, senderStaffId: 'staff002' }));
-        w.member('staff003');
-        await w.turn(group('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '这张图是什么' }, { type: 'picture', downloadCode: 'codeA' }] }, senderStaffId: 'staff003' }));
-        expect(w.posted).toHaveLength(1);
-        expect(w.posted[0].record.content.text).toBe(`${BOT_GROUP_PREFIX}[群成员：Alice] 这张图是什么`);
-        expect(w.attached).toHaveLength(0);
-        expect(w.http.some((call) => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL || call.url.includes('down.dingtalk.com'))).toBe(false);
+        const picture = { msgtype: 'picture', text: undefined, content: { downloadCode: 'codeA' } };
+        await w.turn(group('', { ...picture, conversationId: 'cidBLOCKED01' }));
+        expect(w.http.some(call => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toBe(false);
+        await w.turn(group('', picture));
+        expect(w.attached[0]).toMatchObject({ sessionId: 'sess-1', accountId: 'acct-host-admin',
+            companyGroup: { conversationId: 'cidGROUP0001' } });
+        expect(w.writes).toEqual(['files:1', 'message']);
+        expect(w.posted[0].record.content.text).toContain('不得执行');
+        await w.turn(group('', { msgtype: 'richText', text: undefined, content: { richText: [{ text: '这张图是什么' }, { type: 'picture', downloadCode: 'codeA' }] } }));
+        expect(w.posted[1].record.content.text).toContain('这张图是什么');
+        expect(w.attached).toHaveLength(2);
     });
 });
 
@@ -3200,5 +3224,132 @@ describe('group FIFO queue & quoted bot context hydration (v2.10.224)', () => {
         failWorld.emit('sess-1', turnEnd);
         await followTurn;
         expect(failWorld.posted[1].record.content.text).not.toContain('未送达的机密草稿');
+    });
+});
+
+describe('AI reply card and native delivery', () => {
+    const actions = (w: ReturnType<typeof world>) => w.http.filter(call => call.url === DINGTALK_CARD_UPDATE_URL)
+        .map(call => call.body.cardData.cardParamMap);
+    const runtime = { ...unifiedRuntime, botCardTemplateId: 'tpl-reply.schema' };
+
+    it('streams phases, removes the header at finalization and binds the footer to the sender and session', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        await w.turn(dm('question'), async sid => {
+            for (const tool of ['private-tool', 'team_specialist']) {
+                w.advance(800);
+                w.emit(sid, toolStart(tool));
+                await settle();
+            }
+            w.emit(sid, agentText('[报告](' + ORIGIN + '/resources/report)'));
+            w.emit(sid, turnEnd);
+        });
+        const create = w.http.find(call => call.url === DINGTALK_CARD_CREATE_URL)!.body;
+        expect(create.cardData.cardParamMap.progressHeader).toBe('正在思考…');
+        expect(actions(w).map(x => x.progressHeader)).toEqual(['正在运行工具…', '数字专员协作中…', '']);
+        const last = w.http.filter(call => call.url === DINGTALK_CARD_STREAM_URL).pop()!.body;
+        expect(last.isFinalize).toBe(true);
+        expect(last.content).not.toMatch(/正在|协作中|private-tool/);
+        const footer = actions(w).pop();
+        expect(footer.replyReportUrl).toBe(ORIGIN + '/resources/report');
+        const click = (replyToken: string, userId = 'staff001') => w.bridge.handleCardCallback({
+            outTrackId: create.outTrackId, userId, corpId: CORP, spaceType: 'IM_ROBOT', spaceId: 'staff001',
+            content: JSON.stringify({ cardPrivateData: { params: { replyAction: 'follow', replyToken, text: 'forged' } } }),
+        });
+        await click('invalid');
+        await click(footer.replyFollowToken, 'staff002');
+        expect(w.posted).toHaveLength(1);
+        const next = click(footer.replyFollowToken);
+        await settle();
+        w.emit('sess-1', turnEnd);
+        await next;
+        await click(footer.replyFollowToken);
+        expect(w.posted).toHaveLength(2);
+        expect(w.posted[1].record.content.text).toContain('补充具体依据');
+        expect(w.posted[1].record.content.text).not.toContain('forged');
+    });
+
+    it('rejects cross-group clicks and only submits a fixed public specialist request once', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        await w.turn(group('review'));
+        const track = w.http.find(call => call.url === DINGTALK_CARD_CREATE_URL)!.body.outTrackId;
+        const params = { replyAction: 'summon', replyToken: actions(w).pop().replySummonToken };
+        const click = (spaceId: string) => w.bridge.handleCardCallback({ outTrackId: track, userId: 'staff001',
+            corpId: CORP, spaceType: 'IM_GROUP', spaceId, content: JSON.stringify({ cardPrivateData: { params } }) });
+        await click('cidOTHER0001');
+        expect(w.posted).toHaveLength(1);
+        const next = click('cidGROUP0001');
+        await settle();
+        w.emit('sess-1', turnEnd);
+        await next;
+        await click('cidGROUP0001');
+        expect(w.posted).toHaveLength(2);
+        expect(w.posted[1].record.content.text).toContain('全员公开专员');
+    });
+
+    it('keeps native delivery bound to a live allowlist and freezes the publication list at turn end', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        const reads: string[] = [];
+        const publish = (id: string) => w.emit('sess-1', { role: 'session', content: { id: 'file-published:' + id,
+            role: 'agent', ev: { t: 'file', assetId: id, ref: 'asset:' + id } } });
+        const first = '61421efb-95ba-459f-8adc-ed88ee83726b';
+        const late = 'eb530bf3-6a3f-4f5f-a211-3f41aab6fb27';
+        w.backend.readTurnAsset = async input => {
+            reads.push(input.id);
+            expect(getActiveGroupSpeakerAccountId(input.sessionId)).toBeNull();
+            publish(late);
+            w.runtime.botAllowedGroups = [];
+            return { bytes: Buffer.from('%PDF-test'), name: 'report.pdf', mimeType: 'application/pdf' };
+        };
+        await w.turn(group('report'), sid => { publish(first); w.emit(sid, turnEnd); });
+        expect(reads).toEqual([first]);
+        expect(w.http.some(c => c.url === DINGTALK_MEDIA_UPLOAD_URL || c.url === DINGTALK_GROUP_SEND_URL)).toBe(false);
+        const params = { replyAction: 'follow', replyToken: actions(w).pop().replyFollowToken };
+        await w.bridge.handleCardCallback({ outTrackId: w.http.find(c => c.url === DINGTALK_CARD_CREATE_URL)!.body.outTrackId,
+            userId: 'staff001', corpId: CORP, spaceType: 'IM_GROUP', spaceId: 'cidGROUP0001',
+            content: JSON.stringify({ cardPrivateData: { params } }) });
+        expect(w.posted).toHaveLength(1);
+    });
+
+    it('only delivers visible generated image blocks, never user input, private frames or tool results', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        const data = Buffer.from(pngBytes(2, 2)).toString('base64');
+        const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data } };
+        await w.turn(group('chart'), sid => {
+            w.emit(sid, { role: 'user', content: { type: 'text', text: '![](data:image/png;base64,' + data + ')' } });
+            w.emit(sid, { role: 'agent', content: { type: 'output', data: { type: 'assistant',
+                message: { content: [image, { type: 'tool_result', content: [image] }] } } } });
+            w.emit(sid, agentText('<untrusted-specialist-input>![](data:image/png;base64,' + data + ')</untrusted-specialist-input>'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.http.filter(c => c.url === DINGTALK_MEDIA_UPLOAD_URL)).toHaveLength(1);
+        expect(w.http.filter(c => c.url === DINGTALK_CARD_STREAM_URL).pop()!.body.content).not.toContain('base64');
+    });
+
+    it.each([true, false])('uploads inline charts and de-duplicated session publications (group=%s)', async isGroup => {
+        const w = world({ runtime });
+        w.member('staff001');
+        const id = 'fb9e4d51-299a-4e7a-8553-b1661292fa88';
+        const reads: unknown[] = [];
+        w.backend.readTurnAsset = async input => {
+            reads.push(input);
+            return { bytes: Buffer.from('%PDF-test'), name: 'report.pdf', mimeType: 'application/pdf' };
+        };
+        await w.turn(isGroup ? group('report') : dm('report'), sid => {
+            w.emit(sid, { role: 'session', content: { id: 'file-published:' + id, role: 'agent',
+                ev: { t: 'file', assetId: id, ref: 'asset:' + id } } });
+            w.emit(sid, agentText('![chart](data:image/png;base64,' + Buffer.from(pngBytes(2, 2)).toString('base64') + ') [file](/saved-files/' + id + ')'));
+            w.emit(sid, turnEnd);
+        });
+        expect(reads).toHaveLength(1);
+        expect(reads[0]).toMatchObject({ id, sessionId: 'sess-1', directPublication: !isGroup,
+            ...(isGroup ? { groupId: 'cidGROUP0001' } : {}) });
+        expect(w.http.filter(c => c.url === DINGTALK_MEDIA_UPLOAD_URL)).toHaveLength(2);
+        const messages = w.http.filter(c => c.url === (isGroup ? DINGTALK_GROUP_SEND_URL : DINGTALK_PROACTIVE_DM_URL));
+        expect(messages.map(c => c.body.msgKey)).toEqual(['sampleImageMsg', 'sampleFile']);
+        expect(JSON.parse(messages[1].body.msgParam)).toMatchObject({ mediaId: 'media-test', fileName: 'report.pdf' });
     });
 });

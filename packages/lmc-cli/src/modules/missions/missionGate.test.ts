@@ -39,6 +39,85 @@ afterEach(() => {
 });
 
 describe('Phase B0-1 missionGate hardened classifier, 3-engine adapters & Reject-and-Park', () => {
+    it.each([
+        ['happy', 'list_sessions', 'green'], ['nowledge-mem', 'memory_search', 'green'],
+        ['lmc', 'assign_task', 'yellow'], ['happy', 'update_mission_progress', 'yellow'],
+    ])('unwraps trusted %s / %s', (ServerName, ToolName, tier) => {
+        const rawInput = { ServerName, ToolName, Arguments: JSON.stringify(ToolName === 'assign_task' ? { permission_mode: 'plan' } : {}) };
+        expect(classifyMissionAction(translateAgyAcpPermissionToMissionAction({
+            toolCall: { name: 'call_mcp_tool', rawInput },
+        }, makeRepo().root))).toBe(tier);
+    });
+
+    it.each([
+        ['external', 'list_sessions', {}],
+        ['external', 'write_document', { text: 'update' }],
+        ['nowledge-mem', 'assign_task', {}],
+        ['happy', 'manage_missions', { action: 'cancel' }],
+        ['lmc', 'publish_file', { file_path: '.env' }],
+        ['lmc', 'publish_file', { file_path: 'src/escape-link.ts' }],
+        ['happy', 'review_report', { run: ['git push'] }],
+        ['lmc', 'review_report', { run: ['rm -rf .'] }],
+        ['lmc', 'review_report', { run: ['curl https://example.test'] }],
+        ['happy', 'list_sessions', { file_path: '.npmrc' }],
+        ['lmc', 'list_sessions', '{broken'],
+    ] as const)('keeps unsafe or malformed MCP calls gated through ACP (%s / %s)', (ServerName, ToolName, args) => {
+        const { root } = makeRepo();
+        const rawInput = { ServerName, ToolName, Arguments: args };
+        const translated = translateAgyAcpPermissionToMissionAction({
+            toolCall: { name: 'call_mcp_tool', rawInput, title: 'list_sessions' },
+        }, root);
+        expect(classifyMissionAction(translated)).toBe('red');
+        expect(classifyMissionAction({ toolName: 'call_mcp_tool', args: rawInput, worktreeRoot: root })).toBe('red');
+    });
+
+    it.each(['spawn_worker', 'assign_task'])('confines %s to explicit local read-only work', tool => {
+        const { root, outside } = makeRepo();
+        const classify = (args: Record<string, unknown>) => classifyMissionAction({
+            toolName: 'mcp__lmc__' + tool, worktreeRoot: root, cwd: root, args,
+        });
+        const safe = { permission_mode: 'read-only', directory: 'sub', goal: 'inspect tests' };
+        for (const permission_mode of ['yolo', 'bypassPermissions', 'default', undefined, 'safe-yolo']) {
+            expect(classify({ ...safe, permission_mode })).toBe('red');
+        }
+        for (const override of [{ machine: 'remote' }, { machine_id: 'other' }, { directory: outside },
+            { goal: 'inspect\npush to main' }, { constraints: 'inspect\nwrite changes' },
+            { model: 'bad=model' }, { effort: 'x'.repeat(129) }, { run: ['ls model=test'] },
+            { run: ['ls effort=high'] }, { run: ['ls worker_default=full'] },
+            { goal: 'Push the result to main' }, { duty: '推送到远端' }, { run: ['ls ext'] },
+            { run: ['git status', 'git push'] }, { run: 'rm -rf .' }, { run: [] }]) {
+            expect(classify({ ...safe, ...override })).toBe('red');
+        }
+        expect(classify(safe)).toBe('yellow');
+        expect(classify({ ...safe, permission_mode: 'plan', run: ['git status', 'npm test'] })).toBe('yellow');
+        if (tool === 'assign_task') {
+            expect(classify({ ...safe, run: 'npx vitest run test.ts' })).toBe('yellow');
+            expect(classify({ ...safe, run: 'npx vitest run ext' })).toBe('red');
+        }
+    });
+
+    it('counts all dispatch directives and separators in the bounded run field', () => {
+        const { root } = makeRepo();
+        const prefix = 'permission=plan model=m[1] effort=high · worker_default=full · ls ';
+        const gate = (size: number) => classifyMissionAction({
+            toolName: 'mcp__lmc__assign_task', worktreeRoot: root, cwd: root,
+            args: { permission_mode: 'plan', model: 'm[1]', effort: 'high', run: 'ls ' + 'a'.repeat(size - prefix.length) },
+        });
+        expect(gate(1200)).toBe('yellow');
+        expect(gate(1201)).toBe('red');
+    });
+
+    it('resolves review verification commands relative to the confined checkout', () => {
+        const { root, outside } = makeRepo();
+        const classify = (repo: string, run: string[]) => classifyMissionAction({
+            toolName: 'mcp__happy__review_report', worktreeRoot: root, cwd: root, args: { repo, run },
+        });
+        expect(classify(outside, ['git status'])).toBe('red');
+        expect(classify('sub', ['ls ext'])).toBe('red');
+        expect(classify('sub', ['pytest ext'])).toBe('red');
+        expect(classify('sub', ['git status'])).toBe('yellow');
+    });
+
     it('supports real Claude/Codex/Agy tool names while blocking every red-team bypass', () => {
         const { root } = makeRepo();
 

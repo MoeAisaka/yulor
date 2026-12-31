@@ -1,5 +1,5 @@
 /**
- * Pictures and files a member sends to the DingTalk robot in single chat.
+ * Pictures and files a member sends to the DingTalk robot in single chat or an approved company group.
  *
  * They enter the member's session the same way an attachment uploaded in the web app does: the
  * bytes are encrypted with the session's blob key (`deriveKey(sessionDataKey, 'Happy Blobs',
@@ -7,7 +7,7 @@
  * and announced by an encrypted `file` event placed before the user's text message.
  *
  * Safety rules:
- *   - Single chat only. Nothing in a group chat is ever downloaded (the bridge never calls in here).
+ *   - Company groups require a live allowlist check and a stricter format allowlist.
  *   - The download URL comes from DingTalk's API, and is still treated as untrusted: https only,
  *     a DingTalk or Alibaba Cloud storage host, never an IP literal, never a redirect.
  *   - Hard limits on count, per-file size and per-turn size, checked before and after reading.
@@ -201,7 +201,28 @@ export function sanitizeBotMediaFileName(name: string | null | undefined, mimeTy
     return clean;
 }
 
-export type BotMediaFailure = 'unavailable' | 'too_large' | 'turn_too_large';
+export function safeGroupMedia(file: BotMediaFile) {
+    if (!file.bytes.length || file.bytes.length > BOT_MEDIA_MAX_FILE_BYTES) return false;
+    const mime = detectBotMediaMime(file.bytes, file.name);
+    if (mime !== file.mimeType || EXTENSION_MIME[extensionOf(file.name)] !== mime) return false;
+    if (mime.startsWith('image/')) {
+        const size = readBotImageSize(file.bytes, mime);
+        return !!size && size.width * size.height <= 40_000_000;
+    }
+    if (mime.startsWith('text/')) {
+        try { new TextDecoder('utf-8', { fatal: true }).decode(file.bytes); } catch { return false; }
+        return !file.bytes.includes(0);
+    }
+    // Reject generic ZIPs disguised as Office documents. Inspect only, never unpack chat files.
+    if (mime.startsWith('application/vnd.openxmlformats-officedocument.')) {
+        const entry = { xlsx: 'xl/workbook.xml', docx: 'word/document.xml', pptx: 'ppt/presentation.xml' }[extensionOf(file.name)];
+        const archive = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
+        return !!entry && archive.includes('[Content_Types].xml') && archive.includes(entry);
+    }
+    return mime === 'application/pdf';
+}
+
+export type BotMediaFailure = 'unsupported' | 'unavailable' | 'too_large' | 'turn_too_large';
 
 /** Fetches one message file. Never throws; a refusal says only why, not where. */
 async function downloadOne(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
@@ -270,11 +291,12 @@ async function downloadOne(deps: { fetch: FetchLike; getAppToken: () => Promise<
 }
 
 /**
- * Downloads the files of one single-chat message, one after another, within the per-file and
+ * Downloads the files of one authorized message, one after another, within the per-file and
  * per-turn limits. Files that cannot be fetched are skipped and counted by reason.
  */
 export async function downloadBotInboundMedia(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
     media: readonly BotInboundMedia[];
+    companyGroup?: boolean;
     robotCode: string;
 }): Promise<{ files: BotMediaFile[]; failures: BotMediaFailure[] }> {
     const files: BotMediaFile[] = [];
@@ -294,7 +316,12 @@ export async function downloadBotInboundMedia(deps: { fetch: FetchLike; getAppTo
         total += result.bytes.byteLength;
         const mimeType = detectBotMediaMime(result.bytes, item.fileName);
         const image = readBotImageSize(result.bytes, mimeType);
-        files.push({ name: sanitizeBotMediaFileName(item.fileName, mimeType, index), mimeType, bytes: result.bytes, ...(image ? { image } : {}) });
+        const file = { name: sanitizeBotMediaFileName(item.fileName, mimeType, index), mimeType, bytes: result.bytes, ...(image ? { image } : {}) };
+        if (input.companyGroup && (!safeGroupMedia(file) || (item.kind === 'picture' && !mimeType.startsWith('image/')))) {
+            failures.push('unsupported');
+            continue;
+        }
+        files.push(file);
     }
     return { files, failures };
 }
@@ -320,6 +347,7 @@ export async function downloadBotInboundAudio(
 export function describeBotMediaFailures(failures: readonly BotMediaFailure[], truncated: boolean): string {
     const notes: string[] = [];
     if (truncated) notes.push(`一条消息最多处理 ${BOT_MEDIA_MAX_FILES} 个附件，其余已忽略`);
+    if (failures.includes('unsupported')) notes.push('群聊仅接收可识别的图片、PDF、Office 文档和文本');
     if (failures.includes('too_large')) notes.push('单个附件不能超过 20MB');
     if (failures.includes('turn_too_large')) notes.push('一条消息的附件合计不能超过 30MB');
     if (failures.includes('unavailable')) notes.push('有附件暂时无法从钉钉获取');

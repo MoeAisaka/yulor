@@ -7,7 +7,7 @@ import type { BoardEntry, Metadata, SpawnRequest } from '@/api/types';
 import type { TranscriptEntry } from '@/utils/sessionTranscript';
 import type { TaskMeter } from './meter';
 import { renderTranscript } from '@/utils/sessionTranscript';
-import { ENVELOPE_LIMITS, formatReportEnvelope, formatReviewEnvelope, formatTaskEnvelope, measureTaskEnvelope, parseEnvelope, type ReportStatus, type ReviewStatus, type TaskEnvelope } from './envelope';
+import { taskRunLine, ENVELOPE_LIMITS, formatReportEnvelope, formatReviewEnvelope, formatTaskEnvelope, measureTaskEnvelope, parseEnvelope, type ReportStatus, type ReviewStatus, type TaskEnvelope } from './envelope';
 import { boardUpdate, boardOf } from './board';
 import { relationTo } from './roles';
 import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
@@ -646,11 +646,12 @@ export function nextAttempt(existing: BoardEntry | undefined): number {
 }
 
 export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs): Promise<ToolResult> {
-    if (port.specialistLead && args.permission_mode) return fail('Specialist worker permissions are fixed at launch.');
+    const run = taskRunLine(args, port.specialistLead);
+    if (run === null) return fail(`Invalid task directives or run line exceeding ${ENVELOPE_LIMITS.field} characters.`);
     for (const field of ['model', 'effort', 'scope', 'goal', 'acceptance'] as const) {
         if (!args[field]?.trim()) return fail(`Delegation requires explicit ${field}. Continue DIRECT until the execution contract is ready.`);
     }
-    if (args.model === 'default' || /\s|·/.test(args.model!) || /\s|·/.test(args.effort!) || !Number.isSafeInteger(args.budget_minutes) || args.budget_minutes! <= 0 || args.budget_minutes! > 1440) {
+    if (args.model === 'default' || !Number.isSafeInteger(args.budget_minutes) || args.budget_minutes! <= 0 || args.budget_minutes! > 1440) {
         return fail('Specify a non-default model and budget_minutes (integer 1–1440). Budget bounds future dispatch, not active processes or subscription quota.');
     }
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(args.id)) return fail('Invalid stable task id.');
@@ -658,6 +659,15 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     if (relationTo(metadata?.orchestration, args.sessionId) !== 'worker') {
         return fail(`${args.sessionId} is not one of your workers. Bind it first (spawn_worker, or your user binds it in the app), or check list_sessions for the [your worker] mark.`);
     }
+    // A repeated launch mode is an assertion, never a configuration directive.
+    const assertedMode = port.specialistLead && args.permission_mode
+        ? args.permission_mode === 'plan' ? 'read-only' : args.permission_mode === 'bypassPermissions' ? 'yolo' : args.permission_mode
+        : undefined;
+    const matchesLaunch = (m: Metadata | null) => !assertedMode || (
+        ['read-only', 'default', 'yolo'].includes(assertedMode) && m?.orchestration?.role === 'hub'
+        && m.orchestration.workers.find(w => w.sessionId === args.sessionId)?.permissionMode === assertedMode
+    );
+    if (!matchesLaunch(metadata)) return fail('Specialist worker permissions are fixed at launch. Omit permission_mode or repeat the approved launch mode.');
     const previous = metadata?.delegationLedger?.[args.id];
     const boardEntry = entryOf(metadata, args.id);
     const state = boardEntry && boardEntry.attempt === previous?.attempt && boardEntry.dispatchId === previous?.dispatch ? boardEntry.state : previous?.state;
@@ -665,10 +675,6 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
         ? (['rejected', 'failed', 'blocked'].includes(state!) ? previous.attempt + 1 : previous.attempt)
         : nextAttempt(boardEntry));
     if (!Number.isInteger(attempt) || attempt < 1 || attempt > 2) return fail('Delegation exhausted: at most one return (two attempts). Preserve work and let the hub take over DIRECT.');
-    // Model and effort ride in the run line as directives; the worker's runner
-    // applies them when it delivers the task.
-    const directives = [args.model && `model=${args.model}`, args.effort && `effort=${args.effort}`, args.permission_mode && `permission=${args.permission_mode}`].filter(Boolean).join(' ');
-    const run = [args.run?.trim(), directives, port.specialistLead ? '' : 'worker_default=full'].filter(Boolean).join(' · ');
     const task: Omit<TaskEnvelope, 'kind'> = { id: args.id, attempt, fields: { stage: args.stage, goal: args.goal, scope: args.scope, acceptance: args.acceptance, constraints: args.constraints, deliver: args.deliver, run } };
     // Stable for a retry, new for a changed phase/spec. An explicit dispatch ID
     // permits intentionally repeating an otherwise identical assignment.
@@ -687,6 +693,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
         await port.updateMetadata(m => {
             if ((m as Metadata & { delegationMigration?: unknown }).delegationMigration !== undefined) throw new Error('Hub migration is pending; no new task may be dispatched.');
             if (relationTo(m.orchestration, args.sessionId) !== 'worker') throw new Error('Worker binding changed.');
+            if (!matchesLaunch(m)) throw new Error('Specialist worker launch permission changed.');
             const ledger = m.delegationLedger ?? {};
             const old = ledger[args.id] as DelegationRecord | undefined;
             prevLedgerEntry = old ? { ...old } : undefined;

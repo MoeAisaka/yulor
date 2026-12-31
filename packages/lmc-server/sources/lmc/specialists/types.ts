@@ -248,6 +248,8 @@ export interface SpecialistApprovalRecord {
 }
 
 export interface SpecialistRunExecutionSnapshot {
+    /** Set only by the server for a direct human dispatch, never restored from request metadata. */
+    inheritMember?: true;
     /** Restricts execution only. Never grants group visibility. */
     groupPublicAtDispatch?: true;
     hrAtDispatch?: true;

@@ -1688,7 +1688,7 @@ export const ja: TranslationStructure = {
             agents: "エージェント既定値",
             agentsKeywords: "モデル 推論 思考 強度 権限 デフォルト model effort permission",
             marketplace: "マーケットプレイス",
-            marketplaceKeywords: "マーケットプレイス MCP Skills Workflows 拡張 ツール ワークフロー",
+            marketplaceKeywords: "マーケットプレイス MCP Skills Workflows 拡張 ツール ワークフロー DingTalk タスク カレンダー 連絡先 OA 承認 日報 グループチャット ボットメッセージ",
             agentsSubtitle: "モデル · 推論強度 · 権限",
             account: "アカウントとデバイス認可",
             accountKeywords: "サインイン ログイン ペアリング 認可 サインアウト アカウント プロフィール アバター 共有 メンバー 権限 招待",

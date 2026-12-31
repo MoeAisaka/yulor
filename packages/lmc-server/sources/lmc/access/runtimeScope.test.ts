@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { db } from '@/storage/db';
 import { createSessionDisconnectGraceTracker } from '@/app/presence/sessionDisconnectGrace';
-import { cleanupChildWorkers, retireChildWorker, stopSpecialistSession } from '../specialists/workerCleanup';
+import { cleanupChildWorkers, cleanupMemberRunWorkspace, retireChildWorker, stopSpecialistSession } from '../specialists/workerCleanup';
 import { childSlots, reserveChildSlot } from '../specialists/leadPolicy';
 import * as execution from './execution';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
@@ -490,6 +490,32 @@ describe('specialist worker retirement', () => {
         revoke.mockResolvedValueOnce(0);
         await cleanupChildWorkers('parent');
         expect(child.tag).toBe('closed-worker:parent:child');
+    });
+
+    it('cleans only terminal inherited runs using the dispatch machine and server IDs', async () => {
+        const key = new Uint8Array(32);
+        const machine = vi.spyOn(db.machine, 'findUnique').mockResolvedValue({ accountId: 'owner',
+            account: { enabled: true, role: 'admin' }, dataEncryptionKey: key } as any);
+        vi.spyOn(db, '$transaction').mockImplementation((async (fn: any) => fn({})) as any);
+        vi.spyOn(lmcAuth, 'withResourceKey').mockImplementation((async (_tx: unknown, _opts: unknown, fn: any) => fn(key)) as any);
+        vi.spyOn(execution, 'hasOnlineMachineRpc').mockResolvedValue(true);
+        const send = vi.fn(async (_event: string, _rpc: { method: string; params: string }) => encryptResourceJson(key, { ok: true }));
+        vi.spyOn(execution, 'sharedMachineTarget').mockResolvedValue({ timeout: () => ({ emitWithAck: send }) } as any);
+        const run = { id: 'sr_1234567890', specialistId: 'sp_12345678', machineId: 'other',
+            executionSnapshot: { machineId: 'host', inheritMember: true } };
+        for (const status of ['queued', 'running', 'needs_approval']) {
+            await cleanupMemberRunWorkspace({ ...run, status } as never);
+        }
+        await cleanupMemberRunWorkspace({ ...run, status: 'completed', executionSnapshot: {} } as never);
+        expect(machine).not.toHaveBeenCalled();
+        for (const status of ['completed', 'failed', 'cancelled']) {
+            expect(await cleanupMemberRunWorkspace({ ...run, status } as never)).toEqual({ ok: true });
+        }
+        expect(send).toHaveBeenCalledTimes(3);
+        for (const [, rpc] of send.mock.calls) {
+            expect(rpc.method).toBe('host:specialist-run-cleanup');
+            expect(decryptResourceJson(key, rpc.params)).toEqual({ specialistId: run.specialistId, runId: run.id });
+        }
     });
 
     it('still stops the bound child on a demoted host without permitting unrelated stop requests', async () => {

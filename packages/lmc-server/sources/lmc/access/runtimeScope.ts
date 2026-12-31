@@ -1,3 +1,5 @@
+import { sourceReader, manualCaller } from '../specialists/inheritance';
+import { hasLiveGroupSpeaker } from './dingtalk/botTurnAttribution';
 import { childSlots } from '../specialists/leadPolicy';
 import { db } from '@/storage/db';
 import {
@@ -248,6 +250,11 @@ async function allowsSpecialistServiceRuntimeHttp(
     const sid = encodeURIComponent(scope.sessionId);
     const child = scope.specialistChildWorker === true;
     const lead = !child && scope.allowChildWorkers === true;
+    if (method === 'GET' && accountId && !child) {
+        const source = pathname.match(/^\/v1\/lmc\/sessions\/([\w-]{1,191})\/transcript$/);
+        if (source && sourceReader(accountId, scope, source[1])) return true;
+        if (pathname === '/v1/lmc/shared-machines' && manualCaller(accountId, scope)) return true;
+    }
     if ((lead || child) && scope.specialistId && scope.specialistRunId && !scope.botMode && !scope.quickAsk && !scope.confidential) {
         if (lead && method === 'POST' && pathname === '/v1/lmc/orchestration/spawn-worker') {
             return body?.hubSessionId === scope.sessionId && !body?.resumeSessionId && !body?.resumeOnly;
@@ -353,6 +360,20 @@ export async function allowsRuntimeHttp(
     if (scope.botMode === 'group' && (scope.specialistService || scope.quickAsk || scope.confidential)) return false;
     if (scope.specialistService === true) return allowsSpecialistServiceRuntimeHttp(scope, method, pathname, body, searchParams, accountId);
     if (scope.specialistChildWorker || scope.allowChildWorkers) return false;
+    if (scope.botMode === 'group' && hasLiveGroupSpeaker(scope.sessionId)) {
+        if (method === 'POST' && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+        // Publish into this session only. No listing, re-sharing, existing private files or remote devices.
+        if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
+        const asset = pathname.match(/^\/v1\/files\/([\w-]{1,128})(?:\/(parts\/\d+|complete|abort))?$/);
+        const create = method === 'POST' && pathname === '/v1/files';
+        if (create || (asset && (method === 'PUT' && asset[2]?.startsWith('parts/')
+            || method === 'POST' && ['complete', 'abort'].includes(asset[2]) || method === 'GET' && !asset[2]))) {
+            const id = create ? body?.id : asset?.[1];
+            if (typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) return false;
+            const existing = await db.fileAsset.findUnique({ where: { id }, select: { runtimeSessionId: true } });
+            return hasLiveGroupSpeaker(scope.sessionId) && (existing ? existing.runtimeSessionId === scope.sessionId : create);
+        }
+    }
     if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
     if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
     if (scope.confidential === true && deniedForConfidentialSession(scope, method, pathname, body)) return false;

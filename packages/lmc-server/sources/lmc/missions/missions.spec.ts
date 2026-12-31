@@ -1010,6 +1010,8 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
     });
 
     it('supports In-Chat Native Autopilot session-draft proposals (strictly draft-only, session-pinned, no group bot) & by-session reads', async () => {
+        let workerInFlight = true;
+        let specialistStatus = 'running';
         const origin = 'https://yulor.example.com';
         const webTok = 'W'.repeat(43);
         const sessTok = 'S'.repeat(43);
@@ -1024,6 +1026,9 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
                             : null
             ),
             loadAccount: async (id) => ({ id, role: 'member', enabled: true }),
+            resolveSessionBinding: async (account, sid) => account === 'acct_a' && sid === 'sess_hub_1'
+                ? { sessionId: sid, machineId: 'host_1', hasDispatchedWorker: workerInFlight } : null,
+            listSourceRuns: sid => [{ sourceSessionId: sid, triggeredByAccountId: 'acct_a', status: specialistStatus }],
         });
 
         try {
@@ -1141,13 +1146,21 @@ describe('Phase B0-1 Autopilot Missions control plane & security gates', () => {
             });
             expect(acq.statusCode).toBe(200);
             const epoch = acq.json().mission.lease.leaseEpoch;
-            const pace = await app.inject({
+            const checkPacing = () => app.inject({
                 method: 'POST',
                 url: `/v1/lmc/missions/${m1.id}/pacing-check`,
                 headers: { authorization: `Bearer ${sessTok}` },
                 payload: { daemonInstanceId: 'dmn_shared_1', expectedEpoch: epoch, activeHumanSessionsOnSlot: 0, consecutiveTurns: 0 },
             });
+            const pace = await checkPacing();
             expect(pace.statusCode).toBe(200);
+            expect(pace.json().pacingDecision).toMatchObject({ awaitingDelegates: true, delayMs: 600_000 });
+            workerInFlight = false;
+            expect((await checkPacing()).json().pacingDecision).toMatchObject({ awaitingDelegates: true, delayMs: 600_000 });
+            specialistStatus = 'completed';
+            const resumed = (await checkPacing()).json();
+            expect(resumed.mission.status).toBe('running');
+            expect(resumed.pacingDecision).toMatchObject({ decision: 'proceed', delayMs: 0 });
         } finally {
             await app.close();
         }

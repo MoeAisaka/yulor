@@ -1,3 +1,7 @@
+import { readMemberProject } from './memberWorkspace';
+import { resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
+import { groupOutputFile } from '@/claude/utils/startHappyServer';
+import { realpathSync } from 'node:fs';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +13,7 @@ import { sanitizeSessionEnvironment, SESSION_SCOPED_ENV_KEYS } from '@/daemon/se
 import { appendDaemonSpawnModeArgs } from '@/daemon/spawnModeArgs';
 import {
     applySpecialistCapabilityAllowlist,
+    materializeMarketplaceSkillsAndWorkflows,
     PROTECTED_MANAGED_ENV_KEYS,
     type MarketplaceRuntimeBundle,
 } from '@/modules/marketplace/marketplaceRuntime';
@@ -164,6 +169,69 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         expect(filtered.summary.skillCount).toBe(1);
         expect(filtered.summary.workflowCount).toBe(0);
         expect(filtered.summary.contextCount).toBe(1);
+    });
+
+    it('limits member tools to the parent and never grants host control', () => {
+        const birth = { specialistId: 'sp_abcdefgh', runId: 'sr_1234567890', permissionMode: 'default' as const, memberRun: true as const };
+        const active = readSpecialistBirthFromEnv(buildSpecialistEnvVars(birth));
+        const child = readSpecialistBirthFromEnv(buildSpecialistEnvVars({ ...birth, specialistChildWorker: true }));
+        for (const tool of ['list_marketplace', 'read_session_transcript', 'read_member_workspace', 'get_quota_status']) {
+            expect(specialistToolAllowed(tool, active)).toBe(true);
+            expect(specialistToolAllowed(tool, child)).toBe(false);
+            expect(specialistToolAllowed(tool, { ...birth, memberRun: undefined })).toBe(false);
+        }
+        for (const tool of ['manage_lan_ssh', 'lan_companion', 'admin_manage_members', 'terminal_send', 'send_to_session']) {
+            expect(specialistToolAllowed(tool, active)).toBe(false);
+        }
+        expect(SESSION_SCOPED_ENV_KEYS).toContain('LMC_SPECIALIST_MEMBER_RUN');
+        expect(PROTECTED_MANAGED_ENV_KEYS.has('LMC_SPECIALIST_MEMBER_RUN')).toBe(true);
+    });
+
+    it('merges inherited skills and MCPs in memory without persisting caller skills or secret configuration', () => {
+        const root = mkdtempSync(join(tmpdir(), 'skill-grant-'));
+        try {
+            const input = { ...sampleBundle(), specialistMemberRun: true as const, specialistServiceOnly: true,
+                specialistInheritedItemIds: ['skill-other', 'mcp-secret'] };
+            const pack = applySpecialistCapabilityAllowlist(input, 'skill-data,mcp-data');
+            expect(pack.mcpServers.map(m => m.itemId)).toEqual(['lmc', 'mcp-data', 'mcp-secret']);
+            expect(pack.skills).toHaveLength(2);
+            expect(pack.managedEnv).toEqual({});
+            expect(pack.managedSshHosts).toEqual([]);
+            const saved = materializeMarketplaceSkillsAndWorkflows(pack, { skillDirs: [join(root, 'skills')], trustedBaseDirs: [root] });
+            expect(saved.writtenSkills).toHaveLength(1);
+            expect(saved.writtenSkills.join()).not.toContain('other-skill');
+            for (const mode of ['groupSafeOnly', 'quickAskOnly', 'confidentialOnly']) {
+                expect(applySpecialistCapabilityAllowlist({ ...input, [mode]: true }, 'skill-data').skills).toHaveLength(1);
+            }
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('reads only the live source project and confines group publishing to this session output', () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'project-grant-')));
+        try {
+            const grant = { accountId: 'member', username: 'member', project: 'sample' };
+            const { projectDir } = resolveSharedAccountWorkspacePaths({ ...grant, lmcHomeDir: root });
+            const input = { ...sampleBundle(), specialistMemberRun: true as const, specialistServiceOnly: true,
+                specialistMemberProject: grant, specialistSourceSessionId: 'origin' };
+            writeFileSync(join(projectDir, 'note.md'), 'hello');
+            writeFileSync(join(root, 'foreign.md'), 'other project');
+            symlinkSync(join(root, 'foreign.md'), join(projectDir, 'link.md'));
+            expect(readMemberProject(input, 'note.md', root)).toBe('hello');
+            expect(readMemberProject(input, undefined, root)).toEqual(['note.md']);
+            for (const path of ['../foreign.md', 'link.md', '.env', '/etc/passwd', 'secrets.json']) {
+                expect(() => readMemberProject(input, path, root)).toThrow();
+            }
+            expect(() => readMemberProject({ ...input, specialistMemberRun: undefined }, 'note.md', root)).toThrow();
+            const output = join(root, 'outputs', 'session');
+            mkdirSync(output, { recursive: true });
+            writeFileSync(join(output, 'report.xlsx'), 'fixture');
+            symlinkSync(join(root, 'foreign.md'), join(output, 'link.pdf'));
+            expect(groupOutputFile('session', 'outputs/session/report.xlsx', root)).toBe(true);
+            for (const path of ['outputs/session/link.pdf', 'outputs/session/.env', 'outputs/session/../report.xlsx', 'foreign.md']) {
+                expect(groupOutputFile('session', path, root)).toBe(false);
+            }
+            expect(groupOutputFile('other', 'outputs/session/report.xlsx', root)).toBe(false);
+        } finally { rmSync(root, { recursive: true, force: true }); }
     });
 
     it('sends a typed intake only from a Cyber HR session and rejects forged grants and ownership', async () => {

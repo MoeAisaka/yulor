@@ -46,7 +46,7 @@ export interface MissionLoopState {
     nextEligibleLocalMs: Map<string, number>;
     lastDispatchedAtMs: Map<string, number>;
     lastDispatchedSessionId: Map<string, string>;
-    pacingWaitUntilMs: Map<string, { forDispatchAtMs: number; readyAtMs: number }>;
+    pacingWaitUntilMs: Map<string, { forDispatchAtMs: number; readyAtMs: number; awaitingDelegates?: boolean }>;
     consecutiveTurns: Map<string, number>;
     consecutiveNoResetChecks: Map<string, number>;
     leaseRenewedAtMs: Map<string, number>;
@@ -527,7 +527,14 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
             const lastDispatched = state.lastDispatchedAtMs.get(mission.id) ?? 0;
             const hasPendingApprovedToolGrant = mission.pendingApproval?.grantState === 'approved'
                 && mission.pendingApproval.executionMode === 'tool_grant';
-            if (liveSessionId && deps.isSessionBusy(liveSessionId)) {
+            const sessionBusy = liveSessionId && deps.isSessionBusy(liveSessionId);
+            // Report mail starts its own turn. Release only the delegate timer, preserving other pacing gates.
+            const wait = state.pacingWaitUntilMs.get(mission.id);
+            if (wait?.awaitingDelegates && (sessionBusy || hasPendingApprovedToolGrant)) {
+                if (state.nextEligibleLocalMs.get(mission.id) === wait.readyAtMs) state.nextEligibleLocalMs.delete(mission.id);
+                state.pacingWaitUntilMs.delete(mission.id);
+            }
+            if (sessionBusy) {
                 const awaitingAt = state.dispatchedAwaitingBusy.get(mission.id);
                 if (state.missionOwnedBusy.has(mission.id)) {
                     // Long autonomous mission turn still running — never misclassify as human activity.
@@ -619,11 +626,13 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                 summary.deferred += 1;
                 continue;
             }
-            if (preTurn.delayMs > 0 && lastDispatched > 0) {
+            const awaitingDelegates = mission.workspaceMode === 'current_session' && preTurn.pacingDecision?.awaitingDelegates === true;
+            if (preTurn.delayMs > 0 && (lastDispatched > 0 || awaitingDelegates)) {
                 // Anchor the inter-turn pacing delay ONCE per completed dispatch so a drawn delay
                 // is served once and never endlessly re-drawn into the future on subsequent ticks.
                 const existingWait = state.pacingWaitUntilMs.get(mission.id);
-                if (existingWait && existingWait.forDispatchAtMs === lastDispatched) {
+                if (existingWait && existingWait.forDispatchAtMs === lastDispatched
+                    && (!awaitingDelegates || existingWait.awaitingDelegates)) {
                     if (nowMs < existingWait.readyAtMs) {
                         state.nextEligibleLocalMs.set(mission.id, existingWait.readyAtMs);
                         summary.deferred += 1;
@@ -631,9 +640,9 @@ export async function runMissionLoopTick(deps: MissionLoopDeps): Promise<Mission
                     }
                     // Already waited out the drawn delay window for this turn -> proceed to dispatch.
                 } else {
-                    const targetAt = lastDispatched + preTurn.delayMs;
+                    const targetAt = (awaitingDelegates ? nowMs : lastDispatched) + preTurn.delayMs;
                     if (nowMs < targetAt) {
-                        state.pacingWaitUntilMs.set(mission.id, { forDispatchAtMs: lastDispatched, readyAtMs: targetAt });
+                        state.pacingWaitUntilMs.set(mission.id, { forDispatchAtMs: lastDispatched, readyAtMs: targetAt, awaitingDelegates });
                         state.nextEligibleLocalMs.set(mission.id, targetAt);
                         summary.deferred += 1;
                         continue;

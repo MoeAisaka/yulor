@@ -1085,12 +1085,22 @@ describe('Digital Specialists (v2.10.160)', () => {
             method: 'GET', url: '/v1/lmc/specialists/runs' + suffix, headers: { authorization: 'Bearer ' + token },
         });
         const list = await get();
-        expect(list.json().runs.map((r: { id: string }) => r.id).sort()).toEqual([first, publicRun].sort());
+        expect(list.json().runs.map((r: { id: string }) => r.id).sort()).toEqual([first]);
+        expect(specialistStore.getRun(publicRun)?.executionSnapshot?.inheritMember).toBe(true);
+        const digest = (accountId?: string) => specialistStore.listLiveReadingRoomSpecialists(nowMs,
+            accountId ? { accountId, role: 'member' } : undefined, true).find(s => s.id === open.id);
+        for (const viewer of [undefined, 'unrelated']) {
+            expect(digest(viewer)).toMatchObject({ lastSummary: null, latestDeliverable: null });
+        }
+        expect(digest('acct_admin')?.latestDeliverable?.url).toBe('https://private.test');
+        expect(digest('acct_admin')?.lastSummary).toContain('可公开结论');
         expect(list.body).not.toMatch(/cidA|cidB|staff-A|untrusted-request|acct_admin|admin-context|internal-log|private.test|sess_|executionSnapshot/);
         expect((await get('?mine=1')).json().runs).toMatchObject([{ id: first }]);
         expect((await get('?mine=1', 'group-b')).json().runs).toMatchObject([{ id: other }]);
         expect((await get('/' + first)).statusCode).toBe(200);
-        expect((await get('/' + publicRun)).json().run).toMatchObject({ summary: '可公开结论', deliverables: [], canApprove: false });
+        expect((await get('/' + publicRun)).statusCode).toBe(404);
+        expect((await get('/' + publicRun, 'eng-web')).statusCode).toBe(404);
+        expect((await get('/' + publicRun, 'admin-web')).body).not.toContain('inheritMember');
         expect((await get('/' + first, 'unmapped')).statusCode).toBe(404);
         expect((await get('/' + other)).statusCode).toBe(404);
         expect((await get('/' + hidden)).statusCode).toBe(404);
@@ -1238,7 +1248,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(finishAlerts).toHaveLength(1);
         expect(finishAlerts[0].recipients).toEqual(expect.arrayContaining(['acct_eng', 'acct_owner']));
 
-        const liveAfter = specialistStore.listLiveReadingRoomSpecialists(nowMs);
+        const liveAfter = specialistStore.listLiveReadingRoomSpecialists(nowMs, { accountId: 'acct_eng', role: 'member', audienceCtx: AUDIENCE_CTX.acct_eng });
         expect(liveAfter[0]?.completed7d).toBe(1);
         expect(liveAfter[0]?.latestDeliverable?.url).toBe('https://hub.example.com/r/pay-alert');
     });
@@ -1416,8 +1426,15 @@ describe('Digital Specialists (v2.10.160)', () => {
             url: '/v1/lmc/specialists/runs',
             headers: { authorization: 'Bearer eng-web' },
         });
-        expect(engRuns.json().runs[0].inputPrompt).toBe('');
-        expect(engRuns.json().runs[0].contextSummary).toBeNull();
+        expect(engRuns.json().runs).toEqual([]);
+        // Legacy, non-inheriting runs keep the old redacted view.
+        const saved = JSON.parse(readFileSync(storePath, 'utf8'));
+        delete saved.runs[0].executionSnapshot.inheritMember;
+        writeFileSync(storePath, JSON.stringify(saved));
+        specialistStore.resetCacheForTests();
+        const legacyRuns = await app.inject({ method: 'GET', url: '/v1/lmc/specialists/runs',
+            headers: { authorization: 'Bearer eng-web' } });
+        expect(legacyRuns.json().runs[0]).toMatchObject({ inputPrompt: '', contextSummary: null });
 
         // P3-2: encoded traversal in relative deliverable URL rejected
         const encodedTrav = await app.inject({

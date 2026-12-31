@@ -552,6 +552,7 @@ export const MAX_ADVISORY_HOOK_INJECTIONS_PER_TURN = 3;
 
 export const MissionPacingDecisionSchema = z.object({
     decision: z.enum(['proceed', 'delay', 'cooldown', 'yield', 'defer']),
+    awaitingDelegates: z.literal(true).optional(),
     delayMs: z.number().int().nonnegative(),
     nextEligibleAt: z.number().int().nonnegative(),
     pauseReason: MissionPauseReasonSchema.optional(),

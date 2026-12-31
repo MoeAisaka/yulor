@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readTurnAsset } from './botAssets';
 import { db } from '@/storage/db';
 import { allocateSessionSeqBatch, allocateUserSeq } from '@/storage/seq';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
@@ -24,7 +25,7 @@ import { botScopeFromSessionMetadata, confidentialScopeFromSessionMetadata } fro
 import { accessTransaction } from '../transaction';
 import { isSessionCurrentlyThinking } from '../userTelemetry';
 import { botPermissionMode, type BotAllowedModel, type BotRecentSession, type DingtalkBotBackend } from './botBridge';
-import { buildBotFileRecord, deriveSessionBlobKey, encryptSessionBlob, newSessionAttachmentRef } from './botMedia';
+import { BOT_MEDIA_MAX_FILES, BOT_MEDIA_MAX_TURN_BYTES, safeGroupMedia, buildBotFileRecord, deriveSessionBlobKey, encryptSessionBlob, newSessionAttachmentRef } from './botMedia';
 import type { DingtalkClient } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine } from './config';
 import { prismaDingtalkRepo } from './repo';
@@ -220,6 +221,14 @@ export function createDingtalkBotBackend(deps: {
 
     return {
         listStaff: deps.listStaff,
+        async readTurnAsset(input) {
+            const session = await requireSession(input.accountId, input.sessionId);
+            const meta = await readMetadata(input.accountId, session);
+            const marker = meta?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | undefined;
+            if (input.groupId ? marker?.mode !== 'group' || marker.conversationId !== input.groupId
+                : strictBotScope(meta) === 'group') return null;
+            return readTurnAsset({ ...input, directPublication: !input.groupId && input.directPublication });
+        },
         async findSender(corpId, userId) {
             const row = await db.lmcDingtalkBinding.findUnique({
                 where: { corpId_userId: { corpId, userId } },
@@ -463,7 +472,7 @@ export function createDingtalkBotBackend(deps: {
             return { seq: message.seq };
         },
         /**
-         * Stores the files of a single-chat message as session attachments, the way the web app
+         * Stores approved inbound files as session attachments, the way the web app
          * does: encrypted with the session's blob key, kept at `sessions/<sid>/attachments/<uuid>.enc`
          * and announced by an encrypted `file` event. The bytes are written outside any transaction.
          */
@@ -475,15 +484,21 @@ export function createDingtalkBotBackend(deps: {
                 tx,
                 { accountId: input.accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
                 (key) => {
-                    // Second lock on the group rule: single-chat and ordinary personal sessions take files; a
-                    // group session, or one whose metadata or marker cannot be read, never does.
-                    let scope: ReturnType<typeof strictBotScope>;
-                    try {
-                        scope = strictBotScope(decryptResourceJson(key, session.metadata));
-                    } catch {
-                        scope = 'group';
+                    let meta: unknown;
+                    try { meta = decryptResourceJson(key, session.metadata); } catch { meta = null; }
+                    const group = input.companyGroup;
+                    const marker = (meta as SessionMeta | null)?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | undefined;
+                    if (group) {
+                        if (marker?.mode !== 'group' || !group.conversationId || marker.conversationId !== group.conversationId
+                            || input.files.length > BOT_MEDIA_MAX_FILES || !input.files.every(safeGroupMedia)
+                            || input.files.reduce((sum, file) => sum + file.bytes.length, 0) > BOT_MEDIA_MAX_TURN_BYTES)
+                            throw new AccessError(403, 'attachments_forbidden', '当前群会话不能接收此附件。');
+                        if (isLocalStorage()) throw new AccessError(503, 'group_storage_unavailable', '群附件需要加密对象存储，请联系管理员配置。');
+                        const decision = evaluatePromptGuardrails({ text: group.text, engine: group.engine, level: 'strict', actorRole: 'member' });
+                        if (decision.blocked) throw new AccessError(403, 'prompt_blocked', '这条消息未通过内容安全检查。');
+                    } else if (strictBotScope(meta) === 'group') {
+                        throw new AccessError(403, 'attachments_forbidden', '当前会话不能接收附件。');
                     }
-                    if (scope === 'group') throw new AccessError(403, 'attachments_forbidden', '当前会话不能接收附件。');
                     const blobKey = deriveSessionBlobKey(key);
                     try {
                         return input.files.map((file) => {
@@ -500,7 +515,7 @@ export function createDingtalkBotBackend(deps: {
                 },
             ));
             for (const item of sealed) {
-                if (isLocalStorage()) await putLocalFile(item.ref, item.blob);
+                if (!input.companyGroup && isLocalStorage()) await putLocalFile(item.ref, item.blob);
                 else await s3client.putObject(s3bucket, item.ref, item.blob, item.blob.length);
                 const message = await db.$transaction(async (tx) => {
                     const [seq] = await allocateSessionSeqBatch(input.sessionId, 1, tx);

@@ -32,6 +32,33 @@ export interface EvaluateMissionPacingInput {
 
 const ACTIVE_SLOT_STATUSES = new Set(['running']);
 
+export function hasDispatchedWorker(metadata: Record<string, unknown> | null): boolean {
+    const hub = metadata?.orchestration as { role?: unknown; board?: unknown } | undefined;
+    if (hub?.role !== 'hub') return false;
+    const ledger = metadata?.delegationLedger;
+    const rows = ledger && typeof ledger === 'object' ? Object.values(ledger) : [];
+    return rows.some(row => row?.state === 'dispatched')
+        || (Array.isArray(hub.board) && hub.board.some(row => row?.state === 'dispatched'));
+}
+
+export function withDelegateBackoff(
+    pacing: MissionPacingDecision,
+    mission: Pick<AutopilotMission, 'accountId' | 'sessionId' | 'workspaceMode' | 'pendingApproval'>,
+    binding: { sessionId: string; hasDispatchedWorker?: boolean } | null,
+    runs: readonly { sourceSessionId?: string | null; triggeredByAccountId?: string | null; status: string }[],
+    nowMs: number,
+): MissionPacingDecision {
+    if (mission.workspaceMode !== 'current_session' || !mission.sessionId || binding?.sessionId !== mission.sessionId
+        || mission.pendingApproval?.grantState === 'approved'
+        || (pacing.decision !== 'proceed' && pacing.decision !== 'delay')) return pacing;
+    if (!binding.hasDispatchedWorker && !runs.some(run => run.sourceSessionId === mission.sessionId
+        && run.triggeredByAccountId === mission.accountId && run.status === 'running')) return pacing;
+    // Keep the mission runnable so normal report delivery can wake the chat immediately.
+    const delayMs = Math.max(pacing.delayMs, 10 * 60_000);
+    return { ...pacing, decision: 'delay', awaitingDelegates: true, delayMs,
+        nextEligibleAt: nowMs + delayMs, reason: '等待当前会话的执行节点或专员回报' };
+}
+
 function randInRange(min: number, max: number, rng: () => number): number {
     if (max <= min) return min;
     return min + Math.floor(rng() * (max - min + 1));

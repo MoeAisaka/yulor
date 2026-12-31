@@ -1,3 +1,5 @@
+import { extendRunBundle, groupBusinessRead } from './runAccess';
+import { groupRunPrincipal, manualCaller, type GroupPrincipal } from '../specialists/inheritance';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -123,6 +125,12 @@ export interface MarketplaceRouteDeps {
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     /** Display name and top-level department shown next to an item the account shares with the team. */
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
+    resolveGroupPrincipal?: (sessionId: string, hostId: string) => GroupPrincipal | null;
+    isCurrentGroupSpeaker?: (identity: MarketplaceRuntimeIdentity, staffId?: string) => boolean;
+    allowGroupBusiness?: (conversationId: string) => boolean;
+    allowMemberInheritance?: (accountId: string) => boolean;
+    resolveMemberProject?: (accountId: string, sessionId: string, machineId: string) =>
+        Promise<{ accountId: string; username?: string; project: string } | null>;
     resolveSpecialistMemory?: (accountId: string, scope: RuntimeScope) =>
         Promise<import('../specialists/memoryPolicy').SpecialistMemoryGrant>;
     /** Resolves configured allowed Marketplace item IDs for a dedicated Digital Specialist service session. */
@@ -504,17 +512,54 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return loaded;
         };
 
-        const loadBundleAccess = async (actorId: string, specScope: RuntimeScope | null, groupSafeOnly: boolean) => {
+        const groupPrincipal = (actor: { id: string; tokenKind: string; tokenExtras?: unknown }) => {
+            const scope = actor.tokenKind === 'session' ? parseRuntimeScope(actor.tokenExtras) : null;
+            if (!scope || scope.quickAsk || scope.confidential || scope.botMode === 'dm') return null;
+            const principal = scope.botMode === 'group' && !scope.specialistService
+                ? deps.resolveGroupPrincipal?.(scope.sessionId, actor.id) : groupRunPrincipal(actor.id, scope);
+            return principal && deps.allowGroupBusiness?.(principal.conversationId) ? principal : null;
+        };
+
+        const eligibleCaller = (accountId: string, spec: RuntimeScope | null, identity: MarketplaceRuntimeIdentity | null) => {
+            if (!identity || identity.dingtalkOffboarded || identity.username?.startsWith('__specialist__')
+                || !deps.allowMemberInheritance?.(identity.accountId)) return null;
+            return manualCaller(accountId, spec) === identity.accountId ? identity.accountId : null;
+        };
+
+        const loadBundleAccess = async (actorId: string, specScope: RuntimeScope | null, groupSafeOnly: boolean, refresh = false) => {
             const identity = await loadRuntimeIdentity(actorId, specScope, groupSafeOnly);
             if (!specScope) return { identity };
             const { specialistId, specialistRunId } = specScope;
             const specialistAllowedItemIds = deps.resolveSpecialistAllowedItemIds?.(specialistId, specialistRunId) ?? [];
-            const memoryAllowed = !specialistAllowedItemIds.length || specialistAllowedItemIds.includes('nowledge-mem');
-            const specialistMemory = memoryAllowed && deps.resolveSpecialistMemory
+            const callerId = eligibleCaller(actorId, specScope, identity);
+            const audienceContext = callerId ? await loadAudienceCtx(callerId) : null;
+            if (callerId && identity && refresh && eligibleCaller(actorId, specScope, identity)) {
+                await marketplaceStore.ensureAccountMcpOAuthFresh(callerId, 'member', {
+                    identity, audienceCtx: audienceContext, httpDeps: { ...deps.oauthHttpDeps, tokenTimeoutMs: 3500 },
+                }).catch(() => undefined);
+            }
+            const member = callerId && eligibleCaller(actorId, specScope, identity)
+                ? marketplaceStore.resolveRuntimeBundle(callerId, 'member', identity, { audienceContext, skipCommunityUsage: true })
+                : undefined;
+            const memberMemory = member?.builtinRequiredMcps.includes('nowledge-mem');
+            const memoryAllowed = memberMemory || !specialistAllowedItemIds.length || specialistAllowedItemIds.includes('nowledge-mem');
+            const specialistMemory: import('../specialists/memoryPolicy').SpecialistMemoryGrant = memoryAllowed && deps.resolveSpecialistMemory
                 ? await deps.resolveSpecialistMemory(actorId, specScope).catch(() => ({})) : {};
             // A terminal transition during memory resolution also invalidates earlier directory claims.
+            const source = member && specialistRunId ? specialistStore.getRun(specialistRunId)?.sourceSessionId : null;
+            const project = refresh && source && callerId && deps.resolveMemberProject
+                ? await deps.resolveMemberProject(callerId, source, specScope.machineId).catch(() => null) : null;
             const stillDelegated = identity && identity.accountId === deps.resolveSpecialistIdentityAccountId?.(specialistId, specialistRunId);
-            return { identity: stillDelegated ? identity : null, specialistAllowedItemIds, specialistMemory };
+            const current = stillDelegated && eligibleCaller(actorId, specScope, identity) ? member : undefined;
+            if (!current || !memberMemory) {
+                delete specialistMemory.specialistCallerReadOnlySpaceId;
+                delete specialistMemory.specialistCallerDeptSpaceId;
+            }
+            const allowed = current && memberMemory && specialistAllowedItemIds.length
+                ? [...new Set([...specialistAllowedItemIds, 'nowledge-mem'])] : specialistAllowedItemIds;
+            return { identity: stillDelegated ? identity : null, specialistAllowedItemIds: allowed,
+                specialistMemory: callerId && (!current || !memberMemory) ? {} : specialistMemory, member: current,
+                source: current ? source : null, project: current ? project : null };
         };
 
         // Never reuse the host account's audience-filtered digest, even if it is an administrator.
@@ -529,7 +574,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
             const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
             const specialistServiceOnly = Boolean(specScope);
-            const { identity, specialistAllowedItemIds, specialistMemory } = await loadBundleAccess(actor.id, specScope, groupSafeOnly);
+            const { identity, specialistAllowedItemIds, specialistMemory, member, source } =
+                await loadBundleAccess(actor.id, specScope, groupSafeOnly, false);
+            const business = (groupSafeOnly && deps.resolveGroupPrincipal) || groupPrincipal(actor)
+                ? marketplaceStore.groupBusinessServers() : undefined;
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
@@ -537,7 +585,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const activeSpecialists = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.listActiveSpecialistsDigest
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
-            return marketplaceStore.getRevisions(actor.id, actor.role, identity, {
+            const options = {
                 ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
@@ -545,7 +593,11 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
-            });
+            } as const;
+            if (!specialistServiceOnly && !groupSafeOnly) return marketplaceStore.getRevisions(actor.id, actor.role, identity, options);
+            const base = marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, { ...options, skipCommunityUsage: true });
+            const { revision, hotRevision, mcpRevision } = extendRunBundle(base, member, business, source);
+            return { revision, hotRevision, mcpRevision };
         });
 
         scope.get('/v1/lmc/marketplace/personalization', async (req) => {
@@ -1808,7 +1860,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
             // Quick Ask sessions carry the member's own identity; active Digital Specialist service runs
             // delegate strictly to the dispatching member's identity (or specialist owner on schedule/webhook).
-            const { identity, specialistAllowedItemIds, specialistMemory } = await loadBundleAccess(actor.id, specScope, groupSafeOnly);
+            const { identity, specialistAllowedItemIds, specialistMemory, member, source, project } =
+                await loadBundleAccess(actor.id, specScope, groupSafeOnly, true);
+            const business = (groupSafeOnly && deps.resolveGroupPrincipal) || groupPrincipal(actor)
+                ? marketplaceStore.groupBusinessServers() : undefined;
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             if (!groupSafeOnly && !quickAskOnly && !specialistServiceOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
@@ -1835,7 +1890,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const activeSpecialists = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.listActiveSpecialistsDigest
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
-            return marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
+            const base = marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
                 ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
@@ -1844,6 +1899,9 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             });
+            const runtime = extendRunBundle(base, member, business, source);
+            if (runtime.specialistMemberRun && project) runtime.specialistMemberProject = project;
+            return runtime;
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
@@ -1870,33 +1928,61 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         const handleMcpRelay = async (req: FastifyRequest, reply: import('fastify').FastifyReply) => {
             const actor = await requireAuth(req, ['device', 'session']);
-            if (isGroupBotSession(actor)) {
-                throw new AccessError(403, 'group_session_forbidden', '群机器人只读会话不允许调用服务端转发 MCP');
-            }
             const { id } = parse(itemParamsSchema, req.params);
             const specScope = specialistServiceScope(actor);
-            const specialistAllowedItemIds = specScope
-                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
-                : undefined;
-            if (specScope && specialistAllowedItemIds && specialistAllowedItemIds.length > 0 && !specialistAllowedItemIds.includes(id)) {
-                throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
+            const group = groupPrincipal(actor);
+            const fromGroup = isGroupBotSession(actor) || !!(specScope?.specialistRunId
+                && specialistStore.getRun(specScope.specialistRunId)?.dingtalkGroupReplyTarget);
+            let identity: MarketplaceRuntimeIdentity | null = null;
+            let target: ReturnType<typeof marketplaceStore.resolveTeamMcpRelayTarget> = null;
+            if (fromGroup) {
+                if (!group || req.method !== 'POST' || !groupBusinessRead(req.body)) {
+                    throw new AccessError(403, 'group_session_forbidden', '群会话仅可执行已授权的只读业务查询');
+                }
+                for (const accountId of marketplaceStore.groupBusinessAccounts(id, group.speakerId, group.hostId)) {
+                    const loaded = await deps.loadAccountIdentity?.(accountId);
+                    // A revoked binding is not an invitation to switch to a more privileged principal.
+                    if (!loaded || loaded.accountId !== accountId || loaded.dingtalkOffboarded
+                        || !deps.allowMemberInheritance?.(accountId)
+                        || (accountId === group.speakerId && !deps.isCurrentGroupSpeaker?.(loaded, group.speakerStaffId))
+                        || (accountId === group.hostId && loaded.role !== 'admin')) break;
+                    identity = { ...loaded, role: 'member' };
+                    await marketplaceStore.ensureAccountMcpOAuthFresh(accountId, 'member', {
+                        itemId: id, identity, httpDeps: { ...deps.oauthHttpDeps, tokenTimeoutMs: 3500 },
+                    }).catch(() => undefined);
+                    const current = groupPrincipal(actor);
+                    if (!current || current.speakerId !== group.speakerId || current.hostId !== group.hostId
+                        || current.speakerStaffId !== group.speakerStaffId || current.conversationId !== group.conversationId) break;
+                    if (!marketplaceStore.groupBusinessAccounts(id, current.speakerId, current.hostId).includes(accountId)) break;
+                    target = marketplaceStore.resolveGroupBusinessTarget(identity, id);
+                    if (target) break;
+                }
+            } else {
+                identity = await loadRuntimeIdentity(actor.id, specScope, false);
+                const caller = eligibleCaller(actor.id, specScope, identity);
+                const specialistAllowedItemIds = specScope
+                    ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
+                    : undefined;
+                const audienceCtx = specScope ? null : await loadAudienceCtx(actor.id);
+                if (caller) target = marketplaceStore.resolveTeamMcpRelayTarget(caller, 'member', id, identity);
+                if (!target && specialistAllowedItemIds?.length && !specialistAllowedItemIds.includes(id)) {
+                    throw new AccessError(403, 'specialist_mcp_not_allowed', '该数字专员未被授权访问此服务端转发 MCP');
+                }
+                if (!target) target = marketplaceStore.resolveTeamMcpRelayTarget(actor.id, actor.role, id, identity, {
+                    ...(isQuickAskSession(actor) ? { quickAskOnly: true } : {}),
+                    ...(specScope ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
+                    ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
+                });
             }
-            const identity = await loadRuntimeIdentity(actor.id, specScope, false);
-            const audienceCtx = specScope ? null : await loadAudienceCtx(actor.id);
-            const quickAskOnly = isQuickAskSession(actor);
-            const target = marketplaceStore.resolveTeamMcpRelayTarget(actor.id, actor.role, id, identity, {
-                ...(quickAskOnly ? { quickAskOnly: true } : {}),
-                ...(specScope ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
-                ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
-            });
             if (!target) {
                 throw new AccessError(403, 'mcp_relay_unavailable', '该能力未启用、未开启服务端直连或当前账号不满足身份绑定要求');
             }
-            const relayActorId = specScope && identity ? identity.accountId : actor.id;
-            const relayActorRole: AccountRole = specScope ? 'member' : actor.role;
+            const relayActorId = (specScope || group) && identity ? identity.accountId : actor.id;
+            const relayActorRole: AccountRole = specScope || group ? 'member' : actor.role;
 
             const upstreamHeaders: Record<string, string> = {};
             for (const name of MCP_RELAY_FORWARDED_CLIENT_HEADERS) {
+                if (group && (name === 'mcp-session-id' || name === 'last-event-id')) continue;
                 const raw = req.headers[name];
                 const val = Array.isArray(raw) ? raw.join(', ') : raw;
                 if (typeof val === 'string' && val.trim().length > 0) {
@@ -1978,10 +2064,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     mcpRelayAuditStore.append({
                         itemId: target.itemId,
                         serverName: target.serverName,
-                        accountId: actor.id,
+                        accountId: relayActorId,
                         displayName: identity?.displayName ?? null,
                         department: actorDept,
-                        role: actor.role,
+                        role: relayActorRole,
                         sessionId,
                         toolName: dec.toolName,
                         category: dec.category,
@@ -2028,6 +2114,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 const isSse = contentType.includes('text/event-stream');
                 const outHeaders: Record<string, string> = {};
                 for (const name of MCP_RELAY_FORWARDED_RESPONSE_HEADERS) {
+                    if (group && name === 'mcp-session-id') continue;
                     const val = upstreamRes.headers[name];
                     if (typeof val === 'string') outHeaders[name] = val;
                     else if (Array.isArray(val) && val.length > 0) outHeaders[name] = val.join(', ');

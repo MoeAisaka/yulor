@@ -1,3 +1,5 @@
+import { getActiveGroupSpeakerAccountId, hasLiveGroupSpeaker } from '../access/dingtalk/botTurnAttribution';
+import { bindGroupRun } from './inheritance';
 import { frameBusinessContext, readBusinessContext, type ContextReader } from './boundContext';
 import { registerCollabRoom } from '../collabRoom/routes';
 import { frameUntrustedSpecialistInput } from './inputFrame';
@@ -367,7 +369,7 @@ function toClientRun(
         || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId);
     const { externalKey: _externalKey, dingtalkGroupReplyTarget: _target, groupPublicAtDispatch: _public, ...publicRun } = run;
     if (run.executionSnapshot) {
-        const { groupPublicAtDispatch: _group, hrAtDispatch, memoryOwnerId, memoryScope, leadOwnerId, leadDirectory, leadWorktree, ...snapshot } = run.executionSnapshot;
+        const { groupPublicAtDispatch: _group, inheritMember: _member, hrAtDispatch, memoryOwnerId, memoryScope, leadOwnerId, leadDirectory, leadWorktree, ...snapshot } = run.executionSnapshot;
         publicRun.executionSnapshot = snapshot;
     }
     return {
@@ -477,7 +479,8 @@ export function registerSpecialistRoutes(
         const canReviewPublish = canReviewSpecialistPublish(actor.role) && reviewStatus === 'pending';
         const includePrivateConfig = canManage || canApprove || canReviewPublish;
         const recentRuns = normalVisible
-            ? runs.filter((r) => r.specialistId === spec.id).slice(0, 3).map((r) => toClientRun(r, spec, actor))
+            ? runs.filter((r) => r.specialistId === spec.id
+                && (!r.executionSnapshot?.inheritMember || canManage || canApprove || r.triggeredByAccountId === actor.id)).slice(0, 3).map((r) => toClientRun(r, spec, actor))
             : [];
         return {
             id: spec.id,
@@ -1811,7 +1814,7 @@ export function registerSpecialistRoutes(
             for (const run of snap.runs) {
                 const spec = specById.get(run.specialistId);
                 const canSee = actor.role === 'admin'
-                    || visibleSpecIds.has(run.specialistId)
+                    || (!run.executionSnapshot?.inheritMember && visibleSpecIds.has(run.specialistId))
                     || run.triggeredByAccountId === actor.id
                     || (spec ? canAccountApproveSpecialist(spec, actor.id, actor.role) : false);
                 if (!canSee) continue;
@@ -1857,7 +1860,8 @@ export function registerSpecialistRoutes(
             const canSee = actor.role === 'admin'
                 || run.triggeredByAccountId === actor.id
                 || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId)
-                || (spec ? isSpecialistVisibleToAccount(spec, actor.id, actor.role, audienceCtx) : false);
+                || (spec && (canAccountApproveSpecialist(spec, actor.id, actor.role)
+                    || (!run.executionSnapshot?.inheritMember && isSpecialistVisibleToAccount(spec, actor.id, actor.role, audienceCtx))));
             if (!canSee) {
                 throw new AccessError(404, 'specialist_run_not_found', '找不到该专员运行记录');
             }
@@ -1878,6 +1882,7 @@ export function registerSpecialistRoutes(
                 throw new AccessError(400, 'invalid_specialist_id', '专员 ID 格式无效');
             }
             const target = actor.groupSessionId ? groupTarget(actor.groupSessionId) : null;
+            const speakerId = actor.groupSessionId ? getActiveGroupSpeakerAccountId(actor.groupSessionId) : null;
             if (actor.groupSessionId && !target) {
                 throw new AccessError(403, 'group_binding_missing', '当前会话未绑定可回传的钉钉群');
             }
@@ -1939,6 +1944,9 @@ export function registerSpecialistRoutes(
                 }, now());
             });
 
+            if (target && actor.groupSessionId && hasLiveGroupSpeaker(actor.groupSessionId) && speakerId === getActiveGroupSpeakerAccountId(actor.groupSessionId)) {
+                bindGroupRun(run, { hostId: actor.id, speakerId, speakerStaffId: target.senderStaffId, conversationId: target.conversationId });
+            }
             const dispatchedRun = await dispatchCreatedRun(specialist, run);
             await deps.onAudit?.(actor.id, 'specialist.dispatch', {
                 specialistId: specialist.id,

@@ -1,3 +1,4 @@
+import { sourceReader, readableSource } from '../specialists/inheritance';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -5064,7 +5065,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         });
 
         // Cross-host same-account session transcript reader for `read_session_transcript` / `recall_interactive_block`.
-        // Strictly restricted to sessions owned by `actor.userId` with a server-sealed resource key (zero cross-account leakage).
+        // The only delegated read is the active dispatcher's unlocked source, rechecked on each page.
         scope.get('/v1/lmc/sessions/:id/transcript', async req => {
             const actor = await identity(req.headers.authorization, ['device', 'session']);
             const { id: targetSessionId } = z.object({ id: z.string().regex(/^[\w-]{1,191}$/) }).parse(req.params);
@@ -5078,13 +5079,17 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             return accessTransaction(async tx => {
                 const target = await tx.session.findUnique({
                     where: { id: targetSessionId },
-                    select: { id: true, accountId: true, tag: true, dataEncryptionKey: true },
+                    select: { id: true, accountId: true, tag: true, dataEncryptionKey: true, metadata: true,
+                        account: { select: { enabled: true, username: true } } },
                 });
-                if (!target || target.accountId !== actor.userId) {
+                const readerScope = actor.kind === 'session' ? parseRuntimeScope(actor.extras) : null;
+                const delegated = target && target.accountId !== actor.userId;
+                if (!target || (delegated && (!target.account.enabled || target.account.username?.startsWith('__specialist__')
+                    || memberPolicyStore.isApprovalPending(target.accountId)
+                    || sourceReader(actor.userId, readerScope, targetSessionId) !== target.accountId))) {
                     throw new AccessError(404, 'session_not_found', '目标会话不存在或不属于当前账号');
                 }
-                const callerScope = actor.kind === 'session' ? parseRuntimeScope(actor.extras) : null;
-                if (isConfidentialSessionTag(target.tag) && (!callerScope || callerScope.sessionId !== target.id)) {
+                if (isConfidentialSessionTag(target.tag) && (!readerScope || readerScope.sessionId !== target.id)) {
                     throw new AccessError(403, 'confidential_transcript_isolated', '机密专属会话仅限本会话访问，禁止跨会话读取');
                 }
                 if (!target.dataEncryptionKey) {
@@ -5100,8 +5105,14 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 const page = hasMore ? rows.slice(0, limit) : rows;
                 const entries = await lmcAuth.withResourceKey(
                     tx,
-                    { accountId: actor.userId, ownerKey: target.dataEncryptionKey, keyMode: 'sealed' },
-                    (key) => {
+                    { accountId: target.accountId, ownerKey: target.dataEncryptionKey, keyMode: 'sealed' },
+                    async (key) => {
+                        if (delegated) {
+                            const allowed = await readableSource(target.tag, decryptResourceJson(key, target.metadata));
+                            if (!allowed || sourceReader(actor.userId, readerScope, target.id) !== target.accountId) {
+                                throw new AccessError(403, 'source_unavailable', '来源会话不可读取');
+                            }
+                        }
                         const out: Array<{ seq: number; body: unknown }> = [];
                         for (const row of page) {
                             const content = row.content as { t?: unknown; c?: unknown } | null;

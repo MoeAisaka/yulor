@@ -1,3 +1,5 @@
+import { readableSource } from './specialists/inheritance';
+import { getActiveGroupSpeakerAccountId, hasLiveGroupSpeaker } from './access/dingtalk/botTurnAttribution';
 import { businessSummary } from './specialists/boundContext';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -47,6 +49,7 @@ import { externalUsageStore } from './leaderboard/externalUsageStore';
 import { registerFeedbackRoutes } from './feedback/routes';
 import { feedbackStore } from './feedback/store';
 import { registerMissionRoutes } from './missions/routes';
+import { hasDispatchedWorker } from './missions/pacingScheduler';
 import { missionStore } from './missions/store';
 import { registerVoiceRoutes } from './voice/routes';
 import { registerNotificationRoutes } from './notifications/routes';
@@ -124,7 +127,7 @@ import {
     notifySpecialistApprovalRequired,
     notifySpecialistRunFinished,
 } from './notifications/service';
-import { cleanupChildWorkers, retireChildWorker, stopSpecialistSession } from './specialists/workerCleanup';
+import { cleanupChildWorkers, cleanupMemberRunWorkspace, retireChildWorker, stopSpecialistSession } from './specialists/workerCleanup';
 import { canMintLead, requireLeadRun } from './specialists/leadWorkers';
 import { canUseChildMachine, childSlots, reserveChildSlot, resolveChildPermissionMode } from './specialists/leadPolicy';
 import { deliverSpecialistReceipt } from './specialists/receipts';
@@ -214,6 +217,7 @@ function checkRateBucket(
 const specialistRuntimeSchema = SharedRuntimeSchema.extend({
     specialistAdminExclusive: z.literal(true).optional(),
     specialistAdminToolchain: z.literal(true).optional(),
+    specialistMemberRun: z.literal(true).optional(),
     managedDirectory: z.string().min(1).max(2048).optional(),
     isHrSpecialist: z.literal(true).optional(),
     allowChildWorkers: z.literal(true).optional(),
@@ -1251,6 +1255,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     registerMissionRoutes(app, {
         origin,
+        listSourceRuns: sessionId => specialistStore.listRunsForSourceSession(sessionId),
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
             const acct = await db.account.findUnique({ where: { id: userId }, select: { id: true, role: true, enabled: true } });
@@ -1318,6 +1323,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 ...(rawMachineId ? { machineId: rawMachineId.slice(0, 128) } : {}),
                 ...(rawPath && rawPath.length <= 512 ? { path: rawPath } : {}),
                 isWorker: orch?.role === 'worker',
+                hasDispatchedWorker: hasDispatchedWorker(meta),
                 isGroupBot: dtBot?.mode === 'group',
             };
         },
@@ -1406,6 +1412,33 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         };
     };
     registerMarketplaceRoutes(app, {
+        resolveGroupPrincipal: (sessionId, hostId) => {
+            if (!hasLiveGroupSpeaker(sessionId)) return null;
+            const target = dingtalkBot.resolveDingtalkGroupReplyTarget(sessionId);
+            return target ? { hostId, conversationId: target.conversationId, speakerStaffId: target.senderStaffId,
+                speakerId: getActiveGroupSpeakerAccountId(sessionId) } : null;
+        },
+        isCurrentGroupSpeaker: (identity, staffId) => !!identity.corpId && identity.corpId === resolveDingtalkRuntime().credentials?.corpId
+            && !!staffId && identity.dingtalkUserId === staffId,
+        allowGroupBusiness: conversationId => {
+            const runtime = resolveDingtalkRuntime();
+            return !!runtime.botActive && !!runtime.botAllowGroup && runtime.botAllowedGroups.includes(conversationId);
+        },
+        allowMemberInheritance: id => !memberPolicyStore.isApprovalPending(id),
+        resolveMemberProject: async (accountId, sessionId, machineId) => {
+            const device = await db.lmcDeviceRun.findFirst({ where: { accountId, sessionId, machineId }, select: { sessionId: true } });
+            if (!device) return null;
+            const row = await db.session.findFirst({ where: { id: sessionId, accountId },
+                select: { tag: true, metadata: true, dataEncryptionKey: true, account: { select: { enabled: true, username: true } } } });
+            if (!row?.dataEncryptionKey || !row.account.enabled || isSpecialistServiceUsername(row.account.username)) return null;
+            const meta = await db.$transaction(tx => lmcAuth.withResourceKey(tx,
+                { accountId, ownerKey: row.dataEncryptionKey!, keyMode: 'sealed' },
+                key => decryptResourceJson(key, row.metadata))) as Record<string, unknown> | null;
+            if (!meta?.sharedDevice || meta.machineId !== machineId || !await readableSource(row.tag, meta)) return null;
+            const project = (meta.sharedLaunch as { project?: unknown } | undefined)?.project ?? 'default';
+            if (typeof project !== 'string' || !project.trim() || /[\\/]/.test(project) || project.includes('..')) return null;
+            return { accountId, username: memberPolicyStore.resolveRuntimeUsername(accountId, row.account.username) ?? undefined, project };
+        },
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         resolveSpecialistMemory: (accountId, scope) => resolveSpecialistMemoryGrant(accountId, scope, async id => {
@@ -4925,6 +4958,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
 
             const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run);
+            if (isolated && run.executionSnapshot?.inheritMember
+                && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-run-cleanup')) {
+                return { ok: false, error: '请升级 Agent 后再使用按次隔离的专员工作区' };
+            }
             if (isolated && (parentScope || !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-isolated-dispatch'))) {
                 return { ok: false, error: '请升级 Agent 并启用数字员工隔离工作区后重试' };
             }
@@ -5032,8 +5069,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         },
                     });
 
-                    // Collect authorized read-only human viewers (owner, approvers, requester, enabled admins)
-                    const viewerIds = new Set<string>(parentScope ? [specialist.ownerAccountId] : [specialist.ownerAccountId, ...specialist.approverAccountIds]);
+                    // Inherited transcripts can contain caller data. Do not give approvers a session key.
+                    const viewerIds = new Set<string>(run.executionSnapshot?.inheritMember ? []
+                        : parentScope ? [specialist.ownerAccountId] : [specialist.ownerAccountId, ...specialist.approverAccountIds]);
                     if (!parentScope && run.triggeredByAccountId) viewerIds.add(run.triggeredByAccountId);
                     const admins = await tx.account.findMany({
                         where: withHumanAccountWhere({ enabled: true, role: 'admin' }),
@@ -5095,8 +5133,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 mintedSessionToken = prepared.token;
                 specialistRuntime = specialistRuntimeSchema.parse({
                     ...prepared.delegation,
+                    ...(!parentScope && run.executionSnapshot?.inheritMember && run.triggerKind === 'manual'
+                        && run.triggeredByAccountId && !run.dingtalkGroupReplyTarget ? { specialistMemberRun: true } : {}),
                     ...specialistToolchainGrant({ adminExclusive, isolated }, run, svc.username),
-                    ...(isolated ? { project: specialist.id, managedDirectory } : {}),
+                    ...(isolated ? { project: specialist.id, managedDirectory: run.executionSnapshot?.inheritMember ? undefined : managedDirectory } : {}),
                     ...(!parentScope && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
                         && run.triggerKind === 'manual' && run.triggeredByAccountId ? { isHrSpecialist: true } : {}),
                     sessionId: prepared.sessionId,
@@ -5258,6 +5298,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             let specialistRuntime: z.infer<typeof SharedRuntimeSchema> | undefined;
             if (!specialist?.enabled || run.sessionId !== sessionId) return { ok: false, error: '数字员工会话已失效' };
             const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run);
+            if (isolated && run.executionSnapshot?.inheritMember
+                && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-run-cleanup')) {
+                return { ok: false, error: '请升级 Agent 后再使用按次隔离的专员工作区' };
+            }
             if (isolated && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-isolated-continue')) {
                 return { ok: false, error: '请升级 Agent 并启用数字员工隔离工作区后重试' };
             }
@@ -5290,12 +5334,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 : (specialist?.execution.agent ?? 'agy');
                             return specialistRuntimeSchema.parse({
                                 ...delegation,
+                                ...(run.executionSnapshot?.inheritMember && run.triggerKind === 'manual'
+                                    && run.triggeredByAccountId && !run.dingtalkGroupReplyTarget && run.sessionId === sessionRow.id
+                                    && specialist.serviceAccountId === sessionRow.accountId ? { specialistMemberRun: true } : {}),
                                 ...(specialist?.enabled && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
                                     && run.triggerKind === 'manual' && run.triggeredByAccountId && run.sessionId === sessionRow.id
                                     && specialist.serviceAccountId === sessionRow.accountId ? { isHrSpecialist: true } : {}),
                                 ...(specialist.serviceAccountId === sessionRow.accountId
                                     ? specialistToolchainGrant({ adminExclusive, isolated }, run, sessionRow.account.username) : {}),
-                                ...(isolated ? { project: specialist.id, managedDirectory } : {}),
+                                ...(isolated ? { project: specialist.id, managedDirectory: run.executionSnapshot?.inheritMember ? undefined : managedDirectory } : {}),
                                 sessionId: sessionRow.id,
                                 accountId: sessionRow.accountId,
                                 accountUsername: sessionRow.account.username ?? undefined,
@@ -5418,6 +5465,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         onRunFinished: async ({ specialist, run, recipientAccountIds }) => {
             if (run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') return;
+            void cleanupMemberRunWorkspace(run).catch(() => console.warn('[specialists] workspace cleanup failed'));
             sendReceipt(run, specialist);
             if (specialist && run.status !== 'cancelled' && allowIncident('specialist:' + specialist.id, run.status === 'completed')) {
                 void notifyConsoleDm(createUnifiedNotifierDeps(), specialist.ownerAccountId, '数字员工运行提醒',

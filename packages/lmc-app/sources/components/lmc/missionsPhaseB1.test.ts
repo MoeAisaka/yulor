@@ -18,6 +18,7 @@ vi.mock('@/text', () => ({
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key} ${Object.values(params).join(' ')}` : key),
     getDateLocale: () => 'en-US',
 }));
+vi.mock('react-native-mmkv', () => ({ MMKV: class { getString() { return undefined; } } }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: (props: Record<string, unknown>) => React.createElement('Icon', props) }));
 vi.mock('react-native', () => ({
     ActivityIndicator: (props: Record<string, unknown>) => React.createElement('ActivityIndicator', props),

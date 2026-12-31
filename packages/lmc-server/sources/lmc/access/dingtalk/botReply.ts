@@ -594,6 +594,8 @@ export function createBotReplySession(deps: {
     let finished = false;
     /** Set as soon as `finish` begins, so a late `update` cannot queue behind the final text. */
     let closing = false;
+    let phase = input.extraParams?.progressHeader ?? '';
+    let sentPhase = phase;
     let pendingText: string | null = null;
     let lastSentText: string | null = null;
     let lastSentAt = 0;
@@ -629,13 +631,19 @@ export function createBotReplySession(deps: {
         const raw = pendingText;
         pendingText = null;
         // Wrap links AFTER throttling so intermediate progress events dropped by the throttle cost zero CPU.
-        const text = boundStream(raw);
+        const header = phase;
+        // The streamed prefix also works with older templates that only bind the content key.
+        const text = boundStream(header ? '> ' + header + (raw ? '\n\n' + raw : '') : raw);
         if (text === lastSentText) return;
         lastSentText = text;
         lastSentAt = now();
         const trackId = outTrackId;
         chain = chain.then(async () => {
             if (finished || mode !== 'card') return;
+            if (header !== sentPhase && input.cardContentKey !== 'progressHeader') {
+                sentPhase = header;
+                await updateInteractiveCard(card, { outTrackId: trackId, cardParamMap: { progressHeader: header } });
+            }
             const ok = await streamAiCard(card, { outTrackId: trackId, contentKey: input.cardContentKey, content: text, isFinalize: false, wrapLinks: false });
             if (!ok) degradeToMarkdown();
         });
@@ -661,8 +669,9 @@ export function createBotReplySession(deps: {
             }
         },
         /** Text so far. Card mode only; the Markdown channel cannot edit a sent message. */
-        update(text: string): void {
+        update(text: string, progressHeader?: string): void {
             if (finished || closing || mode !== 'card') return;
+            if (progressHeader !== undefined) phase = progressHeader;
             pendingText = text;
             if (timer !== null) return;
             const wait = Math.max(0, throttleMs - (now() - lastSentAt));
@@ -677,7 +686,7 @@ export function createBotReplySession(deps: {
          * `BOT_REPLY_MAX_CHUNKS` messages: the first on the card or the webhook, the rest sent by the
          * robot itself; and when card and webhook both fail, the robot sends the first one too.
          */
-        async finish(finalText: string, options?: { isError?: boolean }): Promise<'card' | 'markdown' | 'proactive' | null> {
+        async finish(finalText: string, options?: { isError?: boolean; footer?: Record<string, string> }): Promise<'card' | 'markdown' | 'proactive' | null> {
             if (finished || closing) return null;
             closing = true;
             if (timer !== null) timers.clearTimeout(timer);
@@ -715,6 +724,11 @@ export function createBotReplySession(deps: {
             if (mode === 'card' && outTrackId) {
                 const ok = await streamAiCard(card, { outTrackId, contentKey: input.cardContentKey, content: text, isFinalize: true, isError: options?.isError === true, wrapLinks: false });
                 if (ok) channel = 'card';
+            }
+            if (outTrackId && (input.extraParams?.progressHeader || options?.footer)) {
+                const fields = { progressHeader: '', ...(channel === 'card' ? options?.footer : {}) } as Record<string, string>;
+                delete fields[input.cardContentKey];
+                await updateInteractiveCard(card, { outTrackId, cardParamMap: fields });
             }
             if (!channel && await viaWebhook(text)) channel = 'markdown';
             if (!channel && await proactive(text)) channel = 'proactive';
