@@ -80,6 +80,7 @@ export interface SpawnRemoteResult {
 }
 export interface OrchestrationPort {
     selfId: string;
+    specialistLead?: boolean;
     metadata: () => Metadata | null;
     updateMetadata: (update: (metadata: Metadata) => Metadata) => Promise<void>;
     /** Working directory of this session, the default place for workers. */
@@ -201,11 +202,14 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
     }
     if (metadata?.orchestration?.role === 'worker') return fail('You are a worker, not a hub; workers do not start workers. Ask your hub.');
 
+    if (port.specialistLead && args.permission_mode && !['default', 'read-only', 'plan'].includes(args.permission_mode)) {
+        return fail('Specialist workers cannot request elevated permissions.');
+    }
     const cleanDuty = normalizeDuty(args.duty);
     const directory = args.directory?.trim() || port.cwd;
     const agent = args.agent ?? 'claude';
     const title = workerTitle(args.duty, args.name, directory);
-    const machine = args.machine?.trim();
+    const machine = args.machine?.trim() || (port.specialistLead ? port.machineId : undefined);
     const localAliases = (port.localMachineAliases?.() ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
     const isLocal = !machine
         || machine === port.machineId
@@ -283,7 +287,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         }
 
         // 2. Dormant / auto-archived worker of the same duty -> wake and reuse with native context intact!
-        if (metadata?.orchestration?.role === 'hub') {
+        if (!port.specialistLead && metadata?.orchestration?.role === 'hub') {
             const liveIds = new Set(existingLive.map((w) => w.sessionId));
             let allLiveIds = liveIds;
             if (port.listPeers) {
@@ -439,7 +443,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         }
     }
 
-    if (isLocal) {
+    if (isLocal && !port.specialistLead) {
         const isShared = Boolean(port.confinedRoot || isSharedIsolatedProcess());
         if (port.confinedRoot && !isInsideRoot(directory, port.confinedRoot)) {
             return fail('Requested worker directory is outside the confined member workspace.');
@@ -516,6 +520,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         return ok(`Worker ${sessionId} started on this machine as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${targetDirectory}${worktreeNote}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
     }
 
+    if (!machine) return fail('A target machine ID is required.');
     if (port.spawnRemote) {
         const result = await port.spawnRemote({
             machine,
@@ -571,19 +576,20 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
             } catch {
                 return fail(`Worker ${sessionId} was started on machine "${machineLabel}", but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
             }
-            const configured = await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
+            const configured = port.specialistLead ? { ok: true } : await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
             if (!configured.ok) {
                 return fail(`Worker ${sessionId} is bound on machine "${machineLabel}", but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
             }
             return ok(`Worker ${sessionId} started on machine "${machineLabel}" as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${effectiveDir}${worktreeNote}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
         }
-        if (!result.fallbackToAppRelay) {
+        if (port.specialistLead || !result.fallbackToAppRelay) {
             const blocked = formatRemoteConcurrencyBlocked(result.error);
             if (blocked) return fail(blocked);
             return fail(`Could not start the worker on machine "${machine}": ${result.error ?? 'the remote daemon gave no session id'}.`);
         }
     }
 
+    if (port.specialistLead) return fail('Specialist workers require an upgraded center and Agent.');
     const request: SpawnRequest = {
         id: randomUUID().slice(0, 8), machine, directory, agent, model: args.model, effort: args.effort, permissionMode: args.permission_mode,
         ...(args.isolation ? { isolation: args.isolation } : {}),
@@ -616,6 +622,7 @@ export function nextAttempt(existing: BoardEntry | undefined): number {
 }
 
 export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs): Promise<ToolResult> {
+    if (port.specialistLead && args.permission_mode) return fail('Specialist worker permissions are fixed at launch.');
     for (const field of ['model', 'effort', 'scope', 'goal', 'acceptance'] as const) {
         if (!args[field]?.trim()) return fail(`Delegation requires explicit ${field}. Continue DIRECT until the execution contract is ready.`);
     }
@@ -637,7 +644,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     // Model and effort ride in the run line as directives; the worker's runner
     // applies them when it delivers the task.
     const directives = [args.model && `model=${args.model}`, args.effort && `effort=${args.effort}`, args.permission_mode && `permission=${args.permission_mode}`].filter(Boolean).join(' ');
-    const run = [args.run?.trim(), directives, 'worker_default=full'].filter(Boolean).join(' · ');
+    const run = [args.run?.trim(), directives, port.specialistLead ? '' : 'worker_default=full'].filter(Boolean).join(' · ');
     const task: Omit<TaskEnvelope, 'kind'> = { id: args.id, attempt, fields: { stage: args.stage, goal: args.goal, scope: args.scope, acceptance: args.acceptance, constraints: args.constraints, deliver: args.deliver, run } };
     // Stable for a retry, new for a changed phase/spec. An explicit dispatch ID
     // permits intentionally repeating an otherwise identical assignment.
@@ -704,7 +711,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     // wake it BEFORE sending mail and fail loudly (rolling back the ledger) if auto-wake fails,
     // so task mail NEVER strands in a dead mailbox leaving the hub waiting forever.
     let wakeNote = '';
-    if (port.listPeers) {
+    if (port.listPeers && !port.specialistLead) {
         let liveIds: Set<string> | null = null;
         try {
             liveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
@@ -949,6 +956,7 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
 export interface ConfigureWorkerArgs { sessionId: string; model?: string; effort?: string; permission_mode?: string }
 
 export async function configureWorker(port: OrchestrationPort, args: ConfigureWorkerArgs): Promise<ToolResult> {
+    if (port.specialistLead && args.permission_mode) return fail('Specialist worker permissions are fixed at launch.');
     if (relationTo(port.metadata()?.orchestration, args.sessionId) !== 'worker') return fail(`${args.sessionId} is not one of your workers.`);
     const config: WorkerConfig = { model: args.model, effort: args.effort, permissionMode: args.permission_mode };
     if (!hasConfig(config)) return fail('Nothing to change: give a model, an effort, or a permission mode.');
@@ -1252,15 +1260,20 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     if (!entry) return fail(`No task ${args.id} on the board. Dispatch it with assign_task first, or check the id.`);
     if (entry.state === 'dispatched') return fail(`Task ${args.id} has no report yet (attempt ${entry.attempt} is still dispatched). Wait for the worker's [report …].`);
     if (args.verdict === 'rejected' && !args.reasons?.trim()) return fail('A rejection needs reasons: the worker has to know what to change.');
-    const skipFileChecks = !args.branch && (entry.stage === 'review' || entry.stage === 'deploy');
+    // Delegation grants messaging and verdicts only. Never run local checks or
+    // probe a checkout on behalf of a specialist service credential.
+    if (port.specialistLead && (!args.verdict || args.run?.length || args.branch || args.base || args.repo || args.scope)) {
+        return fail('Specialist reviews require an explicit verdict and cannot run commands or inspect repositories.');
+    }
+    const skipFileChecks = port.specialistLead || !args.branch && (entry.stage === 'review' || entry.stage === 'deploy');
     const verdictOnly = skipFileChecks && !args.run?.length;
     if (verdictOnly && !args.verdict) return fail('A review or deploy task needs run commands or an explicit verdict when no branch is given');
     const repoDir = args.repo?.trim() || port.cwd;
     const isShared = Boolean(port.confinedRoot || isSharedIsolatedProcess());
-    if (port.confinedRoot && !isInsideRoot(repoDir, port.confinedRoot)) {
+    if (!port.specialistLead && port.confinedRoot && !isInsideRoot(repoDir, port.confinedRoot)) {
         return fail('Requested review repository path is outside the confined member workspace.');
     }
-    if (port.confinedRoot && (await isGitRepo(repoDir, isShared))) {
+    if (!port.specialistLead && port.confinedRoot && (await isGitRepo(repoDir, isShared))) {
         const commonRes = await sh('git', ['rev-parse', '--git-common-dir'], repoDir, 15_000, { sharedConfined: isShared });
         if (commonRes.code === 0 && commonRes.out.trim()) {
             const commonPath = resolve(repoDir, commonRes.out.trim());
@@ -1286,7 +1299,7 @@ export async function reviewReport(port: OrchestrationPort, args: ReviewReportAr
     const assessment = verdictOnly ? "by the hub's judgement; automatic checks skipped"
         : `${automatic ? 'checks passed' : 'checks failed'}${args.verdict ? ', by the hub\'s judgement' : ''}`;
     const lines: string[] = [...checks.notes];
-    if (entry.stage === 'build' && !args.branch) lines.push("no branch: scanned the working tree, which may include other in-flight tasks' edits");
+    if (!verdictOnly && entry.stage === 'build' && !args.branch) lines.push("no branch: scanned the working tree, which may include other in-flight tasks' edits");
     if (checks.outOfScope.length) lines.push(`out of scope: ${checks.outOfScope.slice(0, 5).join(', ')}${checks.outOfScope.length > 5 ? ` +${checks.outOfScope.length - 5} more` : ''}`);
     for (const run of checks.runs) lines.push(`$ ${run.command} → exit ${run.code}${run.code !== 0 && run.tail ? `\n${run.tail}` : ''}`);
     const reasons = [args.reasons?.trim(), ...lines].filter(Boolean).join('\n');

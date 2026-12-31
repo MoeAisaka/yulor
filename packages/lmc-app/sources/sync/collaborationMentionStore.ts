@@ -16,7 +16,9 @@ import {
     onSpecialistsRealtime,
     type DigitalSpecialist,
     type SpecialistAccessScope,
+    type SpecialistBusinessLine,
     type SpecialistIcon,
+    type SpecialistShareTier,
 } from './apiSpecialists';
 import {
     fetchLiaisonDirectory,
@@ -31,6 +33,11 @@ export interface MentionableSpecialist {
     id: string;
     badgeNumber?: number;
     accessScope?: SpecialistAccessScope;
+    shareTier?: SpecialistShareTier;
+    businessLine?: SpecialistBusinessLine;
+    samplePrompt?: string;
+    description?: string;
+    ownerName?: string;
     name: string;
     slug: string;
     role: string;
@@ -42,6 +49,7 @@ export interface MentionableSpecialist {
 
 export interface MentionableColleague {
     accountId: string;
+    username?: string | null;
     displayName: string;
     department: string | null;
     avatarUrl: string | null;
@@ -105,6 +113,8 @@ interface CacheState {
     generation: number;
     specialists: MentionableSpecialist[];
     colleagues: MentionableColleague[];
+    /** The last directory that arrived. It only puts names to past messages, so it outlives the short cache. */
+    names: readonly MentionableColleague[];
     inflight: Promise<void> | null;
 }
 
@@ -119,6 +129,7 @@ const cache: CacheState = {
     generation: 0,
     specialists: [],
     colleagues: [],
+    names: [],
     inflight: null,
 };
 
@@ -172,6 +183,7 @@ function resetCacheForOwner(nextOwner: string | null): void {
     cache.generation += 1;
     cache.specialists = [];
     cache.colleagues = [];
+    cache.names = [];
     cache.inflight = null;
     selectedBySession.clear();
 }
@@ -252,6 +264,11 @@ function toMentionableSpecialist(raw: DigitalSpecialist): MentionableSpecialist 
         id: raw.id,
         ...(typeof raw.badgeNumber === 'number' ? { badgeNumber: raw.badgeNumber } : {}),
         accessScope: raw.accessScope ?? (raw.audience?.mode === 'targeted' ? 'exclusive' : 'public'),
+        shareTier: raw.shareTier ?? (raw.audience?.mode !== 'targeted' ? 'public' : raw.audience.deptIds?.length ? 'department' : 'exclusive'),
+        businessLine: raw.businessLine ?? 'general',
+        samplePrompt: normalizeLabel(raw.samplePrompt),
+        description: normalizeLabel(raw.description),
+        ownerName: normalizeLabel(raw.ownerName),
         name,
         slug: normalizeLabel(raw.slug),
         role: normalizeLabel(raw.role),
@@ -269,6 +286,7 @@ function toMentionableColleague(raw: LiaisonColleague, selfId: string | null): M
     if (!displayName) return null;
     return {
         accountId: raw.accountId,
+        username: normalizeLabel(raw.username) || null,
         displayName,
         department: normalizeLabel(raw.department) || null,
         avatarUrl: typeof raw.avatarUrl === 'string' && raw.avatarUrl.trim() ? raw.avatarUrl.trim() : null,
@@ -324,6 +342,7 @@ export function refreshCollaborationMentions(options?: { force?: boolean }): Pro
                 cache.colleagues = dirRes.value.colleagues
                     .map((col) => toMentionableColleague(col, selfId))
                     .filter((item): item is MentionableColleague => item !== null);
+                cache.names = cache.colleagues;
             } else {
                 cache.colleagues = [];
             }
@@ -386,6 +405,31 @@ export function getCachedMentionSpecialists(): MentionableSpecialist[] {
 export function getCachedMentionColleagues(): MentionableColleague[] {
     if (!claimCache()) return [];
     return isSourceFresh(cache.colleaguesFetchedAt) ? cache.colleagues : [];
+}
+
+const NO_NAMES: readonly MentionableColleague[] = [];
+/** Colleagues for putting names to messages; still there after the cache has gone stale. Never for sending. */
+export function getColleagueNameDirectory(): readonly MentionableColleague[] {
+    if (!claimCache()) return NO_NAMES;
+    return cache.names;
+}
+
+/**
+ * A colleague as a chat names them, `Name` or `Name (Department)`, with a sign-in name turned into the
+ * person's own. Anything unknown stays as it is.
+ */
+export function resolveColleagueDisplayName(
+    rawColleague: string,
+    colleagues: readonly Pick<MentionableColleague, 'username' | 'displayName'>[],
+): string {
+    const raw = rawColleague.trim();
+    const parts = /^(.*\S)(\s+\([^()]*\))$/.exec(raw);
+    const name = parts ? parts[1] : raw;
+    const key = name.toLowerCase();
+    // A real name wins over someone else's sign-in name that happens to read the same.
+    if (!key || colleagues.some((item) => item.displayName.toLowerCase() === key)) return raw;
+    const found = colleagues.find((item) => item.username?.trim().toLowerCase() === key);
+    return found ? `${found.displayName}${parts ? parts[2] : ''}` : raw;
 }
 
 export function getRecentCollaborationMentionKeys(): string[] {

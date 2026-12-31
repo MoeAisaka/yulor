@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ dark: false, show: vi.fn(), dispatch: vi.fn(), specialists: [] as any[] }));
+const state = vi.hoisted(() => ({ dark: false, canCreate: false, gate: { enforced: false, gated: false, id: null, name: null, specialist: null } as any, save: vi.fn(async () => ({})), saveMine: vi.fn(async () => ({})), review: vi.fn(async () => ({})), edit: vi.fn(), show: vi.fn(), dispatch: vi.fn(), specialists: [] as any[] }));
 function dom(tag: string) {
     return ({ children, testID, onPress, accessibilityLabel, d, source }: any) => React.createElement(tag, { 'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel, 'data-d': d, 'data-src': source?.uri }, children);
 }
@@ -23,9 +23,12 @@ vi.mock('@/utils/personalizationFontAssets', () => ({ loadUIFont: vi.fn() }));
 vi.mock('@/hooks/usePaneMotion', () => ({ usePaneMotion: () => ({}) }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/sync/apiSpecialists', () => ({
-    SPECIALIST_LIMITS: {}, awaitsMe: () => false, isActiveRun: () => false, refreshSpecialists: vi.fn(async () => {}), cancelSpecialistRun: vi.fn(), decideSpecialistRun: vi.fn(), fetchSpecialistRun: vi.fn(), runSpecialistScheduleNow: vi.fn(), saveSpecialist: vi.fn(),
-    useSpecialistsStore: (pick?: any) => { const value = { loaded: true, canManage: false, specialists: state.specialists, runs: [], defaultWebhookTemplate: '', error: null }; return pick ? pick(value) : value; },
+    SPECIALIST_LIMITS: {}, awaitsMe: () => false, isActiveRun: () => false, refreshSpecialists: vi.fn(async () => {}), cancelSpecialistRun: vi.fn(), decideSpecialistRun: vi.fn(), fetchSpecialistRun: vi.fn(), runSpecialistScheduleNow: vi.fn(), saveSpecialist: state.save, saveMemberSpecialist: state.saveMine, reviewSpecialistPublish: state.review,
+    SPECIALIST_BUSINESS_LINES: ['general', 'domestic', 'overseas'], SPECIALIST_SHARE_TIERS: ['exclusive', 'department', 'public'],
+    useSpecialistHrGate: () => state.gate,
+    useSpecialistsStore: (pick?: any) => { const value = { loaded: true, canManage: false, canCreateSpecialist: state.canCreate, specialists: state.specialists, runs: [], defaultWebhookTemplate: '', error: null }; return pick ? pick(value) : value; },
 }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ accountId: 'u1' }) }));
 vi.mock('../YulorLogo', () => ({ YulorLogo: dom('i') }));
 vi.mock('../UtilityDialog', () => ({ UtilityDialog: ({ title, children }: any) => React.createElement('div', { 'data-testid': 'dialog', 'data-title': title }, children) }));
 vi.mock('../missionUi', () => ({ MissionButton: ({ label, ...rest }: any) => React.createElement(dom('button'), rest, label), MissionBadge: ({ label }: any) => label, MissionField: dom('i'), MissionNotice: dom('div') }));
@@ -35,13 +38,15 @@ vi.mock('../SmoothCollapsible', () => ({ SmoothChevron: () => null, SmoothCollap
 vi.mock('../Toast', () => ({ showToast: vi.fn() }));
 vi.mock('./openDeliverable', () => ({ deliverableIcon: () => 'link', openDeliverable: vi.fn(), openRunSession: vi.fn() }));
 vi.mock('./SpecialistDispatchDialog', () => ({ openSpecialistDispatch: state.dispatch }));
-vi.mock('./SpecialistEditorDialog', () => ({ openSpecialistEditor: vi.fn() }));
+vi.mock('./SpecialistEditorDialog', () => ({ openSpecialistEditor: state.edit }));
 
 import { badgeCode, badgeLook, barcodePath, staffNumber } from '@/utils/lmc/cyberBadge';
 import { CyberEmployeeBadgeCard, CyberEmployeeBadgeDialog } from './CyberEmployeeBadgeCard';
 import { badgeOfStaff } from './cyberBadgeModel';
 import { SpecialistsHubPane } from './SpecialistsHubPane';
+import { readQuickSpecialistBarHidden, writeQuickSpecialistBarHidden } from '../quickSpecialists';
 
+const NO_GATE = { enforced: false, gated: false, id: null, name: null, specialist: null };
 let host: HTMLDivElement;
 let root: Root;
 const $ = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -100,7 +105,7 @@ describe('the badge', () => {
         const text = $('badge')!.textContent!;
         expect(text).toContain('NO.0007');
         expect(text).toContain('ID: YULOR-AI-0007 · ACTIVE 24/7');
-        expect(text).toContain('scopeExclusive');
+        expect(text).toContain('tierExclusive');
     });
 
     it('shows the picture when there is one, and draws a portrait when there is none', async () => {
@@ -142,7 +147,7 @@ describe('the roster', () => {
         await press('specialist-badge-sp_a');
         const { badge, action } = state.show.mock.lastCall![0].props;
         expect(badge).toMatchObject({ id: 'sp_a', name: 'Checker', role: 'QA', avatarUrl: 'https://example.com/checker.png', status: { tone: 'scheduled', label: 'standby' } });
-        expect(badge.facts.map((fact: any) => fact.value)).toEqual(['scopePublic', 'Checks', 'triggerManual', 'Sam', 'weekStats:4,3']);
+        expect(badge.facts.map((fact: any) => fact.value)).toEqual(['tierPublic', 'Checks', 'triggerManual', 'Sam', 'weekStats:4,3']);
         action.onPress();
         expect(state.dispatch).toHaveBeenCalledWith(state.specialists[0], expect.any(Function));
     });
@@ -155,8 +160,8 @@ describe('the roster', () => {
         await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
         expect($('specialist-card-sp_pub')?.textContent).toContain('NO.0001');
         expect($('specialist-card-sp_exc')?.textContent).toContain('NO.0002');
-        expect($('specialist-card-sp_pub')?.textContent).toContain('scopePublic');
-        expect($('specialist-card-sp_exc')?.textContent).toContain('scopeExclusive');
+        expect($('specialist-card-sp_pub')?.textContent).toContain('tierPublic');
+        expect($('specialist-card-sp_exc')?.textContent).toContain('tierExclusive');
 
         await press('specialists-scope-filter-exclusive');
         expect($('specialist-card-sp_pub')).toBeNull();
@@ -165,6 +170,55 @@ describe('the roster', () => {
         await press('specialists-scope-filter-public');
         expect($('specialist-card-sp_pub')).not.toBeNull();
         expect($('specialist-card-sp_exc')).toBeNull();
+    });
+
+    it('shows line, tier, example and a waiting review, and lets a reviewer decide', async () => {
+        state.specialists = [
+            specialist({ id: 'sp_w', businessLine: 'overseas', shareTier: 'exclusive', samplePrompt: 'Try me', publishReviewStatus: 'pending', canReviewPublish: true }),
+            specialist({ id: 'sp_d', businessLine: 'domestic', shareTier: 'department' }),
+        ];
+        await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        for (const part of ['lineOverseas', 'tierExclusive', 'Try me', 'reviewPending']) expect($('specialist-card-sp_w')!.textContent).toContain(part);
+        await press('specialists-scope-line-domestic');
+        expect([$('specialist-card-sp_w'), $('specialist-card-sp_d') !== null]).toEqual([null, true]);
+        await press('specialists-scope-line-domestic');
+        await press('specialists-scope-filter-review');
+        expect($('specialist-card-sp_d')).toBeNull();
+        await press('specialist-review-approve-sp_w');
+        expect(state.review).toHaveBeenLastCalledWith('sp_w', { decision: 'approve' });
+        await press('specialist-review-reject-sp_w');
+        await press('specialist-review-reject-confirm-sp_w');
+        expect(state.review).toHaveBeenLastCalledWith('sp_w', { decision: 'reject' });
+    });
+
+    it('offers members a request to Cyber HR instead of the form, also on an empty roster', async () => {
+        const hr = specialist({ id: 'sp_hr', isHrSpecialist: true });
+        state.canCreate = false;
+        state.gate = { enforced: true, gated: true, id: 'sp_hr', name: 'Hana', specialist: hr };
+        state.specialists = [hr, specialist({ canEdit: true })];
+        await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        expect([$('specialist-create'), $('specialist-create-hr')!.textContent, $('specialist-edit-sp_a') !== null, $('specialist-governance') !== null]).toEqual([null, 'hrRequestNamed:Hana', true, true]);
+        expect($('specialist-card-sp_hr')!.textContent).toContain('hrBadge');
+        await press('specialist-create-hr');
+        expect(state.dispatch).toHaveBeenLastCalledWith(hr, expect.any(Function), { title: 'hrRequestTitle', prompt: 'hrRequestPrompt' });
+        state.specialists = [];
+        await act(async () => { root.render(null); });
+        await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        expect([$('specialist-create-first'), $('specialist-create-first-hr') !== null]).toEqual([null, true]);
+        state.gate = NO_GATE;
+    });
+
+    it('lets members create, edit and pause their own through self-service, and brings a hidden bar back', async () => {
+        state.canCreate = true;
+        state.specialists = [specialist({ canEdit: true }), specialist({ id: 'sp_b' })];
+        writeQuickSpecialistBarHidden('u1', true);
+        await show(React.createElement(SpecialistsHubPane as any, { onOpenSession: vi.fn() }));
+        expect([$('specialist-create') !== null, $('specialist-edit-sp_a') !== null, $('specialist-edit-sp_b')]).toEqual([true, true, null]);
+        await press('specialist-toggle-sp_a');
+        expect([state.saveMine.mock.calls, state.save.mock.calls]).toEqual([[['sp_a', { enabled: false }]], []]);
+        await press('specialists-show-bar');
+        expect([$('specialists-show-bar'), readQuickSpecialistBarHidden('u1')]).toEqual([null, false]);
+        state.canCreate = false;
     });
 
     it('leaves the order out for someone who may not place one', async () => {

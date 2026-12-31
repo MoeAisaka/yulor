@@ -26,6 +26,18 @@ function makeRow(input: {
 }
 
 describe('createLeaderboardUsageBucketLoader', () => {
+    it('keeps at most two distinct positive-turn witnesses per minute without splitting requests', async () => {
+        const nowMs = Date.UTC(2026, 5, 15, 12);
+        const query = vi.fn().mockResolvedValue([
+            { ...makeRow({ accountId: 'a', startMs: nowMs - MIN, requests: 6 }), firstActiveSession: 's1', lastActiveSession: 's3' },
+            { ...makeRow({ accountId: 'a', startMs: nowMs, requests: 3 }), firstActiveSession: 's2', lastActiveSession: 's2', workerActive: 1n },
+        ]);
+        const loader = createLeaderboardUsageBucketLoader({ db: { $queryRawUnsafe: query }, now: () => nowMs });
+        const events = await loader.loadWindow({ sinceMs: null, untilMs: nowMs + 1 });
+        expect(events).toMatchObject([{ requests: 6, sessionIds: ['s1', 's3'] }, { requests: 3, sessionIds: ['s2'], workerActive: true }]);
+        expect(query.mock.calls[0][0]).toContain('CASE WHEN tokens > 0 THEN NULLIF(sessionId');
+    });
+
     it('loads full buckets once, deduplicates concurrent callers, and slices arbitrary windows', async () => {
         let nowMs = Date.UTC(2026, 5, 15, 12, 0, 0);
         const oldTs = nowMs - 40 * 86_400_000;

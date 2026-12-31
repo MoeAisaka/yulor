@@ -543,7 +543,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
         requestCommunityTab(tab);
         void import('./LmcSettingsDialog').then((m) => m.openLmcSettings('community'));
     };
-    const preset = wide ? 'custom' : matchingPersonalizationPreset(value);
+    const preset = matchingPersonalizationPreset(value);
     const [replay, setReplay] = React.useState(0);
     const [fontStatus, setFontStatus] = React.useState('loading');
     const [codeFontStatus, setCodeFontStatus] = React.useState('loading');
@@ -617,7 +617,7 @@ export function PersonalizationSettings({ onReset, colors }: { onReset: () => vo
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 12 }}>
                 {(Object.keys(PERSONALIZATION_PRESETS) as PersonalizationPreset[]).map(key => <Pressable key={key}
                     accessibilityRole="button" accessibilityLabel={label(key)} accessibilityState={{ selected: preset === key }}
-                    onPress={() => { setValue({ ...PERSONALIZATION_PRESETS[key] }); setWide(false); }}
+                    onPress={() => { setValue({ ...PERSONALIZATION_PRESETS[key] }); }}
                     style={[presetCard, { flexGrow: 1, flexBasis: 140, borderWidth: 1, borderColor: preset === key ? theme.colors.textLink : theme.colors.divider }]}>
                     <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: preset === key ? theme.colors.textLink : theme.colors.text }}>{label(key)}{preset === key ? ' ✓' : ''}</Text>
                     <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, marginTop: 4 }}>{t(`personalization.${key}Hint`)}</Text>

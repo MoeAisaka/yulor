@@ -9,8 +9,8 @@ vi.mock('./apiAccounts', () => ({ accountRequest: mocks.accountRequest }));
 vi.mock('./sync', () => ({ sync: { getCredentials: () => (mocks.token ? { token: mocks.token } : null) } }));
 
 import {
-    cancelSpecialistRun, decideSpecialistRun, dispatchSpecialist, fetchSpecialistRuns, handleRealtimeSpecialistsChanged, patchSpecialist, refreshSpecialists,
-    removeSpecialist, resetSpecialistsStoreForTests, runSpecialistScheduleNow, saveSpecialist, useSpecialistsPendingCount, useSpecialistsRoster, useSpecialistsStore,
+    cancelSpecialistRun, decideSpecialistRun, fetchSpecialistCreatorOptions, removeMemberSpecialist, reviewSpecialistPublish, saveMemberSpecialist, uploadSpecialistAvatar, dispatchSpecialist, fetchSpecialistRuns, handleRealtimeSpecialistsChanged, patchSpecialist, refreshSpecialists,
+    removeSpecialist, resetSpecialistsStoreForTests, isSpecialistCreationGated, runSpecialistScheduleNow, saveSpecialist, useSpecialistHrGate, useSpecialistsPendingCount, useSpecialistsRoster, useSpecialistsStore,
     type DigitalSpecialist, type SpecialistRun, type SpecialistsState,
 } from './apiSpecialists';
 
@@ -171,6 +171,104 @@ describe('apiSpecialists store', () => {
         await act(async () => { await removeSpecialist('sp_a'); });
         await settle();
         expect(seen.pane!.specialists).toEqual([]);
+    });
+});
+
+describe('self-service', () => {
+    it('knows who may create and what waits for a reviewer, also from an older server', async () => {
+        await watch({ pane: true });
+        expect(seen.pane).toMatchObject({ canCreateSpecialist: true, canReviewPublish: false, pendingPublishReviewCount: 0 });
+        mocks.accountRequest.mockImplementation(async (path: string) => (path === '/v1/lmc/specialists'
+            ? { canManage: false, canCreateSpecialist: true, canReviewPublish: true, pendingPublishReviewCount: 2, pendingApprovalsCount: 0, specialists: [] }
+            : { runs: [], pendingApprovalsCount: 0 }));
+        await act(async () => { await refreshSpecialists({ force: true }); });
+        expect(seen.pane).toMatchObject({ canManage: false, canCreateSpecialist: true, canReviewPublish: true, pendingPublishReviewCount: 2 });
+    });
+
+    it('sends members, and only members, through Cyber HR while one is on duty', async () => {
+        const gates: any[] = [];
+        // Fail-closed before the roster arrives from the server.
+        expect(isSpecialistCreationGated()).toBe(true);
+        await watch({ pane: true });
+        expect(seen.pane).toMatchObject({ hrGateEnforced: false, hrSpecialistId: null, hrSpecialistName: null });
+        expect(isSpecialistCreationGated()).toBe(false);
+        const extra = document.createElement('div');
+        const probe = createRoot(extra);
+        await act(async () => { probe.render(React.createElement(() => { gates.push(useSpecialistHrGate()); return null; })); });
+        const answer = async (roster: object) => {
+            mocks.accountRequest.mockImplementation(async (path: string) => (path === '/v1/lmc/specialists' ? { pendingApprovalsCount: 0, specialists: [{ ...specialist('sp_hr'), name: 'Hana' }], ...roster } : { runs: [], pendingApprovalsCount: 0 }));
+            await act(async () => { await refreshSpecialists({ force: true }); });
+            return gates[gates.length - 1];
+        };
+        const hr = { hrGateEnforced: true, hrSpecialistId: 'sp_hr', hrSpecialistName: 'Hana HR' };
+        expect(await answer({ canManage: false, canCreateSpecialist: false, ...hr })).toMatchObject({ enforced: true, gated: true, ready: true, canCreate: false, id: 'sp_hr', name: 'Hana HR', specialist: { id: 'sp_hr' } });
+        expect(isSpecialistCreationGated()).toBe(true);
+        expect(await answer({ canManage: false, canCreateSpecialist: false, ...hr, hrSpecialistName: null })).toMatchObject({ name: 'Hana' });
+        expect(await answer({ canManage: false, canCreateSpecialist: false, ...hr, hrSpecialistId: 'sp_x' })).toMatchObject({ gated: true, specialist: null });
+        expect(await answer({ canManage: true, canCreateSpecialist: true, ...hr })).toMatchObject({ enforced: true, gated: false, ready: true, canCreate: true });
+        expect(isSpecialistCreationGated()).toBe(false);
+
+        // Authorized -> in-flight refresh -> failure must fail closed until a fresh roster succeeds.
+        let failRoster!: (err: Error) => void;
+        mocks.accountRequest.mockImplementation((path: string) => (
+            path === '/v1/lmc/specialists'
+                ? new Promise((_resolve, reject) => { failRoster = reject; })
+                : Promise.resolve({ runs: [], pendingApprovalsCount: 0 })
+        ));
+        let pendingRefresh!: Promise<void>;
+        await act(async () => { pendingRefresh = refreshSpecialists({ force: true }); });
+        expect(isSpecialistCreationGated()).toBe(true);
+        expect(gates[gates.length - 1]).toMatchObject({ ready: false, canCreate: false });
+        await act(async () => { failRoster(new Error('offline')); await pendingRefresh; });
+        expect(isSpecialistCreationGated()).toBe(true);
+        expect(gates[gates.length - 1]).toMatchObject({ ready: false, canCreate: false });
+        expect(await answer({ canManage: true, canCreateSpecialist: true, ...hr })).toMatchObject({ ready: true, canCreate: true });
+        expect(isSpecialistCreationGated()).toBe(false);
+        await act(async () => { probe.unmount(); });
+    });
+
+    it('does not restore stale permissions when an older roster refresh resolves after a newer full refresh fails', async () => {
+        let resolveStaleRoster!: (value: unknown) => void;
+        let rejectNewerFull!: (err: Error) => void;
+        let rosterCalls = 0;
+        mocks.accountRequest.mockImplementation((path: string) => {
+            if (path === '/v1/lmc/specialists') {
+                rosterCalls += 1;
+                if (rosterCalls === 1) return new Promise((resolve) => { resolveStaleRoster = resolve; });
+                return new Promise((_resolve, reject) => { rejectNewerFull = reject; });
+            }
+            return Promise.resolve({ runs: [], pendingApprovalsCount: 0 });
+        });
+        const rosterRoot = createRoot(document.createElement('div'));
+        roots.push(async () => { await act(async () => { rosterRoot.unmount(); }); });
+        await act(async () => { rosterRoot.render(React.createElement(() => { useSpecialistsRoster(); return null; })); });
+        // Roster-only request #1 is in flight; upgrading to a full pane launches request #2.
+        await watch({ pane: true });
+        expect(rosterCalls).toBe(2);
+        await act(async () => { rejectNewerFull(new Error('newer-failed')); await settle(); });
+        expect(isSpecialistCreationGated()).toBe(true);
+        await act(async () => {
+            resolveStaleRoster({ canManage: true, canCreateSpecialist: true, pendingApprovalsCount: 0, specialists: [] });
+            await settle();
+        });
+        expect(isSpecialistCreationGated()).toBe(true);
+    });
+
+    it('sends an owner’s changes to their own endpoints and a decision to the review', async () => {
+        mocks.accountRequest.mockImplementation(async (path: string) => (path.endsWith('/avatar') ? { avatarFile: 'a.png', avatarUrl: '/a.png' } : { ok: true, specialist: specialist('sp_a') }));
+        const sent = () => { const [path, init] = mocks.accountRequest.mock.calls.find(([, options]) => options?.method)!; mocks.accountRequest.mockClear(); return [init.method, path, init.body]; };
+        await saveMemberSpecialist(null, { name: 'A' } as any);
+        expect(sent()).toEqual(['POST', '/v1/lmc/specialists/mine', '{"name":"A"}']);
+        await saveMemberSpecialist('sp_a', { enabled: false });
+        expect(sent()).toEqual(['PATCH', '/v1/lmc/specialists/mine/sp_a', '{"enabled":false}']);
+        await removeMemberSpecialist('sp_a');
+        expect(sent()).toEqual(['DELETE', '/v1/lmc/specialists/mine/sp_a', undefined]);
+        await reviewSpecialistPublish('sp_a', { decision: 'reject', note: 'Too broad' });
+        expect(sent()).toEqual(['POST', '/v1/lmc/specialists/admin/sp_a/publish-review', '{"decision":"reject","note":"Too broad"}']);
+        await uploadSpecialistAvatar('data:image/png;base64,AA==');
+        expect(sent()).toEqual(['POST', '/v1/lmc/specialists/avatar', '{"dataUrl":"data:image/png;base64,AA=="}']);
+        await fetchSpecialistCreatorOptions();
+        expect(paths()).toContain('GET /v1/lmc/specialists/creator-options');
     });
 });
 

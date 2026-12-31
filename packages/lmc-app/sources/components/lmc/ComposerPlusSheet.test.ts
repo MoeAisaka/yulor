@@ -122,4 +122,17 @@ describe('ComposerPlusSheet marketplace routing', () => {
         });
         expect(openMarketplaceMock).toHaveBeenCalledTimes(1);
     });
+
+    it('offers to bring the digital staff bar back only while it is hidden', async () => {
+        const render = (props = {}) => act(async () => { root.render(React.createElement(ComposerPlusSheet, { onPickFiles: vi.fn(), ...props })); });
+        const row = () => document.querySelector('[data-testid="composer-plus-action-specialist-bar"]') as HTMLButtonElement | null;
+        const open = () => act(async () => { (document.querySelector('[data-testid="composer-plus-button"]') as HTMLButtonElement).click(); });
+        const onShowSpecialistBar = vi.fn();
+        await render();
+        await open();
+        expect(row()).toBeNull();
+        await render({ onShowSpecialistBar });
+        await act(async () => { row()!.click(); });
+        expect(onShowSpecialistBar).toHaveBeenCalledTimes(1);
+    });
 });

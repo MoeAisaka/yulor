@@ -13,7 +13,10 @@ vi.mock('../resourceHub/resourceHubController', () => ({ openHubResource: opened
 
 import type { DigitalSpecialist, SpecialistRun } from '@/sync/apiSpecialists';
 import { openDeliverable } from './openDeliverable';
-import { activeTriggers, arrangeRuns, exclusiveScopeSummary, formFor, formProblem, inputFrom, pickMachine, specialistAccessScope, specialistErrorText, type SpecialistForm } from './specialistsModel';
+import {
+    activeTriggers, arrangeRuns, exclusiveScopeSummary, formFor, formProblem, inputFrom, matchesRosterFilter, mayLeadWorkers, memberInputFrom, memberPatchFrom, pickMachine, pickTier, specialistAccessScope,
+    specialistErrorText, type FormRules, type SpecialistForm,
+} from './specialistsModel';
 
 const run = (id: string, status: SpecialistRun['status'], canApprove = false, specialistId = 'a') => ({ id, status, canApprove, specialistId, pendingApproval: status === 'needs_approval' ? { id: 'p' } : null }) as unknown as SpecialistRun;
 const ids = (runs: SpecialistRun[]) => runs.map((item) => item.id);
@@ -48,7 +51,7 @@ describe('the edit form', () => {
         expect(formProblem(filled())).toBeNull();
         expect(formProblem(filled({ name: 'A' }))?.field).toBe('name');
         // Exclusive staff with no extra departments/members is valid (restricted to owner, approvers & admins).
-        expect(formProblem(filled({ targeted: true }))).toBeNull();
+        expect(formProblem(filled({ shareTier: 'exclusive' }))).toBeNull();
         expect(formProblem(filled({ directory: ' ' }))?.field).toBe('directory');
         expect(formProblem(filled({ scheduled: true, cron: '0 9 * *', schedulePrompt: 'x' }))?.field).toBe('cron');
         expect(formProblem(filled({ scheduled: true }))?.field).toBe('schedulePrompt');
@@ -64,8 +67,9 @@ describe('the edit form', () => {
 
     it('sends a new specialist without what was never set up', () => {
         const input = inputFrom(filled({ approverIds: ['me', 'you'] }), null);
-        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], accessScope: 'public', audience: { mode: 'all' }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'default' } });
+        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], accessScope: 'exclusive', memoryScope: 'personal_only', audience: { mode: 'targeted', deptIds: [], accountIds: [] }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'default' } });
         expect([input.execution.model, input.execution.effort]).toEqual([undefined, undefined]);
+        expect(inputFrom(pickTier(filled(), 'public'), null)).toMatchObject({ accessScope: 'public', memoryScope: 'public_shared_only', audience: { mode: 'all' } });
     });
 
     it('switches a trigger off without losing its settings, clears a model or effort, and keeps exclusions', () => {
@@ -81,6 +85,69 @@ describe('the edit form', () => {
         expect(specialistErrorText({ code: 'specialist_busy' })).toBe('errBusy');
         expect(specialistErrorText(Object.assign(new Error('x'), { name: 'TimeoutError' }))).toBe('errTimeout');
         expect(specialistErrorText(new Error('disk full'))).toBe('disk full');
+    });
+});
+
+describe('self-service', () => {
+    const hosts = [
+        { ...machines[0], id: 'pc', ownership: 'personal' as const },
+        { ...machines[0], id: 'host', ownership: 'cluster' as const, lockDirectory: true },
+    ];
+    const rules = (patch: Partial<FormRules> = {}): FormRules => ({ member: true, machines: hosts, ownDepartment: { id: 'd', name: 'D' }, ...patch });
+    const mine = { ...stored, name: 'Ana', role: 'QA', duty: 'Checks', description: '', icon: 'shield', enabled: true, shareTier: 'public', memoryScope: 'public_shared_only', businessLine: 'general', samplePrompt: '', execution: { ...stored.execution, machineId: 'host' } } as unknown as DigitalSpecialist;
+
+    it('keeps a shared host read-only in its own folder, and a personal computer to oneself', () => {
+        const shared = pickMachine(filled({ machineId: '', directory: '/typed', permissionMode: 'default', useWorktree: true }), 'host', hosts, true);
+        expect(shared).toMatchObject({ directory: '/one', permissionMode: 'read-only', useWorktree: false });
+        const input = memberInputFrom(shared, null, hosts);
+        expect(input.execution).not.toHaveProperty('directory');
+        expect(input.execution).not.toHaveProperty('allowChildWorkers');
+        for (const key of ['ownerAccountId', 'audience', 'accessScope']) expect(input).not.toHaveProperty(key);
+        const own = pickMachine(pickTier(shared, 'department'), 'pc', hosts, true);
+        expect(own).toMatchObject({ shareTier: 'exclusive', memoryScope: 'personal_only' });
+        expect(formProblem({ ...own, shareTier: 'public' }, rules())?.field).toBe('audience');
+    });
+
+    it('asks for a department and for shareable memory', () => {
+        const team = pickTier(filled({ machineId: 'host' }), 'department');
+        expect(formProblem(team, rules())).toBeNull();
+        expect(formProblem(team, rules({ ownDepartment: null }))?.field).toBe('audience');
+        expect(formProblem(team, rules({ member: false }))?.field).toBe('audience');
+        expect(formProblem({ ...team, memoryScope: 'personal_only' }, rules())?.field).toBe('memory');
+    });
+
+    it('sends only what the owner changed, so a public specialist is not reviewed again for a new name', () => {
+        const form = formFor(mine, 'o', '', true);
+        expect(memberPatchFrom(form, mine, hosts)).toEqual({});
+        expect(memberPatchFrom({ ...form, name: 'Bea', avatarFile: 'a.png' }, mine, hosts)).toEqual({ name: 'Bea', avatarFile: 'a.png' });
+        expect(memberPatchFrom({ ...form, manual: false }, mine, hosts)).toEqual({ triggers: { manualEnabled: false } });
+        // The server fills gaps in a partial execution with defaults, so it always gets all of it.
+        expect(Object.keys(memberPatchFrom({ ...form, instructions: 'New' }, mine, hosts).execution!)).toEqual(expect.arrayContaining(['machineId', 'agent', 'permissionMode', 'systemInstructions']));
+    });
+
+    it('shows an owner what they asked for and an administrator what is so', () => {
+        const pending = { ...mine, shareTier: 'exclusive', publishReviewStatus: 'pending' } as DigitalSpecialist;
+        expect([formFor(pending, 'o', '', true).shareTier, formFor(pending, 'admin', '').shareTier]).toEqual(['public', 'exclusive']);
+        expect([matchesRosterFilter(pending, 'review', 'all'), matchesRosterFilter(mine, 'review', 'all'), matchesRosterFilter(mine, 'public', 'overseas')]).toEqual([true, false, false]);
+    });
+
+    it('lets only an administrator’s own exclusive specialist lead workers', () => {
+        const lead = filled({ allowChildWorkers: true });
+        expect(inputFrom(lead, null, 'me').execution.allowChildWorkers).toBe(true);
+        expect(inputFrom(lead, null, 'other').execution.allowChildWorkers).toBe(false);
+        expect(inputFrom(pickTier(lead, 'public'), null, 'me').execution.allowChildWorkers).toBe(false);
+        expect(mayLeadWorkers({ ...lead, memberIds: ['x'] }, 'me', null)).toBe(false);
+        // Saving one that leads already, shared with another administrator, must not switch it off.
+        const leads = { ...mine, shareTier: 'exclusive', audience: { mode: 'targeted', deptIds: [], accountIds: ['x'], excludeAccountIds: [] }, execution: { ...mine.execution, allowChildWorkers: true } } as unknown as DigitalSpecialist;
+        expect(inputFrom(formFor(leads, 'other', ''), leads, 'other').execution.allowChildWorkers).toBe(true);
+        expect(inputFrom({ ...formFor(leads, 'other', ''), memberIds: ['x', 'y'] }, leads, 'other').execution.allowChildWorkers).toBe(false);
+    });
+
+    it('restricts public specialists strictly to public_shared_only memory', () => {
+        expect(formProblem(filled({ shareTier: 'public', memoryScope: 'department_readonly' }))?.field).toBe('memory');
+        expect(formProblem(filled({ shareTier: 'public', memoryScope: 'personal_only' }))?.field).toBe('memory');
+        expect(formProblem(filled({ shareTier: 'public', memoryScope: 'public_shared_only' }))).toBeNull();
+        expect(formProblem(filled({ shareTier: 'department', deptIds: ['d1'], memoryScope: 'department_readonly' }))).toBeNull();
     });
 });
 

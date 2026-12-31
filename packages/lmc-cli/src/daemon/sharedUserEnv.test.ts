@@ -358,6 +358,16 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         });
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Agent Host Takeover');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('No Reverse-Proxying Yulor or Egress Abuse');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Console-Worker Architecture');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('yield the turn back to the user immediately');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Shared Runtime Hygiene');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('bare `nmem` CLI');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Windows PowerShell');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('能力市场 → 数字员工');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('hrGateEnforced');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('hrSpecialistId');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('duplicate checks');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Only if no HR is enabled');
         expect(Buffer.byteLength(ALL_MEMBER_GLOBAL_RULES_MD, 'utf8')).toBeLessThan(7000);
 
         // Per-account host-owned forbidden-agent-hosts cache isolates member A from member B and admins

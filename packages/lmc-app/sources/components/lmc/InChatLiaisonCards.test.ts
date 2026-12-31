@@ -16,6 +16,9 @@ const state = vi.hoisted(() => ({
     cancel: vi.fn(async (..._args: any[]) => ({})),
     toast: vi.fn(),
     hub: vi.fn(),
+    colleagues: [] as { username?: string | null; displayName: string }[],
+    prefetch: vi.fn(),
+    listeners: new Set<() => void>(),
 }));
 const theme = vi.hoisted(() => ({ dark: false, colors: { surface: '#FFFFFF', text: '#18181B', textSecondary: '#8E8E93', status: {} } }));
 vi.mock('react-native', () => ({ Image: 'Image', View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' }, StyleSheet: { hairlineWidth: 1 } }));
@@ -37,6 +40,14 @@ vi.mock('@/sync/apiLiaison', () => ({
     decideLiaison: state.decide,
     cancelLiaison: state.cancel,
 }));
+vi.mock('@/sync/apiSpecialists', () => ({}));
+vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => null } }));
+vi.mock('@/sync/collaborationMentionStore', async (original) => ({
+    ...(await original<typeof import('@/sync/collaborationMentionStore')>()),
+    getColleagueNameDirectory: () => state.colleagues,
+    prefetchCollaborationMentions: state.prefetch,
+    subscribeCollaborationMentions: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
+}));
 vi.mock('@/sync/storage', () => ({ useSession: (id: string) => state.sessions[id] ?? null, useAllSessions: () => Object.values(state.sessions), useSetting: () => ['locked'] }));
 vi.mock('@/sync/apiNativeHub', () => ({ useNativeHubStore: (sel: any) => sel({ library: null }) }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn() }));
@@ -50,6 +61,7 @@ vi.mock('./ScheduledRoutinesDialog', () => ({ openLiaisonHub: state.hub }));
 vi.mock('./Toast', () => ({ showToast: state.toast }));
 
 import { parseLiaisonToolCall, parseLiaisonTranscriptMessage } from '@/utils/lmc/liaisonMessage';
+import { resolveColleagueDisplayName } from '@/sync/collaborationMentionStore';
 import { InChatLiaisonCallCard, InChatLiaisonDivider, SessionLiaisonApprovalBar } from './InChatLiaisonCards';
 
 let tree: any;
@@ -61,7 +73,7 @@ const all = () => JSON.stringify(tree.toJSON());
 
 beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-    Object.assign(state, { account: { accountId: 'me', canUseTeamLiaison: true }, sessions: { s1: { id: 's1', active: true }, s2: { id: 's2', active: true } }, incoming: [], count: 0, live: {}, counted: [], storeReads: 0, watched: [] });
+    Object.assign(state, { account: { accountId: 'me', canUseTeamLiaison: true }, sessions: { s1: { id: 's1', active: true }, s2: { id: 's2', active: true } }, incoming: [], count: 0, live: {}, counted: [], storeReads: 0, watched: [], colleagues: [] });
     vi.clearAllMocks();
     state.decide.mockImplementation(async () => ({}));
     tree = null;
@@ -95,6 +107,30 @@ describe('InChatLiaisonDivider', () => {
         await show(divider(fenced('[colleague-liaison · declined · id=lr_3 · owner declined]', ['Colleague: Sam', 'Subject: Icons', '', 'Colleague declined this request.'], 'Report.')));
         expect(words('liaison-divider-label')).toBe('Sam declined');
         expect($('liaison-divider-toggle').props.disabled).toBe(true);
+    });
+
+    it('puts the real name on a message written with a sign-in name, once the directory is in', async () => {
+        const element = divider(fenced('[colleague-liaison · answered · id=lr_4 · owner-approved AI reply]', ['Colleague: Rlee (Design)', 'Subject: Icons', '', 'All merged.'], 'Report.'));
+        await show(element);
+        expect(words('liaison-divider-label')).toBe('Reply from Rlee');
+        expect(state.prefetch).toHaveBeenCalled();
+        state.colleagues = [{ username: 'rlee', displayName: 'Robin Lee' }];
+        await act(async () => { state.listeners.forEach((listener) => listener()); });
+        expect(words('liaison-divider-label')).toBe('Reply from Robin Lee');
+        await press('liaison-divider-toggle');
+        expect(words('liaison-divider-source')).toContain('Robin Lee (Design)');
+    });
+
+    it('resolves names in any case, keeps the department, and leaves the unknown alone', () => {
+        const colleagues = [{ username: 'rlee', displayName: 'Robin Lee' }, { username: 'sam', displayName: 'Alex' }, { username: null, displayName: 'Sam' }];
+        expect(resolveColleagueDisplayName('RLEE', colleagues)).toBe('Robin Lee');
+        expect(resolveColleagueDisplayName(' rlee (R&D) ', colleagues)).toBe('Robin Lee (R&D)');
+        expect(resolveColleagueDisplayName('Robin Lee (R&D)', colleagues)).toBe('Robin Lee (R&D)');
+        // Someone really called Sam is not the person who signs in as sam.
+        expect(resolveColleagueDisplayName('Sam', colleagues)).toBe('Sam');
+        expect(resolveColleagueDisplayName('nobody', colleagues)).toBe('nobody');
+        expect(resolveColleagueDisplayName('rlee', [])).toBe('rlee');
+        expect(resolveColleagueDisplayName('', colleagues)).toBe('');
     });
 });
 
@@ -142,6 +178,13 @@ describe('InChatLiaisonCallCard', () => {
         await show(card(sent('lr_11')));
         expect(state.watched.every(([, enabled]) => !enabled)).toBe(true);
         expect($('liaison-call-cancel')).toBeNull();
+    });
+
+    it('resolves sign-in names on historical outgoing cards via the colleague directory without duplicating department', async () => {
+        state.colleagues = [{ username: 'robin_dev', displayName: 'Robin Chen (Data)' }];
+        const view = call(JSON.stringify({ routing: 'awaiting_owner_confirmation', request: { id: 'lr_12', status: 'answered', toDisplayName: 'robin_dev', toDepartment: 'Data', answer: 'Done.' } }));
+        await show(card(view));
+        expect(words('liaison-call-title')).toBe('Collaboration · To Robin Chen · Data');
     });
 });
 

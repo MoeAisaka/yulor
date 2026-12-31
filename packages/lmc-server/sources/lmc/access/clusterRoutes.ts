@@ -951,6 +951,10 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             const body = ClusterRunBodySchema.parse(req.body);
             if (actor.kind === 'session') {
                 const rtScope = parseRuntimeScope(actor.extras);
+                if (rtScope?.specialistService) {
+                    throw new AccessError(403, rtScope.specialistChildWorker ? 'worker_recursion_forbidden' : 'specialist_worker_forbidden',
+                        '专员不可直接创建通用会话');
+                }
                 if (!rtScope || !body.hubSessionId || rtScope.sessionId !== body.hubSessionId) {
                     throw new AccessError(403, 'hub_scope_mismatch', '会话凭据仅可为本会话创建集群执行单元');
                 }

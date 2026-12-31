@@ -262,6 +262,42 @@ describe('STDIO bridge real-process integration (antigravity-mcp.cjs & happy-mcp
   const happyMcpBin = resolve(cliRoot, 'bin', 'happy-mcp.mjs');
   const builtBridgeModule = resolve(cliRoot, 'dist', 'codex', 'happyMcpStdioBridge.mjs');
 
+  it.each(['ordinary', 'lead', 'child'])('preserves %s specialist authorization across the stdio bridge', async role => {
+    vi.stubEnv('LMC_SPECIALIST_ID', 'sp_12345678');
+    vi.stubEnv('LMC_SPECIALIST_RUN_ID', 'sr_1234567890');
+    vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', role === 'lead' ? '1' : '0');
+    vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', role === 'child' ? '1' : '0');
+    const mail = { list: vi.fn(async () => []) };
+    const upstream = await startHappyServer({ sessionId: 'self', getMetadata: () => ({}) } as any,
+      mail as any, null, { cwd: '/workspace', machineId: 'host' } as any);
+    const client = new Client({ name: 'specialist-test', version: '1.0.0' }, { capabilities: {} });
+    try {
+      await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: [happyMcpBin, '--url', upstream.url, '--role', 'member'],
+        env: { ...process.env, HAPPY_HTTP_MCP_TOKEN: upstream.authToken } as Record<string, string>,
+        stderr: 'pipe',
+      }));
+      const names = new Set((await client.listTools()).tools.map(tool => tool.name));
+      for (const tool of ['spawn_worker', 'assign_task', 'configure_worker', 'await_report', 'review_report',
+        'list_sessions', 'send_to_session', 'read_session_transcript', 'list_machines', 'get_quota_status']) {
+        expect(names.has(tool), tool).toBe(role === 'lead');
+      }
+      expect(names.has('report_task')).toBe(role === 'child');
+      expect(names.has('team_specialist')).toBe(role !== 'child');
+      expect(names.has('admin_manage_members')).toBe(false);
+      if (role === 'lead') {
+        const result = await client.callTool({ name: 'list_sessions', arguments: {} });
+        expect(result.isError).not.toBe(true);
+        expect(mail.list).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      await client.close();
+      upstream.stop();
+      vi.unstubAllEnvs();
+    }
+  }, 15_000);
+
   it('antigravity-mcp.cjs forwards real tool calls via startHappyServer and exits cleanly on stdin EOF while HTTP server stays alive', async () => {
     const shareFile = vi.fn(async (input) => ({ ok: true, echoed: input }));
     const upstream = await startHappyServer({ sessionId: 'bridge-lifecycle-test', shareFile } as any);

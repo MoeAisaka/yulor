@@ -183,6 +183,7 @@ export interface AgyBackendOptions {
   specialistDirectSqlServers?: Iterable<string>;
   /** Whether a Digital Specialist session may use read-only `nowledge-mem` tools. */
   specialistReadOnlyNmem?: boolean;
+  specialistWritableNmem?: boolean;
 }
 
 /**
@@ -395,6 +396,7 @@ export class AgyBackend implements AgentBackend {
             specialistAllowedMcpServers: opts.specialistAllowedMcpServers,
             specialistDirectSqlServers: opts.specialistDirectSqlServers,
             specialistReadOnlyNmem: opts.specialistReadOnlyNmem,
+            specialistWritableNmem: opts.specialistWritableNmem,
           })
         : null;
   }
@@ -419,8 +421,9 @@ export class AgyBackend implements AgentBackend {
     servers: Iterable<string> = [],
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
+    writableNmem = false,
   ): void {
-    this.acpSession?.setSpecialistAccess(mode, servers, directSqlServers, readOnlyNmem);
+    this.acpSession?.setSpecialistAccess(mode, servers, directSqlServers, readOnlyNmem, writableNmem);
   }
 
   /** Update the model applied to subsequent turns. */

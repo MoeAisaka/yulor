@@ -27,7 +27,7 @@ import {
 import { WORKSPACE_TOOL_DEFS, WORKSPACE_TOOL_NAMES } from '@/modules/workspace/workspaceToolSchemas';
 import { FILE_PUBLISH_TOOL, FILE_SHARE_TOOL } from '@/modules/common/fileDelivery';
 import { SQL_READONLY_TOOL_DEFS, SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
-import { isSpecialistSessionEnv, SPECIALIST_EXCLUDED_TOOL_NAMES } from '@/modules/yulor/specialistRuntime';
+import { isSpecialistSessionEnv, specialistToolAllowed } from '@/modules/yulor/specialistRuntime';
 
 function parseArgs(argv: string[]): {
   url: string | null;
@@ -219,7 +219,7 @@ async function main() {
 
   // Create STDIO MCP server
   const isSpecialist = isSpecialistSessionEnv();
-  const offered = (name: string): boolean => !isSpecialist || !SPECIALIST_EXCLUDED_TOOL_NAMES.has(name);
+  const offered = (name: string): boolean => !isSpecialist || specialistToolAllowed(name);
   const server = new McpServer({
     name: 'Happy MCP Bridge',
     version: '1.0.0',

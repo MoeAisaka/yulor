@@ -49,6 +49,12 @@ export function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; nar
                 [t('lmc.leaderboard.inRequests'), formatLeaderboardNumber(inputs.usage.requests), entry.parts.usage.requests],
                 [t('lmc.leaderboard.inTokens'), formatLeaderboardNumber(inputs.usage.totalTokens), entry.parts.usage.tokens],
                 [t('lmc.leaderboard.inChannels'), formatLeaderboardNumber(inputs.usage.activeChannels), entry.parts.usage.channels],
+                // A server that does not count it says nothing.
+                ...(inputs.usage.parallelSlots === undefined && inputs.usage.parallelWorkDays === undefined ? [] : [[
+                    t('lmc.leaderboard.inParallel'),
+                    t('lmc.leaderboard.inParallelValue', { count: inputs.usage.parallelWorkDays ?? 0, slots: inputs.usage.parallelSlots ?? 0 }),
+                    entry.parts.usage.parallelPoints ?? 0,
+                ] as [string, string, number]]),
             ],
         },
         {

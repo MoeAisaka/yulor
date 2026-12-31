@@ -6,6 +6,7 @@ import {
     type OrchestrationSpawnRouteDeps,
     type ResolvedTargetMachine,
 } from './orchestrationSpawnRoutes';
+import { reserveChildSlot } from './specialists/leadPolicy';
 import { AccessError } from './access/policy';
 
 function makeApp(overrides?: Partial<OrchestrationSpawnRouteDeps>) {
@@ -121,6 +122,41 @@ describe('POST /v1/lmc/orchestration/spawn-worker', () => {
         permissionMode: 'bypassPermissions',
         title: '【评审】cross-machine',
     };
+
+    it('confines specialist spawns to two reserved child slots, without falling through to human launch paths', async () => {
+        const slots: string[] = [];
+        const lead = { sessionId: 'lead', machineId: 'host-a', specialistService: true,
+            specialistId: 'sp_abcdefgh', specialistRunId: 'sr_abcdefghij', allowChildWorkers: true };
+        const { app, callOwnerMachineRpc, createSharedWorker } = makeApp({
+            verifyToken: async token => ({ kind: 'session', userId: 'service', extras:
+                token === 'child' ? { ...lead, sessionId: 'child', specialistChildWorker: true, parentSessionId: 'lead' }
+                    : { ...lead, allowChildWorkers: token === 'lead' } }),
+            spawnSpecialistChild: async (scope, accountId, input) => {
+                expect(accountId).toBe('service');
+                slots.push(reserveChildSlot(scope.sessionId, slots));
+                return { type: 'success', sessionId: `child-${slots.length}`, machineId: input.machine,
+                    machineName: input.machine, resumed: false };
+            },
+        });
+        apps.push(app);
+        const spawn = (token: string, hubSessionId: string, extra = {}) => app.inject({
+            method: 'POST', url: '/v1/lmc/orchestration/spawn-worker',
+            headers: { authorization: `Bearer ${token}` }, payload: { ...basePayload, permissionMode: 'default', hubSessionId, ...extra },
+        });
+        expect((await spawn('ordinary', 'lead')).statusCode).toBe(403);
+        expect((await spawn('lead', 'other')).statusCode).toBe(403);
+        expect((await spawn('lead', 'lead', { resumeSessionId: 'other' })).statusCode).toBe(403);
+        const recursion = await spawn('child', 'child');
+        expect(recursion.statusCode).toBe(403);
+        expect(recursion.json().code).toBe('worker_recursion_forbidden');
+        const responses = await Promise.all(Array.from({ length: 3 }, () => spawn('lead', 'lead')));
+        expect(responses.map(r => r.statusCode).sort()).toEqual([200, 200, 429]);
+        expect(responses.find(r => r.statusCode === 429)?.json().code).toBe('child_worker_limit_reached');
+        slots.shift();
+        expect((await spawn('lead', 'lead')).statusCode).toBe(200);
+        expect(callOwnerMachineRpc).not.toHaveBeenCalled();
+        expect(createSharedWorker).not.toHaveBeenCalled();
+    });
 
     it('spawns a fresh worker directly on an owner remote machine with approvedNewDirectoryCreation=false and worktree metadata', async () => {
         const { app, callOwnerMachineRpc } = makeApp();

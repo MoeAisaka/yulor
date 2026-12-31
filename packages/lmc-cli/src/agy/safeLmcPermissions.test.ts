@@ -6,6 +6,7 @@ import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplac
 import {
     isGroupSafeMcpPermissionRequest,
     isSafeChangeTitlePermissionRequest,
+    isSpecialistAuthorizedPermissionRequest,
     isSafeReadonlyLmcPermissionRequest,
 } from './AgyAcpSession';
 
@@ -159,6 +160,18 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         for (const tool of ['spawn_worker', 'lan_companion', 'publish_file', 'run_command', 'sql_execute']) {
             expect(ask(lmc(tool), new Set(['lmc']), sql), tool).toBe(false);
         }
+    });
+
+    it('only authorizes specialist memory_add when the managed route and writable grant both match', () => {
+        const ask = (tool: string, readOnlyNmem: boolean, writableNmem: boolean) => isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'nowledge-mem', ToolName: tool, Arguments: {} } },
+        }, { mode: 'read-only', allowedServers: new Set(), readOnlyNmem, writableNmem });
+        expect(ask('memory_search', true, false)).toBe(true);
+        expect(ask('memory_add', false, true)).toBe(false);
+        expect(ask('memory_add', true, false)).toBe(false);
+        expect(ask('memory_add', true, true)).toBe(true);
+        expect(ask('memory_update', true, true)).toBe(false);
+        expect(ask('sync_thread', true, true)).toBe(false);
     });
 
     it('approves nowledge-mem tool by tool, read-only, and only when the read-only route is mounted', () => {

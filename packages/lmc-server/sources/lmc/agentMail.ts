@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { db } from '@/storage/db';
 import { lmcAuth } from './auth';
+import { childSlots } from './specialists/leadPolicy';
+import { requireLeadRun } from './specialists/leadWorkers';
 import { parseRuntimeScope } from './access/runtimeScope';
 import { isConfidentialSessionTag } from './access/confidentialSession';
 import { AGENT_MAIL_RECEIPT_PROTOCOL } from 'lmc-wire';
@@ -25,7 +27,7 @@ const MAX_BODY = 128 * 1024;
 
 const bearer = (request: FastifyRequest) => request.headers.authorization?.replace(/^Bearer /, '') || '';
 
-async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null; groupBot: boolean } | null> {
+async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null; groupBot: boolean; parent?: string; peers?: string[] } | null> {
     const verified = await lmcAuth.verifyToken(bearer(request));
     if (!verified) return null;
     if (verified.kind === 'device') {
@@ -34,6 +36,13 @@ async function agentAccount(request: FastifyRequest): Promise<{ accountId: strin
     if (verified.kind === 'session') {
         const scope = parseRuntimeScope(verified.extras);
         if (!scope) return null;
+        if (scope.specialistService) {
+            const { parent } = await requireLeadRun(scope, verified.userId);
+            const peers = scope.specialistChildWorker ? [parent] : (await db.session.findMany({
+                where: { accountId: verified.userId, tag: { in: childSlots(parent) } }, select: { id: true },
+            })).map(row => row.id);
+            return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: false, parent, peers };
+        }
         return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: scope.botMode === 'group' };
     }
     return null;
@@ -50,7 +59,7 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
     app.get('/v1/lmc/agent/channel-key', async (request, reply) => {
         const auth = await agentAccount(request);
         if (!auth) return reply.code(401).send({ error: 'Device authorization is no longer valid' });
-        const key = await lmcAuth.agentChannelKey(auth.accountId);
+        const key = await lmcAuth.agentChannelKey(auth.accountId, auth.parent);
         if (!key) return reply.code(404).send({ error: 'This account has no channel key' });
         return { key, mailProtocol: AGENT_MAIL_RECEIPT_PROTOCOL };
     });
@@ -82,7 +91,7 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         if (!query.success) return reply.code(400).send({ error: 'Invalid request' });
         const includeInactive = query.data.includeInactive === '1' || query.data.includeInactive === 'true';
         const entries = await db.agentDirectoryEntry.findMany({
-            where: { accountId: auth.accountId },
+            where: { accountId: auth.accountId, ...(auth.peers ? { sessionId: { in: auth.peers } } : {}) },
             select: { sessionId: true, body: true, updatedAt: true },
             orderBy: { updatedAt: 'desc' },
             take: 200,
@@ -135,6 +144,7 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         if (auth.scopedSessionId && fromSessionId !== auth.scopedSessionId) {
             return reply.code(403).send({ error: 'Session credential cannot send mail as another session' });
         }
+        if (auth.peers && !auth.peers.includes(toSessionId)) return reply.code(403).send({ error: 'Unbound peer' });
         if (toSessionId === fromSessionId) return reply.code(400).send({ error: 'A session cannot write to itself' });
         if (!await ownSession(auth.accountId, toSessionId)) return reply.code(404).send({ error: 'Unknown recipient' });
         if (!await ownSession(auth.accountId, fromSessionId)) return reply.code(404).send({ error: 'Unknown sender' });

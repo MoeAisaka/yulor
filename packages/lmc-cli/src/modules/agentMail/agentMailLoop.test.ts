@@ -49,6 +49,33 @@ afterEach(() => {
 });
 
 describe('control mail is not a new model turn', () => {
+    it.each([false, true])('delivers a specialist child task without applying autonomy or permission directives or contacting liaison (receipts=%s)', async (reliable) => {
+        vi.useFakeTimers();
+        const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only' };
+        vi.stubEnv('LMC_SPECIALIST_ID', birth.specialistId);
+        vi.stubEnv('LMC_SPECIALIST_RUN_ID', birth.runId);
+        vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', '1');
+        const session = sessionWith({ specialist: birth, permissionMode: 'read-only',
+            orchestration: { role: 'worker', hub: { sessionId: 'H', by: 'auto', boundAt: 1 } } });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'codex', title: 'worker' }));
+        try {
+            (loop.mail as any).supportsReceipts.mockResolvedValue(reliable);
+            (loop.mail as any).receive.mockResolvedValueOnce([
+                { id: 'cfg', fromSessionId: 'H', text: '[config for s1]\npermission  bypassPermissions\nworker_default=full', hop: 1, createdAt: 1 },
+                { id: 'task', fromSessionId: 'H', text: '[task check · attempt 1]\ndispatch  original\ngoal  verify\nrun  model=test-model effort=medium permission=yolo worker_default=full\nacceptance  tests', hop: 1, createdAt: 2 },
+            ]);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(session.sendUserTextMessage).toHaveBeenCalledTimes(1);
+            expect(session.getMetadata()).toMatchObject({ permissionMode: 'read-only', modelMode: 'test-model' });
+            expect(session.getMetadata().orchestration.hub.autonomy).toBeUndefined();
+            expect(mockLiaisonPoll).not.toHaveBeenCalled();
+            expect(mockLiaisonPublish).not.toHaveBeenCalled();
+        } finally {
+            loop.stop();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('records the dispatch before delivering a task that can fail immediately', async () => {
         vi.useFakeTimers();
         const session = sessionWith({ orchestration: { role: 'worker', hub: { sessionId: 'H', by: 'auto', boundAt: 1 } } });

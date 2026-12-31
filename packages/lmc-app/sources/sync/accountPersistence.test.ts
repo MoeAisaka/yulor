@@ -62,14 +62,14 @@ it('syncs theme, personalization, and layout settings per account and migrates n
     saveLocalSettings({
         ...localSettingsDefaults,
         themePreference: 'dark',
-        chatWideMode: true,
+        chatWideMode: false,
         personalization: { ...PERSONALIZATION_PRESETS.journal },
     });
 
     // Before cloud sync writes those keys, loadSettings adopts non-default local values seamlessly
     expect(loadSettings().settings).toMatchObject({
         themePreference: 'dark',
-        chatWideMode: true,
+        chatWideMode: false,
         zenMode: false,
         personalization: PERSONALIZATION_PRESETS.journal,
     });
@@ -78,7 +78,7 @@ it('syncs theme, personalization, and layout settings per account and migrates n
     // If cloud settings already explicitly contain themePreference='light', migration preserves cloud themePreference
     const partialMigration = extractMigratedAppearanceFromLocalSettings(new Set(['themePreference']));
     expect(partialMigration).toEqual({
-        chatWideMode: true,
+        chatWideMode: false,
         personalization: PERSONALIZATION_PRESETS.journal,
     });
 
@@ -86,7 +86,7 @@ it('syncs theme, personalization, and layout settings per account and migrates n
     saveSettings({
         ...settingsDefaults,
         themePreference: 'light',
-        chatWideMode: true,
+        chatWideMode: false,
         commandPaletteEnabled: true,
         personalization: { ...PERSONALIZATION_PRESETS.scholar },
     }, 3);
@@ -95,6 +95,7 @@ it('syncs theme, personalization, and layout settings per account and migrates n
     // Switching to another account isolates appearance & personalization
     selectAccountPersistence('center-a', 'bob');
     expect(loadThemePreference()).toBe('adaptive');
+    expect(loadSettings().settings.chatWideMode).toBe(true);
     expect(loadSettings().settings.personalization).toEqual(settingsDefaults.personalization);
 
     // Switching back restores alice's account-synced appearance & personalization
@@ -105,7 +106,7 @@ it('syncs theme, personalization, and layout settings per account and migrates n
     expect(loadInitialPersonalization()).toEqual(PERSONALIZATION_PRESETS.terminal);
     expect(loadSettings().settings).toMatchObject({
         themePreference: 'light',
-        chatWideMode: true,
+        chatWideMode: false,
         commandPaletteEnabled: true,
         personalization: PERSONALIZATION_PRESETS.scholar,
     });

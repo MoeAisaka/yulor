@@ -167,6 +167,9 @@ describe('leaderboard axes and crystal purity', () => {
         };
         expect(axisMetric(e, 'focus').raw).toBe(16);
         expect(axisMetric(e, 'throughput').raw).toBe(9);
+        e.parts.usage.parallelPoints = 20;
+        expect(axisMetric(e, 'throughput').raw).toBe(29);
+        delete e.parts.usage.parallelPoints;
         expect(axisMetric(e, 'reach')).toMatchObject({ raw: 2, score: 67, qualified: true });
         expect(axisMetric(e, 'crystals').raw).toBe(40);
         expect(axisMetric(e, 'purity').raw).toBeCloseTo(computeCrystalPurity({ businessMemories: 10, totalMemories: 13 }), 4);

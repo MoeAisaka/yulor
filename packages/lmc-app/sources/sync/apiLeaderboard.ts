@@ -26,6 +26,9 @@ export interface UsageScoreInput {
     requests: number;
     totalTokens: number;
     activeChannels: number;
+    /** Days with work in several sessions at once, and the 15-minute windows of it that count. Absent on older servers. */
+    parallelWorkDays?: number;
+    parallelSlots?: number;
 }
 export interface UsageScoreParts {
     activeDays: number;
@@ -33,6 +36,14 @@ export interface UsageScoreParts {
     requests: number;
     tokens: number;
     channels: number;
+    parallelPoints?: number;
+}
+/** How work in several sessions at once is counted. */
+export interface ParallelWorkRules {
+    windowMinutes: number;
+    pointsPerSlot: number;
+    dailyCap: number;
+    periodCap: number;
 }
 export interface KnowledgeScoreInput {
     businessMemories: number;
@@ -143,6 +154,8 @@ export interface LeaderboardResponse {
     me: LeaderboardEntryView | null;
     axisCounts?: Record<LeaderboardAxisKey, number>;
     axisLeaders?: Record<LeaderboardAxisKey, LeaderboardAxisLeader | null>;
+    /** Absent on servers that do not count parallel work. */
+    rules?: { parallelWork?: ParallelWorkRules };
     /** v3: epoch ms of the next local Monday 00:00. */
     nextSettlementAt?: number;
     /** True when the signed-in full admin is excluded from rankings by community config. */
@@ -315,7 +328,7 @@ function fallbackAxisRaw(entry: LeaderboardEntryView, axis: LeaderboardAxisKey):
     const parts = entry.parts;
     switch (axis) {
         case 'focus': return finiteNonNegative(parts?.usage?.activeDays) + finiteNonNegative(parts?.usage?.activeHours);
-        case 'throughput': return finiteNonNegative(parts?.usage?.requests) + finiteNonNegative(parts?.usage?.tokens);
+        case 'throughput': return finiteNonNegative(parts?.usage?.requests) + finiteNonNegative(parts?.usage?.tokens) + finiteNonNegative(parts?.usage?.parallelPoints);
         case 'reach': return Math.min(3, finiteNonNegative(entry.inputs?.usage?.activeChannels));
         case 'crystals': return finiteNonNegative(parts?.knowledge?.businessMemories) + finiteNonNegative(parts?.knowledge?.sharedAll);
         case 'purity': return entryCrystalPurity(entry);

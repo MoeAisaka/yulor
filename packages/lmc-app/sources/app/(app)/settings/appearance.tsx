@@ -210,7 +210,7 @@ export default function AppearanceSettingsScreen(props?: { onCloseSettings?: () 
                             onReset={() => {
                                 sync.applySettings({
                                     personalization: { ...personalizationDefaults },
-                                    chatWideMode: false,
+                                    chatWideMode: true,
                                     zenMode: false,
                                     userMessageBubbleColor: settingsDefaults.userMessageBubbleColor,
                                     showUserMessageAvatar: settingsDefaults.showUserMessageAvatar,

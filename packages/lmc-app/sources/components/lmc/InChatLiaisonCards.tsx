@@ -19,6 +19,7 @@ import {
     useLiaisonStore,
     type LiaisonRequest,
 } from '@/sync/apiLiaison';
+import { getColleagueNameDirectory, prefetchCollaborationMentions, resolveColleagueDisplayName, subscribeCollaborationMentions } from '@/sync/collaborationMentionStore';
 import { useAllSessions, useSession, useSetting } from '@/sync/storage';
 import { getDateLocale, t } from '@/text';
 import {
@@ -66,9 +67,17 @@ function InlinePersonAvatar({ name, avatarUrl, size = 18 }: { name: string; avat
     );
 }
 
-function dividerView(item: LiaisonTranscriptItem): { label: string; body: string; context: string | null; source: string | null } {
+/** The colleague's own name, also in chats that were written with a sign-in name. */
+function useColleagueName(raw: string): string {
+    const colleagues = React.useSyncExternalStore(subscribeCollaborationMentions, getColleagueNameDirectory, getColleagueNameDirectory);
+    const unknown = colleagues.length === 0;
+    React.useEffect(() => { if (raw && unknown) prefetchCollaborationMentions(); }, [raw, unknown]);
+    return React.useMemo(() => resolveColleagueDisplayName(raw, colleagues), [raw, colleagues]);
+}
+
+function dividerView(item: LiaisonTranscriptItem, colleague: string): { label: string; body: string; context: string | null; source: string | null } {
     // The department waits inside, so that on a phone the line still says whether this is a question or a reply.
-    const name = item.colleague.replace(/\s+\([^()]*\)$/, '') || t('lmc.liaison.policyTitle');
+    const name = colleague.replace(/\s+\([^()]*\)$/, '') || t('lmc.liaison.policyTitle');
     if (item.kind === 'inbound') {
         return {
             label: t(item.mode === 'readonly_query' ? 'lmc.liaison.questionFrom' : 'lmc.liaison.requestFrom', { name }),
@@ -91,7 +100,8 @@ export const InChatLiaisonDivider = React.memo(function InChatLiaisonDivider({ i
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const tones = quietPillTones(theme);
-    const { label, body, context, source } = dividerView(item);
+    const colleague = useColleagueName(item.colleague);
+    const { label, body, context, source } = dividerView(item, colleague);
     const date = new Date(createdAt);
     const time = Number.isFinite(date.getTime()) ? date.toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : null;
     const ink = caption(tones.mute);
@@ -135,7 +145,7 @@ export const InChatLiaisonDivider = React.memo(function InChatLiaisonDivider({ i
                                 <LiaisonReportButtons fields={[body, context]} testIDPrefix="liaison-divider" />
                             </View>
                         ) : null}
-                        {item.colleague || source ? <Text testID="liaison-divider-source" style={ink}>{[item.colleague, source].filter(Boolean).join(' · ')}</Text> : null}
+                        {colleague || source ? <Text testID="liaison-divider-source" style={ink}>{[colleague, source].filter(Boolean).join(' · ')}</Text> : null}
                     </View>
                     <MessageCopyButton compact text={copy} style={{ alignSelf: 'flex-start' }} />
                 </View>
@@ -170,8 +180,10 @@ export const InChatLiaisonCallCard = React.memo(function InChatLiaisonCallCard({
     const status = request?.status ?? call.status;
     const failed = !status && !running && Boolean(call.errorText);
     const waiting = isLiaisonOpen(status);
-    const name = request?.toDisplayName ?? call.toDisplayName;
-    const department = request?.toDepartment ?? call.toDepartment;
+    const resolvedTo = useColleagueName(request?.toDisplayName ?? call.toDisplayName ?? '');
+    const deptMatch = resolvedTo.match(/\s+\(([^()]+)\)$/);
+    const name = (deptMatch ? resolvedTo.slice(0, deptMatch.index) : resolvedTo) || null;
+    const department = request?.toDepartment ?? call.toDepartment ?? deptMatch?.[1] ?? null;
     const answer = request?.answer ?? call.answer;
     const subject = call.subject || request?.subject || '';
     const question = call.question || request?.question || '';

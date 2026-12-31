@@ -42,6 +42,22 @@ describe('orchestration tools', () => {
     const taskArgs = { ...contract, sessionId: 'W', id: 'bounded', goal: 'fix', acceptance: 'test passes' };
     const hub = () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', by: 'auto', boundAt: 1 }, { sessionId: 'W2', by: 'auto', boundAt: 1 }] } } as Metadata);
 
+    it('routes even local specialist children through the center, without daemon, relay, wake or autonomy grants', async () => {
+        const args = { duty: 'checks', agent: 'codex' as const, model: 'test-model', effort: 'medium' };
+        const spawnRemote = vi.fn(async () => ({ success: true, sessionId: 'W' }));
+        const p = port({} as Metadata, { specialistLead: true, spawnRemote, listPeers: async () => [] });
+        expect((await spawnWorker(p, args)).isError).toBe(false);
+        expect(p.spawnLocal).not.toHaveBeenCalled();
+        expect(spawnRemote).toHaveBeenCalledWith(expect.objectContaining({ hubSessionId: 'SELF', machine: 'M1' }));
+        expect((await assignTask(p, taskArgs)).isError).toBe(false);
+        expect(p.mails).toHaveLength(1);
+        expect(p.mails[0].text).not.toContain('worker_default=full');
+        const denied = port({} as Metadata, { specialistLead: true,
+            spawnRemote: async () => ({ success: false, fallbackToAppRelay: true, error: 'denied' }) });
+        expect((await spawnWorker(denied, args)).isError).toBe(true);
+        expect(denied.metadataNow().orchestration).toBeUndefined();
+    });
+
     it('rejects an expired migrated task and a same-attempt ownership conflict at the actual dispatch gate', async () => {
         const entry = { worker: 'W', attempt: 1, deadline: 500, budgetMinutes: 10, dispatch: 'original', state: 'dispatched' as const };
         const expired = port({ ...hub(), delegationLedger: mergeDelegationLedgers(undefined, { bounded: entry }) });
@@ -730,6 +746,21 @@ describe('await_report and queued report cleanup', () => {
         expect(res.text).toContain('Report arrived for t1 (attempt 1, blocked)');
         expect(res.text).toContain('CUA pipe failed');
         expect(consumed).toEqual([['t1', 1, 'disp-1']]);
+    });
+
+    it('limits a lead to explicit verdicts even for build reports', async () => {
+        const { reviewReport } = await import('./tools');
+        const p = port(
+            { orchestration: { role: 'hub', workers: [{ sessionId: 'W1', boundAt: 1, by: 'auto' }], board: [{ id: 't1', stage: 'build', title: 'x', state: 'reported', attempt: 1, dispatchId: 'disp-9', counterpart: 'W1', firstAt: 1, updatedAt: 2 }] } } as unknown as Metadata,
+            { specialistLead: true, confinedRoot: '/nonexistent' },
+        );
+        expect((await reviewReport(p, { id: 't1' })).isError).toBe(true);
+        for (const extra of [{ run: ['echo test'] }, { branch: 'main' }, { repo: '/tmp' }, { base: 'main' }]) {
+            expect((await reviewReport(p, { id: 't1', verdict: 'accepted', ...extra })).isError).toBe(true);
+        }
+        const result = await reviewReport(p, { id: 't1', verdict: 'accepted' });
+        expect(result.isError).toBe(false);
+        expect(result.text).toContain('automatic checks skipped');
     });
 
     it('consumes any lingering queued worker report when review_report runs mid-turn', async () => {

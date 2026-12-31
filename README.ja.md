@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.226` マイルストーン新機能（`Agent 1.2.368`）**：**デジタル専任のアクセス階層管理・フレームレス社員証・読取専用MCP拡充**（公開/専属アクセス階層を名簿・稼働一覧・`@` メンション・閲覧室に統一適用、サーバー永続化の連番 `NO.0001` ID、外枠なしのフロート社員証モーダルとカード下部ディスパッチ、SQL コスト見積り・検証済 SQL・メタデータ・Figma REST・DevOps の監査済読取専用 MCP 許可リスト拡充と `server/tool` 拒否ログ強化）、**ゼロ依存読取専用 Figma REST MCP と Bridge `create_page`**（トークン分離 LRU キャッシュと SSRF 保護を備えたコンテナ化 Figma REST MCP、個人/チーム Figma の明確な命名分離、Bridge への `create_page` と `figma.new` ガイド追加）、**共有ホスト保護と大容量テキスト OOM 防止プレビュー**（共有 Linux での本人 Plan ディレクトリ `--ro-bind` 読取専用プレビュー、2 MiB 分割読込と 100 MiB 超向け 256 KiB `prefixOnly` プレビュー・単一 fd 8 MiB 制限、`preview_start`/`preview_inspect` の割当 localhost ポート固定とプロキシ/全NIC待機遮断、`internal_app` のプロキシポート制限）、**フェデレーション利用統計の無痕統合と Codex クォータ自動適応**（`__specialist__*` を人数分母から除外、純数値フェデレーション統合と Codex `7d`/`5h` コンパクト表示）、および **DingTalk グループ FIFO キューと UI 改善**（グループ別 FIFO キューと再認可、引用コンテキスト補完、`/marketplace` 統一遷移、カプセル型メンバーバッジ、メニュー整理）。
+> **`v2.10.229` · `Agent 1.2.369`** — Cyber HR と一緒に自分専用のデジタル担当者を作成し、部署内で共有したり、チーム全体への公開を申請したりできます。マーケットプレイスで担当者を探し、入力欄の上に固定できます。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

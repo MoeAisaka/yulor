@@ -38,6 +38,7 @@ import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { loadAccountAudienceContext } from './marketplace/audienceContext';
 import { registerMarketplaceRoutes } from './marketplace/routes';
+import { loadParallelEvents } from './leaderboard/parallelEvents';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
 import { registerHonorRoutes } from './honors/routes';
 import { createLeaderboardUsageBucketLoader, setLeaderboardUsageCacheInvalidator } from './leaderboard/usageBucketLoader';
@@ -83,7 +84,7 @@ import {
     type UnifiedNotifierDeps,
 } from './notifications/service';
 import { AccessError, canExecuteMachine, canExecuteMachineEngine } from './access/policy';
-import { parseRuntimeScope } from './access/runtimeScope';
+import { parseRuntimeScope, type RuntimeScope } from './access/runtimeScope';
 import { hasOnlineMachineRpc, ownerMachineRpcTarget, ownerSessionRpcTarget, sharedMachineTarget } from './access/execution';
 import { decryptResourceJson, encryptResourceJson } from './access/resourceCrypto';
 import { registerHostNetworkRoutes } from './hostNetworkRoutes';
@@ -120,11 +121,17 @@ import {
     notifySpecialistApprovalRequired,
     notifySpecialistRunFinished,
 } from './notifications/service';
-import { registerSpecialistRoutes } from './specialists/routes';
+import { cleanupChildWorkers, retireChildWorker, stopSpecialistSession } from './specialists/workerCleanup';
+import { canMintLead, requireLeadRun } from './specialists/leadWorkers';
+import { canUseChildMachine, childSlots, reserveChildSlot } from './specialists/leadPolicy';
+import { registerSpecialistRoutes, type SpecialistRouteDeps } from './specialists/routes';
+import { isOwnerExclusiveSpecialist, SPECIALIST_EFFORTS } from './specialists/types';
+import { resolveSpecialistMemoryGrant } from './specialists/memoryPolicy';
 import { isSpecialistVisibleToAccount, specialistStore } from './specialists/store';
 import {
     ensureSpecialistServiceAccount,
     isSpecialistServiceUsername,
+    specialistServiceUsername,
     syncSpecialistServiceAccountProfile,
     withHumanAccountWhere,
 } from './specialists/serviceAccount';
@@ -195,6 +202,13 @@ function checkRateBucket(
     map.set(key, bucket);
     return true;
 }
+// Specialist-only RPC fields are validated separately from the general shared-runtime wire contract.
+const specialistRuntimeSchema = SharedRuntimeSchema.extend({
+    isHrSpecialist: z.literal(true).optional(),
+    allowChildWorkers: z.literal(true).optional(),
+    specialistChildWorker: z.literal(true).optional(),
+    parentSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+});
 const keySchema=z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 const requestSchema=z.object({publicKey:keySchema,pollSecret:z.string().regex(/^[A-Za-z0-9_-]{43}$/),supportsV2:z.boolean().optional()});
 const cookieTokens=(request:FastifyRequest)=>readSessionCookies(request.headers.cookie);
@@ -1312,6 +1326,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerMarketplaceRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
+        resolveSpecialistMemory: (accountId, scope) => resolveSpecialistMemoryGrant(accountId, scope, async id => {
+            const [identity, departments] = await Promise.all([
+                loadMarketplaceAccountIdentity(id), resolveAccountDepartments([id]).catch(() => null),
+            ]);
+            if (!identity || identity.dingtalkOffboarded || isSpecialistServiceUsername(identity.username)
+                || memberPolicyStore.isApprovalPending(id)) return null;
+            return { username: memberPolicyStore.resolveRuntimeUsername(id, identity.username), topDeptId: departments?.get(id)?.topDeptId };
+        }),
         resolveSpecialistAllowedItemIds: (specialistId?: string, runId?: string) => {
             if (runId) {
                 const run = specialistStore.getRun(runId);
@@ -1356,6 +1378,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         name: s.name,
                         role: s.role,
                         duty: s.duty,
+                        ...(s.isHrSpecialist ? { isHrSpecialist: true } : {}),
                     }));
             } catch {
                 return [];
@@ -1581,6 +1604,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         loadAccountRole: loadHonorAccountRole,
         listMembers: listTeamBoardMembers,
         loadUsageEvents: (window) => leaderboardUsageLoader.loadWindow(window),
+        loadParallelEvents: (window, memberAccountIds) => loadParallelEvents(db, window, memberAccountIds),
         loadDingtalkAuditEvents: async (window) => {
             const rows = await db.lmcAccessAudit.findMany({
                 where: {
@@ -2811,6 +2835,29 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
     });
     registerOrchestrationSpawnRoutes(app, {
+        spawnSpecialistChild: async (scope, accountId, input) => {
+            const { spec, run } = await requireLeadRun(scope, accountId);
+            const effort = SPECIALIST_EFFORTS.find(value => value === input.effort);
+            if (!effort || !/^[\w-]{1,191}$/.test(input.machine) || input.worktreeBranch
+                || (input.isolation === 'worktree' && !spec.execution.useWorktree)
+                || (input.permissionMode && !['default', 'read-only', 'plan'].includes(input.permissionMode))) {
+                throw new AccessError(400, 'invalid_child_options', '请使用设备 ID、支持的思考等级和受限权限模式');
+            }
+            // Never forward caller-supplied directories, native identities, permissions or credentials.
+            const execution = {
+                ...spec.execution, machineId: input.machine, agent: input.agent, model: input.model, effort,
+                permissionMode: run.executionSnapshot!.permissionMode === 'read-only' || spec.execution.permissionMode === 'read-only'
+                    || input.permissionMode === 'read-only' || input.permissionMode === 'plan' ? 'read-only' as const : 'default' as const,
+                allowedMarketplaceItemIds: run.executionSnapshot!.allowedMarketplaceItemIds,
+                allowChildWorkers: false,
+            };
+            const result = await specialistRunner.dispatchSpecialistSession({
+                specialist: { ...spec, execution }, run, title: input.title, prompt: '', parentScope: scope,
+            });
+            if (!result.ok) throw new AccessError(409, 'child_spawn_failed', result.error);
+            return { type: 'success', sessionId: result.sessionId, machineId: input.machine,
+                machineName: input.machine, resumed: false, directory: execution.directory };
+        },
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
@@ -4370,7 +4417,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         log: (message: string) => console.warn(message),
     });
     liaisonDecisionBridge = liaisonRoutesHandle.applyOwnerDecision;
-    const { scheduler: specialistScheduler, applyDecision: applySpecialistDecision } = registerSpecialistRoutes(app, {
+    const specialistRunner: SpecialistRouteDeps & {
+        dispatchSpecialistSession: (input: Parameters<SpecialistRouteDeps['dispatchSpecialistSession']>[0] & {
+            parentScope?: RuntimeScope;
+        }) => ReturnType<SpecialistRouteDeps['dispatchSpecialistSession']>;
+        stopSpecialistSession: NonNullable<SpecialistRouteDeps['stopSpecialistSession']>;
+    } = {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
         loadAccount: async (userId: string) => {
@@ -4386,10 +4438,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             return {
                 id: acct.id,
                 role: (multiAccountEnabled() ? acct.role : 'admin') as AccountRole,
+                storedRole: acct.role as AccountRole,
+                username: acct.username,
                 enabled: acct.enabled,
                 displayName: memberPolicyStore.getAdminNote(acct.id)?.trim() || fullName || acct.username?.trim() || acct.id.slice(0, 8),
             };
         },
+        resolveOwnerDepartmentId: async id => (await resolveAccountDepartments([id])).get(id)?.topDeptId ?? null,
         loadAudienceContext: (accountId: string) => loadAccountAudienceContext(accountId),
         ownsSession: async (accountId: string, sessionId: string) => {
             const row = await db.session.findFirst({ where: { id: sessionId, accountId }, select: { id: true } });
@@ -4512,17 +4567,183 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 .map((it) => ({ id: it.id, name: it.name, kind: it.kind }));
             return { machines, members, departments, marketplaceItems };
         },
+        listCreatorOptions: async (actor) => {
+            const isAdmin = actor.role === 'admin';
+            const canReviewPublish = isAdmin || actor.role === 'co_admin';
+            const effectivePolicy = resolveEffectiveMemberPolicy(actor.id, actor.role);
+            const clusterEnabled = isAdmin || effectivePolicy.clusterAccess.enabled === true;
+            const poolAccess = !isAdmin && clusterEnabled
+                ? await resolveAccountClusterPoolAccess(actor.id, actor.role) : null;
+            const [personalRows, clusterRows, accountRows, knownDepts, audienceCtx] = await Promise.all([
+                isAdmin
+                    ? Promise.resolve([])
+                    : db.machine.findMany({
+                        where: { accountId: actor.id },
+                        select: { id: true, accountId: true, active: true, metadata: true, dataEncryptionKey: true },
+                        orderBy: { updatedAt: 'desc' },
+                        take: 20,
+                    }),
+                clusterEnabled
+                    ? db.machine.findMany({
+                        ...(multiAccountEnabled() ? { where: { account: { role: 'admin', enabled: true } } } : {}),
+                        select: { id: true, accountId: true, active: true, metadata: true, dataEncryptionKey: true },
+                        orderBy: { updatedAt: 'desc' },
+                        take: 60,
+                    })
+                    : Promise.resolve([]),
+                db.account.findMany({
+                    where: withHumanAccountWhere({ enabled: true }),
+                    select: { id: true, username: true, firstName: true, lastName: true },
+                    orderBy: { createdAt: 'asc' },
+                    take: 300,
+                }),
+                listKnownDepartments().catch(() => []),
+                isAdmin ? Promise.resolve(null) : loadAccountAudienceContext(actor.id).catch(() => null),
+            ]);
+            const deptsByAcct = await resolveAccountDepartments(accountRows.map((a) => a.id)).catch(() => null);
+            const ownDeptInfo = deptsByAcct?.get(actor.id) ?? null;
+            const ownDepartment = ownDeptInfo?.topDeptId && ownDeptInfo.topDeptName
+                ? { id: ownDeptInfo.topDeptId, name: ownDeptInfo.topDeptName }
+                : null;
+
+            const describeMachineRow = async (
+                m: { id: string; accountId: string; active: boolean; metadata: string; dataEncryptionKey: Uint8Array | null },
+                ownership: 'personal' | 'cluster',
+            ) => {
+                let name = m.id.slice(0, 12);
+                let defaultDirectory = '';
+                const agents: Array<'claude' | 'codex' | 'agy'> = [];
+                if (m.dataEncryptionKey) {
+                    try {
+                        const meta = await db.$transaction((tx) =>
+                            lmcAuth.withResourceKey(
+                                tx,
+                                { accountId: m.accountId, ownerKey: m.dataEncryptionKey!, keyMode: 'sealed' },
+                                (key) => decryptResourceJson(key, m.metadata),
+                            ),
+                        ) as Record<string, unknown> | null;
+                        if (typeof meta?.displayName === 'string' && meta.displayName.trim()) name = meta.displayName.trim();
+                        else if (typeof meta?.host === 'string' && meta.host.trim()) name = meta.host.trim();
+                        if (typeof meta?.defaultWorkspaceDir === 'string' && meta.defaultWorkspaceDir.trim()) {
+                            defaultDirectory = meta.defaultWorkspaceDir.trim();
+                        } else if (typeof meta?.homeDir === 'string' && meta.homeDir.trim()) {
+                            defaultDirectory = meta.homeDir.trim();
+                        }
+                        const avail = meta?.cliAvailability as Record<string, unknown> | undefined;
+                        if (avail && typeof avail === 'object') {
+                            if (avail.agy) agents.push('agy');
+                            if (avail.claude) agents.push('claude');
+                            if (avail.codex) agents.push('codex');
+                        }
+                    } catch { /* ignore */ }
+                }
+                const online = m.active === true || await hasOnlineMachineRpc(m.accountId, m.id, 'specialist-dispatch').catch(() => false);
+                const detectedAgents = agents.length > 0 ? agents : (['agy', 'claude', 'codex'] as Array<'claude' | 'codex' | 'agy'>);
+                const granted = ownership === 'cluster' && !isAdmin
+                    ? await db.$transaction(tx => resolveClusterMachineEngines(tx, { ...actor, enabled: true }, m, { poolAccess }))
+                    : detectedAgents;
+                const effectiveAgents = detectedAgents.filter(ag => granted?.includes(ag));
+                return {
+                    id: m.id,
+                    name,
+                    online,
+                    defaultDirectory,
+                    agents: effectiveAgents,
+                    ownership,
+                    lockDirectory: ownership === 'cluster' && !isAdmin,
+                };
+            };
+
+            const personalMachines = await Promise.all(personalRows.map((m) => describeMachineRow(m, 'personal')));
+            const clusterMachines = (await Promise.all(clusterRows
+                .filter(m => isAdmin || clusterStore.getMachineMode(m.id) === 'cluster')
+                .map((m) => describeMachineRow(m, 'cluster'))))
+                .filter((m) => isAdmin || m.agents.length > 0);
+            const seenMachineIds = new Set<string>();
+            const machines = [...personalMachines, ...clusterMachines].filter((m) => {
+                if (seenMachineIds.has(m.id)) return false;
+                seenMachineIds.add(m.id);
+                return true;
+            });
+
+            const members = accountRows
+                .filter((a) => isAdmin || (ownDepartment !== null && deptsByAcct?.get(a.id)?.topDeptId === ownDepartment.id))
+                .map((a) => {
+                    const full = [a.firstName, a.lastName]
+                        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                        .join(' ')
+                        .trim();
+                    return {
+                        id: a.id,
+                        displayName: memberPolicyStore.getAdminNote(a.id)?.trim() || full || a.username?.trim() || a.id.slice(0, 8),
+                        department: deptsByAcct?.get(a.id)?.topDeptName ?? null,
+                    };
+                });
+            const departments = isAdmin
+                ? knownDepts.map((d) => ({ id: d.deptId, name: d.name }))
+                : (ownDepartment ? [ownDepartment] : []);
+            // The service allowlist can activate an item independently of subscriptions.
+            // Restrict it to visible team items without a disabled policy or a missing grant.
+            const marketplaceItems = marketplaceStore.getView(actor.id, actor.role, audienceCtx).items
+                .filter(it => (it.scope === 'team' || it.id === 'nowledge-mem' || it.id === 'lmc')
+                    && it.policy !== 'disabled' && it.lockReason !== 'admin_grant_required'
+                    && !(it.locked && !it.enabled) && (isAdmin || it.audienceMatched !== false))
+                .map((it) => ({ id: it.id, name: it.name, kind: it.kind }));
+            return { isAdmin, canReviewPublish, ownDepartment, machines, members, departments, marketplaceItems };
+        },
+        listReviewerAccountIds: async () => {
+            const rows = await db.account.findMany({
+                where: withHumanAccountWhere({ enabled: true, role: { in: ['admin', 'co_admin'] } }),
+                select: { id: true },
+                take: 50,
+            });
+            return rows.map((r) => r.id);
+        },
+        onPublishReviewRequested: async ({ specialist, requesterName, recipientAccountIds }) => {
+            if (recipientAccountIds.length === 0) return;
+            notificationInboxStore.appendMany(recipientAccountIds.map((rid) => ({
+                accountId: rid,
+                kind: 'specialist_approval' as const,
+                title: `数字员工公开申请待审批：${specialist.name}`,
+                body: `${requesterName} 申请将数字员工「${specialist.name}（${specialist.role}）」设为全员公开，请前往能力市场 → 数字员工或自动化中心审批。`,
+                statusBadge: '待审批',
+                target: { type: 'specialist' as const, id: specialist.id },
+            })));
+            notifyInboxChanged(recipientAccountIds);
+        },
+        onPublishReviewResolved: async ({ specialist, decision, reviewerName, note }) => {
+            const approved = decision === 'approve';
+            notificationInboxStore.appendMany([{
+                accountId: specialist.ownerAccountId,
+                kind: 'specialist_approval' as const,
+                title: approved
+                    ? `数字员工「${specialist.name}」已获准全员公开`
+                    : `数字员工「${specialist.name}」全员公开申请已退回`,
+                body: `${reviewerName}${approved ? '已批准全员公开' : '已退回全员公开申请'}${note ? `：${note}` : '。'}`,
+                statusBadge: approved ? '已公开' : '已退回',
+                target: { type: 'specialist' as const, id: specialist.id },
+            }]);
+            notifyInboxChanged([specialist.ownerAccountId]);
+        },
         ensureServiceAccount: async (specialist) => ensureSpecialistServiceAccount(specialist),
         syncServiceAccount: async (specialist) => syncSpecialistServiceAccountProfile(specialist),
         resolveAllowedItemServerNames: (itemIds) => marketplaceStore.resolveMcpServerNames(itemIds),
-        dispatchSpecialistSession: async ({ specialist, run, prompt, title, onSessionPrepared }) => {
+        dispatchSpecialistSession: async ({
+            specialist, run, prompt, title, onSessionPrepared, parentScope,
+        }: Parameters<SpecialistRouteDeps['dispatchSpecialistSession']>[0] & { parentScope?: RuntimeScope }) => {
             const machine = await db.machine.findUnique({
                 where: { id: specialist.execution.machineId },
                 include: { account: { select: { role: true, enabled: true } } },
             });
             if (!machine) return { ok: false, error: '目标执行宿主机不存在' };
-            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
-                return { ok: false, error: '数字专员仅允许调度到主管理员纳管的执行宿主机' };
+            if (parentScope && !canUseChildMachine(machine, machine.id, specialist.ownerAccountId, parentScope.machineId)) {
+                throw new AccessError(403, 'child_machine_forbidden', '目标设备未获专员负责人授权');
+            }
+            const allowedPersonalOwnerMachine = machine.account?.enabled === true
+                && machine.accountId === specialist.ownerAccountId
+                && isOwnerExclusiveSpecialist(specialist);
+            if (multiAccountEnabled() && (!machine.account?.enabled || (machine.account.role !== 'admin' && !allowedPersonalOwnerMachine))) {
+                return { ok: false, error: '数字专员仅允许调度到主管理员纳管的集群宿主机，或负责人本人的专属个人设备' };
             }
             if (!machine.dataEncryptionKey) return { ok: false, error: '目标执行宿主机密钥版本较旧' };
             let target;
@@ -4533,7 +4754,15 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
 
             // Provision (or reconcile) dedicated non-human service account owning this specialist's sessions.
-            const svc = await ensureSpecialistServiceAccount(specialist);
+            if ((parentScope || specialist.execution.allowChildWorkers) && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-worker-dispatch')) {
+                return { ok: false, error: '目标设备需升级 Agent 后才能接收专员执行节点' };
+            }
+            if (parentScope && !specialist.serviceAccountId) {
+                throw new AccessError(403, 'specialist_session_revoked', '专员账号绑定已失效');
+            }
+            const svc = parentScope
+                ? { accountId: specialist.serviceAccountId!, username: specialistServiceUsername(specialist.id) }
+                : await ensureSpecialistServiceAccount(specialist);
             if (specialist.serviceAccountId !== svc.accountId) {
                 try {
                     specialistStore.setSpecialistServiceAccountId(specialist.id, svc.accountId);
@@ -4559,6 +4788,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             let createdSessionId: string | null = null;
             let mintedSessionToken: string | null = null;
             let specialistRuntime: z.infer<typeof SharedRuntimeSchema>;
+            const cleanupFailedSession = async () => {
+                if (mintedSessionToken) await lmcAuth.invalidateToken(mintedSessionToken).catch(() => {});
+                if (createdSessionId) {
+                    if (parentScope) {
+                        await retireChildWorker(svc.accountId, parentScope.sessionId, createdSessionId, machine.id);
+                    } else {
+                        specialistStore.clearPreboundRunSession(run.id, createdSessionId);
+                        await cleanupChildWorkers(createdSessionId).catch(() => {});
+                    }
+                    await db.lmcResourcePolicy.deleteMany({ where: { kind: 'session', resourceId: createdSessionId } }).catch(() => {});
+                    await db.session.deleteMany({ where: { id: createdSessionId, accountId: svc.accountId, seq: 0 } }).catch(() => {});
+                }
+            };
+
             try {
                 const initialMetadata: Record<string, unknown> = {
                     path: specialist.execution.directory,
@@ -4566,6 +4809,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     machineId: machine.id,
                     name: title,
                     flavor: specialist.execution.agent,
+                    ...(parentScope ? { orchestration: {
+                        role: 'worker', hub: { sessionId: parentScope.sessionId, boundAt: Date.now(), by: 'auto' },
+                    } } : {}),
                     specialist: {
                         specialistId: specialist.id,
                         runId: run.id,
@@ -4577,11 +4823,29 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     },
                 };
                 const prepared = await accessTransaction(async (tx) => {
+                    let tag = `specialist:${run.id}`;
+                    if (parentScope) {
+                        const current = await requireLeadRun(parentScope, svc.accountId, tx);
+                        const host = await tx.machine.findUnique({ where: { id: machine.id },
+                            select: { accountId: true, account: { select: { role: true, enabled: true } } } });
+                        if (current.spec.ownerAccountId !== specialist.ownerAccountId || current.spec.execution.directory !== specialist.execution.directory
+                            || host?.accountId !== machine.accountId
+                            || !canUseChildMachine(host, machine.id, current.spec.ownerAccountId, parentScope.machineId)) {
+                            throw new AccessError(403, 'child_machine_forbidden', '执行环境授权已变更');
+                        }
+                        const occupied = await tx.session.findMany({
+                            where: { accountId: svc.accountId, tag: { in: childSlots(parentScope.sessionId) } }, select: { tag: true },
+                        });
+                        tag = reserveChildSlot(parentScope.sessionId, occupied.map(row => row.tag));
+                    }
+                    const delegation = parentScope
+                        ? { specialistChildWorker: true as const, parentSessionId: parentScope.sessionId }
+                        : await canMintLead(specialist, run, tx) ? { allowChildWorkers: true as const } : {};
                     const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, svc.accountId, sessionKey));
                     const session = await tx.session.create({
                         data: {
                             accountId: svc.accountId,
-                            tag: `specialist:${run.id}`,
+                            tag,
                             metadata: encryptResourceJson(sessionKey, initialMetadata),
                             metadataVersion: 1,
                             dataEncryptionKey: ownerWrappedKey,
@@ -4590,8 +4854,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     });
 
                     // Collect authorized read-only human viewers (owner, approvers, requester, enabled admins)
-                    const viewerIds = new Set<string>([specialist.ownerAccountId, ...specialist.approverAccountIds]);
-                    if (run.triggeredByAccountId) viewerIds.add(run.triggeredByAccountId);
+                    const viewerIds = new Set<string>(parentScope ? [specialist.ownerAccountId] : [specialist.ownerAccountId, ...specialist.approverAccountIds]);
+                    if (!parentScope && run.triggeredByAccountId) viewerIds.add(run.triggeredByAccountId);
                     const admins = await tx.account.findMany({
                         where: withHumanAccountWhere({ enabled: true, role: 'admin' }),
                         select: { id: true },
@@ -4640,16 +4904,20 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     }
 
                     const token = await lmcAuth.createSessionToken(tx, svc.accountId, session.id, machine.id, {
+                        ...delegation,
                         specialistService: true,
                         specialistId: specialist.id,
                         specialistRunId: run.id,
                     });
                     const publicKey = await lmcAuth.resourcePublicKey(tx, svc.accountId);
-                    return { sessionId: session.id, token, publicKey };
+                    return { sessionId: session.id, token, publicKey, delegation };
                 });
                 createdSessionId = prepared.sessionId;
                 mintedSessionToken = prepared.token;
-                specialistRuntime = SharedRuntimeSchema.parse({
+                specialistRuntime = specialistRuntimeSchema.parse({
+                    ...prepared.delegation,
+                    ...(!parentScope && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
+                        && run.triggerKind === 'manual' && run.triggeredByAccountId ? { isHrSpecialist: true } : {}),
                     sessionId: prepared.sessionId,
                     accountId: svc.accountId,
                     accountUsername: svc.username,
@@ -4668,25 +4936,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     specialistId: specialist.id,
                     specialistRunId: run.id,
                 });
+            } catch (error) {
+                await cleanupFailedSession();
+                throw error;
             } finally {
                 sessionKey.fill(0);
             }
 
-            const cleanupFailedSession = async () => {
-                if (mintedSessionToken) {
-                    await lmcAuth.invalidateToken(mintedSessionToken).catch(() => {});
-                }
-                if (createdSessionId) {
-                    specialistStore.clearPreboundRunSession(run.id, createdSessionId);
-                    await db.lmcResourcePolicy.deleteMany({ where: { kind: 'session', resourceId: createdSessionId } }).catch(() => {});
-                    await db.session.deleteMany({ where: { id: createdSessionId, seq: 0 } }).catch(() => {});
-                }
-            };
-
             // Pre-bind run.sessionId BEFORE emitting dispatch RPC so startup /runtime/:id/start & /authorize succeed.
-            const prebound = onSessionPrepared
-                ? await onSessionPrepared(createdSessionId!)
-                : Boolean(specialistStore.prebindRunSession(run.id, createdSessionId!));
+            const prebound = parentScope
+                ? await requireLeadRun(parentScope, svc.accountId).then(() => true, () => false)
+                : onSessionPrepared
+                    ? await onSessionPrepared(createdSessionId!)
+                    : Boolean(specialistStore.prebindRunSession(run.id, createdSessionId!));
             if (!prebound) {
                 await cleanupFailedSession();
                 return { ok: false, error: '专员任务在启动前已取消或结束' };
@@ -4724,7 +4986,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             try {
                 // Exceed daemon's 90s session registration window so slow starts don't mark failed while still running.
                 raw = await target.timeout(100_000).emitWithAck('rpc-request', {
-                    method: `${specialist.execution.machineId}:specialist-dispatch`,
+                    method: `${machine.id}:${parentScope ? 'specialist-worker-dispatch' : 'specialist-dispatch'}`,
                     params: encryptedParams,
                 });
             } catch {
@@ -4750,7 +5012,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
             const returnedSessionId = typeof decoded?.sessionId === 'string' ? decoded.sessionId.trim() : '';
             if (!decoded || decoded.ok !== true || !returnedSessionId || returnedSessionId !== createdSessionId) {
-                if (returnedSessionId && returnedSessionId !== createdSessionId) {
+                if (!parentScope && returnedSessionId && returnedSessionId !== createdSessionId) {
                     // Stop unintended stray host-owned session spawned by an incompatible legacy Agent.
                     try {
                         const stopEncrypted = await db.$transaction((tx) =>
@@ -4774,6 +5036,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         : '宿主机未返回有效专员会话'),
                 };
             }
+            if (parentScope && !await requireLeadRun(parentScope, svc.accountId).then(() => true, () => false)) {
+                await cleanupFailedSession();
+                return { ok: false, error: '主专员任务已结束或授权已撤销' };
+            }
             return { ok: true, sessionId: createdSessionId };
         },
         continueSpecialistSession: async ({ specialist, run, machineId, allowedMarketplaceItemIds, permissionMode, sessionId, prompt, title }) => {
@@ -4782,8 +5048,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 include: { account: { select: { role: true, enabled: true } } },
             });
             if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
-            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
-                return { ok: false, error: '目标宿主机不在主管理员纳管范围' };
+            const allowedPersonalOwnerMachine = Boolean(
+                specialist
+                && machine.account?.enabled === true
+                && machine.accountId === specialist.ownerAccountId
+                && isOwnerExclusiveSpecialist(specialist),
+            );
+            if (multiAccountEnabled() && (!machine.account?.enabled || (machine.account.role !== 'admin' && !allowedPersonalOwnerMachine))) {
+                return { ok: false, error: '目标宿主机不在允许的执行范围内' };
             }
             let target;
             try {
@@ -4792,6 +5064,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 return { ok: false, error: '目标执行宿主机当前离线' };
             }
 
+            if (specialist?.execution.allowChildWorkers && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-worker-dispatch')) {
+                return { ok: false, error: '目标设备需升级 Agent 后才能续跑主专员' };
+            }
             // If this session belongs to a dedicated specialist service account, include a fresh
             // specialist runtime credential so the daemon can deliver the prompt (or wake a dormant
             // session) cleanly under the specialist's own service account.
@@ -4803,7 +5078,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             });
             if (sessionRow?.dataEncryptionKey && sessionRow.account?.enabled && isSpecialistServiceUsername(sessionRow.account.username)) {
                 specialistRuntime = await accessTransaction(async (tx) => {
+                    const delegation = specialist?.serviceAccountId === sessionRow.accountId && run.sessionId === sessionId
+                        && await canMintLead(specialist, run, tx) ? { allowChildWorkers: true as const } : {};
                     const token = await lmcAuth.createSessionToken(tx, sessionRow.accountId, sessionRow.id, machine.id, {
+                        ...delegation,
                         specialistService: true,
                         specialistId: specialist?.id ?? run.specialistId,
                         specialistRunId: run.id,
@@ -4818,7 +5096,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                             const flavor = decryptedMeta.flavor === 'claude' || decryptedMeta.flavor === 'codex' || decryptedMeta.flavor === 'agy'
                                 ? decryptedMeta.flavor
                                 : (specialist?.execution.agent ?? 'agy');
-                            return SharedRuntimeSchema.parse({
+                            return specialistRuntimeSchema.parse({
+                                ...delegation,
+                                ...(specialist?.enabled && specialist.isHrSpecialist && run.executionSnapshot?.hrAtDispatch
+                                    && run.triggerKind === 'manual' && run.triggeredByAccountId && run.sessionId === sessionRow.id
+                                    && specialist.serviceAccountId === sessionRow.accountId ? { isHrSpecialist: true } : {}),
                                 sessionId: sessionRow.id,
                                 accountId: sessionRow.accountId,
                                 accountUsername: sessionRow.account.username ?? undefined,
@@ -4897,46 +5179,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 return { ok: false, error: '宿主机续跑指令超时' };
             }
         },
-        stopSpecialistSession: async ({ machineId, sessionId }) => {
-            const machine = await db.machine.findUnique({
-                where: { id: machineId },
-                include: { account: { select: { role: true, enabled: true } } },
-            });
-            if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
-            if (multiAccountEnabled() && (!machine.account?.enabled || machine.account.role !== 'admin')) {
-                return { ok: false, error: '目标宿主机不在主管理员纳管范围' };
-            }
-            let target;
-            try {
-                target = await sharedMachineTarget(machine.accountId, machineId);
-            } catch {
-                return { ok: false, error: '目标执行宿主机当前离线' };
-            }
-            const encryptedParams = await db.$transaction((tx) =>
-                lmcAuth.withResourceKey(
-                    tx,
-                    { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
-                    (key) => encryptResourceJson(key, { sessionId }),
-                ),
-            );
-            try {
-                const raw = await target.timeout(15_000).emitWithAck('rpc-request', {
-                    method: `${machineId}:specialist-stop`,
-                    params: encryptedParams,
-                });
-                if (typeof raw !== 'string') return { ok: false, error: '宿主机未响应停止指令' };
-                const decoded = (await db.$transaction((tx) =>
-                    lmcAuth.withResourceKey(
-                        tx,
-                        { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
-                        (key) => decryptResourceJson(key, raw),
-                    ),
-                )) as { ok?: boolean; error?: string } | null;
-                return decoded?.ok === true ? { ok: true } : { ok: false, error: decoded?.error || '停止会话失败' };
-            } catch {
-                return { ok: false, error: '停止会话指令超时' };
-            }
-        },
+        stopSpecialistSession,
+        cleanupChildWorkers,
         revokeSpecialistSessionTokens: async ({ serviceAccountId, sessionId }) => {
             let targetAccountId = serviceAccountId ?? null;
             if (!targetAccountId) {
@@ -5003,7 +5247,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             } catch { /* best-effort */ }
         },
         log: (message: string) => console.warn(message),
-    });
+    };
+    const { scheduler: specialistScheduler, applyDecision: applySpecialistDecision } = registerSpecialistRoutes(app, specialistRunner);
+
     specialistDecisionBridge = applySpecialistDecision;
     onShutdown('lmc-specialists-scheduler', async () => specialistScheduler.stop());
     app.addHook('onClose', async () => specialistScheduler.stop());

@@ -154,6 +154,9 @@ export interface SpawnSessionOptions {
     };
     /** Internal daemon-only Digital Specialist context; never accepted from ordinary spawn RPC. */
     specialistContext?: {
+        isHrSpecialist?: true;
+        allowChildWorkers?: true;
+        specialistChildWorker?: true;
         specialistId: string;
         runId: string;
         permissionMode?: 'default' | 'read-only';

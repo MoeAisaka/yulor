@@ -41,6 +41,9 @@ import {
 } from '@/sync/apiMarketplace';
 import { MarketplaceAudienceModal, useMarketplaceAudienceOptions } from './MarketplaceAudienceModal';
 import { formatAudienceBadge, isOutsideAudience, normalizeMarketplaceAudience } from './marketplaceAudience';
+import { useSpecialistHrGate, useSpecialistsRoster } from '@/sync/apiSpecialists';
+import { openSpecialistEditor } from '../specialists/SpecialistEditorDialog';
+import { MarketplaceSpecialistsTab } from './MarketplaceSpecialistsTab';
 import { MarketplaceCapabilityCard, MarketplaceSectionHead, StoreGrid } from './MarketplaceCapabilityCard';
 import { CommunityReviewQueue, CommunitySortRow } from './MarketplaceCommunity';
 import { MarketplaceDetailView } from './MarketplaceDetailView';
@@ -66,11 +69,11 @@ import { ConfigSyncNote, resolveConfigSyncState, type ConfigChange } from './Con
 import { useTabPanel } from '@/hooks/useTabPanel';
 import { formatContextChars, resolveContextBudget } from '@/sync/contextBudget';
 
-export type MarketplaceStoreTab = 'discover' | MarketplaceKind;
+export type MarketplaceStoreTab = 'discover' | 'specialists' | MarketplaceKind;
 type KindTab = MarketplaceStoreTab;
 type FilterPill = 'all' | 'enabled' | 'available' | 'locked' | 'community';
 
-const TAB_ORDER: readonly KindTab[] = ['discover', 'mcp', 'skill', 'workflow', 'context'];
+const TAB_ORDER: readonly KindTab[] = ['discover', 'specialists', 'mcp', 'skill', 'workflow', 'context'];
 
 /** Probes run at most this many at a time ("Test all MCPs"). */
 const PROBE_CONCURRENCY = 3;
@@ -240,6 +243,11 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     const kindTabs = useTabPanel<KindTab>(initialTab, TAB_ORDER);
     const kindTab = kindTabs.tab;
+    const onSpecialists = kindTab === 'specialists';
+    const staffCount = useSpecialistsRoster().length;
+    const hrGate = useSpecialistHrGate();
+    /** Hide the general "+" creator on Digital Staff until server explicitly grants direct creation (fail-closed during load/error or HR gate). */
+    const hidesAdd = onSpecialists && (hrGate.gated || !hrGate.canCreate);
     const { marketplaceCommentsEnabled: commentsEnabled } = useCommunityFeatures();
     const [filterPill, setFilterPill] = React.useState<FilterPill>('all');
     const [query, setQuery] = React.useState('');
@@ -468,6 +476,9 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     : `${activeContextStats.count} pinned · ~${activeContextStats.tokens.toLocaleString()} tokens · Changes apply on next turn`,
             };
         }
+        if (kindTab === 'specialists') {
+            return { icon: 'users' as const, warn: false, testID: 'marketplace-kind-summary-strip', text: t('lmc.specialists.storeSummary') };
+        }
         if (kindTab === 'mcp') {
             const pendingConfig = kindItems.filter((i) => i.enabled && i.missingRequiredFields.length > 0).length;
             return {
@@ -512,7 +523,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         const q = query.trim().toLowerCase();
         const matched = visibleItemsAllKinds.filter((item) => {
             // The front page searches every kind; its own sections need no list here.
-            if (kindTab === 'discover' ? !q : item.kind !== kindTab) return false;
+            if (kindTab === 'specialists' || (kindTab === 'discover' ? !q : item.kind !== kindTab)) return false;
             if (kindTab !== 'discover') {
                 if (filterPill === 'locked' && !item.locked) return false;
                 if (filterPill === 'enabled' && !item.enabled) return false;
@@ -992,6 +1003,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
     const renderListGrid = (list: MarketplaceItemView[]) => <StoreGrid>{list.map(renderCard)}</StoreGrid>;
 
     const onDiscover = kindTab === 'discover';
+    const addToStore = () => (onSpecialists ? (!hrGate.gated && hrGate.canCreate ? openSpecialistEditor(null) : undefined) : setShowCustomCreator(true));
     const installedButton = (
         <Pressable
             testID="marketplace-installed-trigger"
@@ -1060,12 +1072,12 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                         <YulorIcon name="shield-check" size={14} color={adminMode ? primaryInkFg : theme.colors.textSecondary} />
                     </Pressable>
                 ) : null}
-                <Pressable
+                {hidesAdd ? null : <Pressable
                     testID="marketplace-add-custom-button"
                         {...touchTarget(uiHeight.md, uiSpace.sm)}
                     accessibilityRole="button"
                     accessibilityLabel={zh ? '自定义添加' : 'Add Custom'}
-                    onPress={() => setShowCustomCreator(true)}
+                    onPress={addToStore}
                     style={({ pressed }) => ({
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -1081,7 +1093,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     <Text style={{ fontSize: 12, lineHeight: 16, color: primaryInkFg, ...Typography.default('semiBold') }}>
                         {zh ? '添加' : 'Add'}
                     </Text>
-                </Pressable>
+                </Pressable>}
             </View>
         </View>
     ) : null;
@@ -1154,6 +1166,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
 
     const kindTabLabel = (kind: KindTab) => {
         if (kind === 'discover') return zh ? (isCompact ? '精选' : '精选广场') : 'Discover';
+        if (kind === 'specialists') return t('lmc.specialists.storeTab');
         if (kind === 'mcp') return isCompact ? 'MCP' : (zh ? 'MCP 连接器' : 'MCP');
         if (kind === 'skill') return isCompact ? 'Skills' : (zh ? 'Skills 技能' : 'Skills');
         if (kind === 'workflow') return isCompact ? 'Workflows' : (zh ? 'Workflows 工作流' : 'Workflows');
@@ -1184,13 +1197,13 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                     label: kindTabLabel(kind),
                     count: isCompact || kind === 'discover'
                         ? undefined
-                        : kind === 'context' && activeContextStats.tokens > 0
+                        : kind === 'specialists' ? staffCount : kind === 'context' && activeContextStats.tokens > 0
                             ? `${kindCounts[kind]} · ${formatCompactTokens(activeContextStats.tokens)}`
                             : kindCounts[kind],
                 }))}
             />
 
-            {!isCompact && !onDiscover ? (
+            {!isCompact && !onDiscover && !onSpecialists ? (
                 <View style={{ flexShrink: 0 }}>
                     {renderFilterTextRow()}
                 </View>
@@ -1198,7 +1211,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
         </View>
     );
 
-    const createKind: MarketplaceKind = kindTab === 'discover' ? 'mcp' : kindTab;
+    const createKind: MarketplaceKind = kindTab === 'discover' || kindTab === 'specialists' ? 'mcp' : kindTab;
     const plainList = !onDiscover && filterPill === 'all' && !query.trim();
     const isCore = (item: MarketplaceItemView) => (kindTab === 'mcp' ? item.category === 'core' : item.scope === 'builtin');
     const coreGroup = { key: 'core', title: zh ? '核心内置' : 'Built-in Core', hint: kindTab === 'mcp' ? (zh ? '默认随会话就绪' : 'Ready in every session') : undefined, items: filteredItems.filter(isCore) };
@@ -1368,10 +1381,10 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             </Pressable>
                         ) : null}
 
-                        <Pressable
+                        {hidesAdd ? null : <Pressable
                             testID="marketplace-add-custom-button"
                             accessibilityRole="button"
-                            onPress={() => setShowCustomCreator(true)}
+                            onPress={addToStore}
                             style={({ pressed }) => ({
                                 flexDirection: 'row',
                                 alignItems: 'center',
@@ -1387,7 +1400,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                             <Text style={{ fontSize: 12, lineHeight: 16, color: primaryInkFg, ...Typography.default('semiBold') }}>
                                 {zh ? '添加' : 'Add'}
                             </Text>
-                        </Pressable>
+                        </Pressable>}
                     </View>
                 </View>
             ) : null}
@@ -1482,7 +1495,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                 </View>
 
                 <View key={kindTab} testID="marketplace-tab-panel" {...kindTabs.panelProps}>
-                {loading && !loaded ? (
+                {onSpecialists ? <MarketplaceSpecialistsTab query={query} /> : loading && !loaded ? (
                     <View style={{ paddingVertical: 44, alignItems: 'center', gap: 8 }}>
                         <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                         <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary }}>

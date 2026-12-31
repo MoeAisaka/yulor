@@ -7,6 +7,7 @@ import { normalizeAndValidateUsername } from '../auth';
 import { allowsRuntimeHttp, parseRuntimeScope } from '../access/runtimeScope';
 import { registerMarketplaceRoutes } from '../marketplace/routes';
 import { marketplaceStore } from '../marketplace/store';
+import { resolveSpecialistMemoryGrant } from './memoryPolicy';
 import { buildSpecialistDispatchPrompt } from './routes';
 import {
     HUMAN_ACCOUNT_WHERE,
@@ -29,6 +30,75 @@ describe('specialist non-human service account boundaries', () => {
         for (const dir of tmpDirs.splice(0)) {
             rmSync(dir, { recursive: true, force: true });
         }
+    });
+
+    it('binds memory to an active service run, its original owner and the authorized top department', async () => {
+        const id = 'sp_abcdefgh';
+        const scope = { specialistService: true as const, sessionId: 's', machineId: 'host', specialistId: id, specialistRunId: 'sr_1234567890' };
+        const spec = { id, enabled: true, ownerAccountId: 'owner', serviceAccountId: 'svc', memoryScope: 'personal_only',
+            audience: { mode: 'targeted', accountIds: [] as string[], deptIds: [] as string[] } };
+        const run = { id: scope.specialistRunId, status: 'running', specialistId: id, sessionId: 's',
+            triggeredByAccountId: 'owner' as string | null, triggerKind: 'manual',
+            executionSnapshot: { machineId: 'host', memoryOwnerId: 'owner', memoryScope: 'personal_only' } };
+        let ownerDept: string | null = 'north';
+        const resolve = (account = 'svc') => resolveSpecialistMemoryGrant(account, scope, async key => ({
+            username: 'Alice', topDeptId: key === 'other' ? 'south' : ownerDept,
+        }), { getSpecialist: () => spec, getRun: () => run } as any);
+        const own = { specialistPersonalSpaceId: 'sp-sp_abcdefgh', specialistOwnerReadOnlySpaceId: 'member-alice',
+            specialistDeptMemorySpace: 'dept-north' };
+        expect(await resolve()).toEqual(own);
+        expect(await resolve('foreign')).toEqual({});
+        expect(await resolveSpecialistMemoryGrant('svc', { ...scope, specialistChildWorker: true, sessionId: 'child', parentSessionId: 's' },
+            async () => ({ username: 'Alice' }), { getSpecialist: () => spec, getRun: () => run } as any)).toEqual({});
+        expect(await resolveSpecialistMemoryGrant('svc', scope, async () => {
+            run.status = 'cancelled';
+            return { username: 'Alice' };
+        }, { getSpecialist: () => spec, getRun: () => run } as any)).toEqual({});
+        run.status = 'running';
+        run.sessionId = 'other';
+        expect(await resolve()).toEqual({});
+        run.sessionId = 's';
+        run.status = 'cancelled';
+        expect(await resolve()).toEqual({});
+        run.status = 'running';
+        run.triggeredByAccountId = 'other';
+        expect(await resolve()).toEqual({});
+        run.triggeredByAccountId = null;
+        expect(await resolve()).toEqual({});
+        for (const kind of ['schedule', 'webhook']) {
+            run.triggerKind = kind;
+            expect(await resolve()).toEqual(own);
+        }
+        run.executionSnapshot.memoryOwnerId = 'previous';
+        expect(await resolve()).toEqual({});
+        run.executionSnapshot.memoryOwnerId = 'owner';
+        spec.audience.accountIds = ['other'];
+        expect(await resolve()).toEqual({});
+        spec.audience.accountIds = [];
+        spec.audience.mode = 'all';
+        expect(await resolve()).toEqual({});
+        spec.audience.mode = 'targeted';
+        spec.audience.deptIds = ['north'];
+        expect(await resolve()).toEqual({});
+        spec.memoryScope = run.executionSnapshot.memoryScope = 'department_readonly';
+        expect(await resolve()).toEqual({ specialistDeptMemorySpace: 'dept-north' });
+        run.triggeredByAccountId = 'other';
+        expect(await resolve()).toEqual({});
+        run.triggeredByAccountId = 'owner';
+        spec.audience.deptIds = ['north', 'south'];
+        expect(await resolve()).toEqual({ specialistDeptMemorySpace: 'dept-north' });
+        for (const invalid of [['south'], ['../bad']]) {
+            spec.audience.deptIds = invalid;
+            expect(await resolve()).toEqual({});
+        }
+        spec.audience.deptIds = [];
+        expect(await resolve()).toEqual({ specialistDeptMemorySpace: 'dept-north' });
+        ownerDept = null;
+        expect(await resolve()).toEqual({});
+        spec.memoryScope = run.executionSnapshot.memoryScope = 'public_shared_only';
+        expect(await resolve()).toEqual({});
+        expect(await resolveSpecialistMemoryGrant('svc', scope, async () => null,
+            { getSpecialist: () => null, getRun: () => null })).toEqual({});
     });
 
     it('derives and validates reserved __specialist__ usernames and rejects human registration', () => {
@@ -95,6 +165,48 @@ describe('specialist non-human service account boundaries', () => {
         expect(await allowsRuntimeHttp(scope!, 'POST', '/v1/lmc/feedback')).toBe(false);
     });
 
+    it('returns only attested memory grants and invalidates the runtime revision on downgrade', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-spec-memory-'));
+        tmpDirs.push(dir);
+        process.env.DATA_DIR = dir;
+        process.env.LMC_MASTER_KEY = 'a'.repeat(64);
+        const app = Fastify();
+        let revoked = false;
+        let allowed = true;
+        const personal = { specialistDeptMemorySpace: 'dept-north', specialistPersonalSpaceId: 'sp-sp_abcdefgh',
+            specialistOwnerReadOnlySpaceId: 'member-owner' };
+        registerMarketplaceRoutes(app, {
+            origin: 'https://example.test',
+            verifyToken: async token => token === 'service' ? { userId: 'svc', kind: 'session',
+                extras: { sessionId: 'session', machineId: 'host', specialistId: 'sp_abcdefgh',
+                    specialistService: true, specialistRunId: 'sr_1234567890' } } : null,
+            loadAccountRole: async id => ({ id, role: 'member', enabled: true }),
+            resolveSpecialistAllowedItemIds: () => allowed ? ['nowledge-mem'] : ['lmc'],
+            resolveSpecialistMemory: async (accountId, scope) => {
+                if (revoked || accountId !== 'svc' || scope.sessionId !== 'session') throw new Error('run unavailable');
+                return personal;
+            },
+        });
+        const get = (path: string) => app.inject({ method: 'GET', url: '/v1/lmc/marketplace/' + path,
+            headers: { authorization: 'Bearer service' } });
+        try {
+            expect((await app.inject({ method: 'GET', url: '/v1/lmc/marketplace/runtime' })).statusCode).toBe(401);
+            const bundle = (await get('runtime')).json();
+            expect(bundle).toMatchObject({ ...personal, specialistSharedMemorySpace: 'shared-all' });
+            expect((await get('revisions')).json().mcpRevision).toBe(bundle.mcpRevision);
+            revoked = true;
+            const shared = (await get('runtime')).json();
+            expect(shared.specialistSharedMemorySpace).toBe('shared-all');
+            expect(shared.mcpRevision).not.toBe(bundle.mcpRevision);
+            expect((await get('revisions')).json().mcpRevision).toBe(shared.mcpRevision);
+            for (const key of Object.keys(personal)) expect(shared).not.toHaveProperty(key);
+            revoked = false;
+            allowed = false;
+            const disabled = (await get('runtime')).json();
+            for (const key of [...Object.keys(personal), 'specialistSharedMemorySpace']) expect(disabled).not.toHaveProperty(key);
+        } finally { await app.close(); }
+    });
+
     it('grants specialist read-only shared memory strictly by allowlist/policy and injects sanitized activeSpecialistsDigest for human sessions', () => {
         const dir = mkdtempSync(join(tmpdir(), 'lmc-spec-marketplace-'));
         tmpDirs.push(dir);
@@ -111,6 +223,17 @@ describe('specialist non-human service account boundaries', () => {
         expect(specWithMem.specialistSharedMemorySpace).toBe('shared-all');
         expect(specWithMem.builtinRequiredMcps).toEqual(['lmc']);
         expect(specWithMem.activeSpecialistsDigest).toBeUndefined();
+
+        const specialistMemory = { specialistDeptMemorySpace: 'dept-42', specialistPersonalSpaceId: 'sp-sp_abcdefgh',
+            specialistOwnerReadOnlySpaceId: 'member-alice' };
+        const privateBundle = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true, specialistAllowedItemIds: ['nowledge-mem'], specialistMemory,
+        });
+        expect(privateBundle).toMatchObject({ ...specialistMemory, specialistSharedMemorySpace: 'shared-all' });
+        const suppressed = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {
+            specialistServiceOnly: true, specialistAllowedItemIds: ['lmc'], specialistMemory,
+        });
+        for (const key of Object.keys(specialistMemory)) expect(suppressed).not.toHaveProperty(key);
 
         // 2. Specialist with allowlist excluding nowledge-mem does NOT get specialistSharedMemorySpace
         const specWithoutMem = marketplaceStore.resolveRuntimeBundle('acct_spec_1', 'member', null, {

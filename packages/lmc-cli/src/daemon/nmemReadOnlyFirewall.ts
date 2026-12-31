@@ -185,6 +185,27 @@ export function guardNmemReadOnlyRequest(rawBody: Buffer, spaceId: string): Nmem
     return { ok: true, body: encodeMessage(id, method, params), spaceId, filterToolsList: method === 'tools/list' };
 }
 
+/** Specialists have no profile, capture, resource, administration or cross-space mutation tools. */
+export function guardNmemSpecialistRequest(rawBody: Buffer, spaces: NmemMemberSpaces, writable: boolean): NmemFirewallVerdict {
+    const message = parseMcpMessage(rawBody, READ_ONLY_MCP_METHODS);
+    if (!message.ok) return message;
+    const { id, method, params } = message;
+    if (method !== 'tools/call') {
+        return { ok: true, body: encodeMessage(id, method, params), spaceId: spaces.memberSpaceId, filterToolsList: method === 'tools/list' };
+    }
+    const name = params?.name;
+    if (typeof name !== 'string' || !(GROUP_SAFE_NMEM_READONLY_TOOLS.has(name)
+        || (writable && /^sp-sp_[a-z0-9]{8,24}$/.test(spaces.memberSpaceId) && name === 'memory_add'))) {
+        return refuse(id, -32602, 'Tool not allowed by specialist memory policy');
+    }
+    const args = params?.arguments ?? {};
+    if (!isPlainRecord(args) || Object.keys(args).some(key =>
+        key !== 'space_id' && SPACE_SELECTOR_ARGUMENTS.has(key.toLowerCase().replace(/[^a-z]/g, '')))) {
+        return refuse(id, -32602, 'Invalid Space selector');
+    }
+    return guardNmemMemberRequest(encodeMessage(id, method, { name, arguments: args }), spaces);
+}
+
 /**
  * Member session: pins every call to the member's own Space. Reads may name the shared Space instead;
  * any other Space, and any write outside the member's own Space, is refused rather than redirected.
@@ -392,8 +413,8 @@ export function combineNmemReplies(
     return combineNmemMultiReplies(own, [{ lookup, reply: shared }], memberSpaceId);
 }
 
-function filterToolsListMessage(message: unknown): unknown {
-    if (Array.isArray(message)) return message.map(filterToolsListMessage);
+function filterToolsListMessage(message: unknown, allowAdd: boolean): unknown {
+    if (Array.isArray(message)) return message.map(item => filterToolsListMessage(item, allowAdd));
     if (!isPlainRecord(message) || !Object.hasOwn(message, 'result')) return message;
     const result = isPlainRecord(message.result) ? message.result : {};
     const tools = Array.isArray(result.tools) ? result.tools : [];
@@ -403,15 +424,15 @@ function filterToolsListMessage(message: unknown): unknown {
             ...result,
             tools: tools.filter((tool) => isPlainRecord(tool)
                 && typeof tool.name === 'string'
-                && GROUP_SAFE_NMEM_READONLY_TOOLS.has(tool.name)),
+                && (GROUP_SAFE_NMEM_READONLY_TOOLS.has(tool.name) || (allowAdd && tool.name === 'memory_add'))),
         },
     };
 }
 
 /** Filters a `tools/list` JSON body. Returns `null` when the body is not JSON, so it is never relayed. */
-export function filterNmemToolsListJson(body: string): string | null {
+export function filterNmemToolsListJson(body: string, allowAdd = false): string | null {
     try {
-        return JSON.stringify(filterToolsListMessage(JSON.parse(body)));
+        return JSON.stringify(filterToolsListMessage(JSON.parse(body), allowAdd));
     } catch {
         return null;
     }
@@ -433,16 +454,16 @@ function splitSseEvent(rawEvent: string): { otherLines: string[]; hasData: boole
     };
 }
 
-function filterToolsListSseEvent(rawEvent: string): string {
+function filterToolsListSseEvent(rawEvent: string, allowAdd: boolean): string {
     const { otherLines, hasData, data } = splitSseEvent(rawEvent);
-    const filtered = data.trim() ? filterNmemToolsListJson(data) : '';
+    const filtered = data.trim() ? filterNmemToolsListJson(data, allowAdd) : '';
     // An unreadable payload is dropped with its whole event.
     if (filtered === null) return '';
     return [...otherLines, ...(hasData ? [`data: ${filtered}`] : []), '', ''].join('\n');
 }
 
 /** Incremental `tools/list` filter for an SSE body; holds back text until its event is complete. */
-export function createNmemToolsListSseFilter(): { write: (chunk: Buffer) => string; end: () => string } {
+export function createNmemToolsListSseFilter(allowAdd = false): { write: (chunk: Buffer) => string; end: () => string } {
     const decoder = new StringDecoder('utf8');
     let pending = '';
     const drain = (): string => {
@@ -450,7 +471,7 @@ export function createNmemToolsListSseFilter(): { write: (chunk: Buffer) => stri
         for (;;) {
             const boundary = SSE_EVENT_BOUNDARY.exec(pending);
             if (!boundary) break;
-            out += filterToolsListSseEvent(pending.slice(0, boundary.index));
+            out += filterToolsListSseEvent(pending.slice(0, boundary.index), allowAdd);
             pending = pending.slice(boundary.index + boundary[0].length);
         }
         if (pending.length > MAX_SSE_EVENT_CHARS) throw new Error('SSE event too large');
@@ -466,7 +487,7 @@ export function createNmemToolsListSseFilter(): { write: (chunk: Buffer) => stri
             const out = drain();
             const rest = pending;
             pending = '';
-            return rest.trim() ? out + filterToolsListSseEvent(rest) : out;
+            return rest.trim() ? out + filterToolsListSseEvent(rest, allowAdd) : out;
         },
     };
 }

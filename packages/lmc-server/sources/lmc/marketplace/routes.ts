@@ -3,7 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AccessError, canManageTeamCapabilities, type AccountRole } from '../access/policy';
 import { honorStore } from '../honors/store';
-import { parseRuntimeScope } from '../access/runtimeScope';
+import { parseRuntimeScope, type RuntimeScope } from '../access/runtimeScope';
 import { readSessionCookies } from '../sessionCookies';
 import { communityItemIdFor } from './communityShare';
 import {
@@ -121,6 +121,8 @@ export interface MarketplaceRouteDeps {
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     /** Display name and top-level department shown next to an item the account shares with the team. */
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
+    resolveSpecialistMemory?: (accountId: string, scope: RuntimeScope) =>
+        Promise<import('../specialists/memoryPolicy').SpecialistMemoryGrant>;
     /** Resolves configured allowed Marketplace item IDs for a dedicated Digital Specialist service session. */
     resolveSpecialistAllowedItemIds?: (specialistId?: string, runId?: string) => readonly string[] | null;
     /**
@@ -500,6 +502,19 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return loaded;
         };
 
+        const loadBundleAccess = async (actorId: string, specScope: RuntimeScope | null, groupSafeOnly: boolean) => {
+            const identity = await loadRuntimeIdentity(actorId, specScope, groupSafeOnly);
+            if (!specScope) return { identity };
+            const { specialistId, specialistRunId } = specScope;
+            const specialistAllowedItemIds = deps.resolveSpecialistAllowedItemIds?.(specialistId, specialistRunId) ?? [];
+            const memoryAllowed = !specialistAllowedItemIds.length || specialistAllowedItemIds.includes('nowledge-mem');
+            const specialistMemory = memoryAllowed && deps.resolveSpecialistMemory
+                ? await deps.resolveSpecialistMemory(actorId, specScope).catch(() => ({})) : {};
+            // A terminal transition during memory resolution also invalidates earlier directory claims.
+            const stillDelegated = identity && identity.accountId === deps.resolveSpecialistIdentityAccountId?.(specialistId, specialistRunId);
+            return { identity: stillDelegated ? identity : null, specialistAllowedItemIds, specialistMemory };
+        };
+
         scope.get('/v1/lmc/marketplace/revisions', async (req) => {
             const actor = await requireAuth(req, ['web', 'device', 'session']);
             const groupSafeOnly = isGroupBotSession(actor);
@@ -507,10 +522,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
             const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
             const specialistServiceOnly = Boolean(specScope);
-            const specialistAllowedItemIds = specScope
-                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
-                : undefined;
-            const identity = await loadRuntimeIdentity(actor.id, specScope, groupSafeOnly);
+            const { identity, specialistAllowedItemIds, specialistMemory } = await loadBundleAccess(actor.id, specScope, groupSafeOnly);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
@@ -522,7 +534,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
-                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
@@ -1786,13 +1798,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
             const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
             const specialistServiceOnly = Boolean(specScope);
-            const specialistAllowedItemIds = specScope
-                ? (deps.resolveSpecialistAllowedItemIds?.(specScope.specialistId, specScope.specialistRunId) ?? [])
-                : undefined;
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
             // Quick Ask sessions carry the member's own identity; active Digital Specialist service runs
             // delegate strictly to the dispatching member's identity (or specialist owner on schedule/webhook).
-            const identity = await loadRuntimeIdentity(actor.id, specScope, groupSafeOnly);
+            const { identity, specialistAllowedItemIds, specialistMemory } = await loadBundleAccess(actor.id, specScope, groupSafeOnly);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             if (!groupSafeOnly && !quickAskOnly && !specialistServiceOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
@@ -1823,7 +1832,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(groupSafeOnly ? { groupSafeOnly: true } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
-                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),

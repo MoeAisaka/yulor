@@ -67,7 +67,7 @@ export const localSettingsDefaults: LocalSettings = {
     consoleLoggingEnabled: false,
     verboseLogging: false,
     leftSidebarCollapsed: false,
-    chatWideMode: false,
+    chatWideMode: true,
     zenMode: false,
     sidebarPanelsOpen: [],
     sidebarPanelActive: null,

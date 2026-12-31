@@ -18,6 +18,7 @@ import {
     type LeaderboardBoard,
     type LeaderboardDingtalkAuditEvent,
     type LeaderboardMember,
+    type LeaderboardParallelEvent,
     type LeaderboardUsageEvent,
     type LeaderboardWindow,
 } from './board';
@@ -37,6 +38,7 @@ export interface LeaderboardRouteDeps {
     listMembers: () => Promise<LeaderboardMember[]>;
     /** One event per recorded request inside the window, for any account. */
     loadUsageEvents: (window: LeaderboardWindow) => Promise<LeaderboardUsageEvent[]>;
+    loadParallelEvents?: (window: LeaderboardWindow, memberAccountIds: readonly string[]) => Promise<LeaderboardParallelEvent[]>;
     /** Explicit human-initiated DingTalk share & active DM audit events (excludes background Agent auto-pushes). */
     loadDingtalkAuditEvents?: (window: LeaderboardWindow) => Promise<LeaderboardDingtalkAuditEvent[]>;
     now?: () => number;
@@ -164,10 +166,13 @@ export function registerLeaderboardRoutes(
                         sinceMs: Math.min(window.sinceMs - spanMs, todayStart - (HISTORY_LOOKBACK_DAYS - 1) * DAY_MS),
                         untilMs: window.untilMs,
                     };
-                const [allMembers, localUsageEvents, dingtalkAuditEvents] = await Promise.all([
-                    deps.listMembers(),
+                const roster = deps.listMembers();
+                const [allMembers, localUsageEvents, dingtalkAuditEvents, parallelEvents] = await Promise.all([
+                    roster,
                     deps.loadUsageEvents(historyWindow),
                     deps.loadDingtalkAuditEvents ? deps.loadDingtalkAuditEvents(historyWindow).catch(() => []) : Promise.resolve<LeaderboardDingtalkAuditEvent[]>([]),
+                    roster.then(rows => deps.loadParallelEvents?.(historyWindow,
+                        filterRankedMembers(rows, excludeAdmins).map(m => m.id)) ?? []).catch(() => []),
                 ]);
                 const members = filterRankedMembers(allMembers, excludeAdmins);
                 const externalUsageEvents = externalUsageStore.listEvents(historyWindow);
@@ -201,6 +206,7 @@ export function registerLeaderboardRoutes(
                     feedbackItems,
                     liaisonItems,
                     dingtalkAuditEvents,
+                    parallelEvents,
                     invocations: invocationStore.summarize({
                         ...(window.sinceMs !== null ? { sinceMs: window.sinceMs } : {}),
                         untilMs: window.untilMs,
@@ -393,9 +399,11 @@ export function registerLeaderboardRoutes(
             const canonicalTz = resolveHonorTzOffsetMinutes();
             const excludeAdmins = honorStore.getCommunityConfig().excludeAdminsFromLeaderboard;
             const allWindow = resolveLeaderboardWindow('all', nowMs, canonicalTz);
-            const [allMembers, allLocalUsageEvents] = await Promise.all([
-                deps.listMembers(),
+            const roster = deps.listMembers();
+            const [allMembers, allLocalUsageEvents, parallelEvents] = await Promise.all([
+                roster,
                 deps.loadUsageEvents(allWindow),
+                roster.then(rows => deps.loadParallelEvents?.(allWindow, rows.map(m => m.id)) ?? []).catch(() => []),
             ]);
             const excludeActive = shouldExcludeAdmins(allMembers, excludeAdmins);
             const members = excludeActive ? allMembers.filter((m) => m.role !== 'admin') : allMembers;
@@ -420,6 +428,7 @@ export function registerLeaderboardRoutes(
                 nowMs,
                 members,
                 usageEvents: allUsageEvents,
+                parallelEvents,
                 communityItems,
                 feedbackItems,
                 invocations: allInvocations,
@@ -437,6 +446,7 @@ export function registerLeaderboardRoutes(
                         nowMs,
                         members: adminMembers,
                         usageEvents: allUsageEvents,
+                        parallelEvents,
                         communityItems,
                         feedbackItems,
                         invocations: allInvocations,
@@ -464,6 +474,7 @@ export function registerLeaderboardRoutes(
                 windowOverride: closedWeekWindow,
                 members,
                 usageEvents: allUsageEvents,
+                parallelEvents,
                 communityItems,
                 feedbackItems,
                 invocations: invocationStore.summarize({ sinceMs: closedWeekWindow.sinceMs!, untilMs: closedWeekWindow.untilMs }),
@@ -478,6 +489,7 @@ export function registerLeaderboardRoutes(
                 windowOverride: closedMonthWindow,
                 members,
                 usageEvents: allUsageEvents,
+                parallelEvents,
                 communityItems,
                 feedbackItems,
                 invocations: invocationStore.summarize({ sinceMs: closedMonthWindow.sinceMs!, untilMs: closedMonthWindow.untilMs }),

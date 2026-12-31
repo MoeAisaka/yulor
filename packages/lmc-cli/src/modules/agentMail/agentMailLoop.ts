@@ -19,15 +19,17 @@ import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecyc
 import { createIdleSessionDetacher, createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
 import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
-import { isSpecialistSessionEnv } from '@/modules/yulor/specialistRuntime';
+import { isSpecialistSessionEnv, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 
 const POLL_MS = 10_000;
 
-function isConfidentialOrQuickAskMeta(meta: Metadata | null | undefined): boolean {
+function isConfidentialOrQuickAskMeta(meta: Metadata | null | undefined, forMail = false): boolean {
     if (isConfidentialSessionMetadata(meta)) return true;
-    if (isSpecialistSessionEnv()) return true;
+    const birth = forMail ? readSpecialistBirthFromEnv() : null;
+    const boundMail = birth?.specialistChildWorker || birth?.allowChildWorkers;
+    if (!boundMail && isSpecialistSessionEnv()) return true;
     const raw = meta as Record<string, unknown> | null | undefined;
-    if (raw?.specialist && typeof raw.specialist === 'object' && !Array.isArray(raw.specialist)) return true;
+    if (!boundMail && raw?.specialist && typeof raw.specialist === 'object' && !Array.isArray(raw.specialist)) return true;
     const qa = raw?.loungeQuickAsk;
     return Boolean(qa && typeof qa === 'object' && !Array.isArray(qa) && (qa as Record<string, unknown>).mode === 'quick_ask');
 }
@@ -94,6 +96,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         session,
         token,
         serverUrl: configuration.serverUrl,
+        // Specialist workers have no persistent routines or account KV access.
+        ...(readSpecialistBirthFromEnv()?.specialistChildWorker ? { hasEnabledRoutine: () => false } : {}),
         isBusy: autoArchiveOptions?.isBusy,
         hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
         onArchiveExit: autoArchiveOptions?.onArchiveExit,
@@ -209,7 +213,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
     const accepting = async () => {
         const metadata = session.getMetadata();
         if (metadata?.agentMail === false) return false;
-        if (isConfidentialOrQuickAskMeta(metadata)) return false;
+        if (isConfidentialOrQuickAskMeta(metadata, true)) return false;
         // Receipt-capable centers can keep delivering through a handoff:
         // unacknowledged mail and persistent identities survive this process.
         // Legacy take-and-mark centers must wait for the successor instead.
@@ -235,7 +239,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 const isIsolated =
                     currentMeta?.peerCollaborationIsolated === true
                     || currentMeta?.peerCollaborationLocked === true
-                    || isConfidentialOrQuickAskMeta(currentMeta)
+                    || isConfidentialOrQuickAskMeta(currentMeta, true)
                     || rawDescriptor.isolated === true;
                 const descriptor: AgentDescriptor = {
                     ...rawDescriptor,

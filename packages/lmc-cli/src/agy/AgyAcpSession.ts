@@ -47,6 +47,8 @@ import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplac
 import { SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
 import {
   isSpecialistSafeMcpToolName,
+  specialistWorkerTool,
+  specialistToolAllowed,
   type SpecialistPermissionMode,
 } from '@/modules/yulor/specialistRuntime';
 import packageJson from '../../package.json';
@@ -503,6 +505,7 @@ export interface AgyAcpSessionOptions {
   specialistDirectSqlServers?: Iterable<string>;
   /** Whether a Digital Specialist session may use read-only `nowledge-mem` tools. */
   specialistReadOnlyNmem?: boolean;
+  specialistWritableNmem?: boolean;
 }
 
 export interface CloseProcessOptions {
@@ -1148,6 +1151,7 @@ export function isSpecialistAuthorizedPermissionRequest(
   params: Record<string, any>,
   opts: {
     mode: SpecialistPermissionMode | null;
+    writableNmem?: boolean;
     allowedServers: ReadonlySet<string>;
     directSqlServers?: ReadonlySet<string>;
     readOnlyNmem?: boolean;
@@ -1171,7 +1175,8 @@ export function isSpecialistAuthorizedPermissionRequest(
   if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
 
   if (call.server === 'lmc' || call.server === 'happy') {
-    if (call.tool === 'team_specialist') return true;
+    if (specialistWorkerTool(call.tool)) return true;
+    if (call.tool === 'team_specialist') return specialistToolAllowed(call.tool);
     if (call.tool === 'change_title') {
       const keys = Object.keys(call.args);
       return keys.length > 0 && keys.every((k) => k === 'title');
@@ -1191,7 +1196,8 @@ export function isSpecialistAuthorizedPermissionRequest(
   }
 
   if (call.server === 'nowledge-mem') {
-    return opts.readOnlyNmem === true && GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool);
+    return opts.readOnlyNmem === true && (GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool)
+      || (opts.writableNmem === true && call.tool === 'memory_add'));
   }
 
   if (opts.allowedServers.has(call.server)) {
@@ -1345,6 +1351,7 @@ export class AgyAcpSession {
   private specialistAllowedMcpServers: ReadonlySet<string> = new Set();
   private specialistDirectSqlServers: ReadonlySet<string> = new Set();
   private specialistReadOnlyNmem = false;
+  private specialistWritableNmem = false;
   private readonly missionGated: boolean;
   private readonly isMissionGatedFn?: () => boolean;
   private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
@@ -1422,6 +1429,7 @@ export class AgyAcpSession {
       opts.specialistAllowedMcpServers ?? [],
       opts.specialistDirectSqlServers ?? [],
       opts.specialistReadOnlyNmem === true,
+      opts.specialistWritableNmem === true,
     );
     const initialConvId = this.getConversationId();
     if (initialConvId) {
@@ -1449,11 +1457,13 @@ export class AgyAcpSession {
     servers: Iterable<string> = [],
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
+    writableNmem = false,
   ): void {
     this.specialistPermissionMode = mode;
     this.specialistAllowedMcpServers = new Set(servers);
     this.specialistDirectSqlServers = new Set(directSqlServers);
     this.specialistReadOnlyNmem = readOnlyNmem === true;
+    this.specialistWritableNmem = writableNmem;
   }
 
   get isAlive(): boolean {
@@ -3316,6 +3326,7 @@ export class AgyAcpSession {
             mode: effectiveSpecialistMode,
             allowedServers: this.specialistAllowedMcpServers,
             directSqlServers: this.specialistDirectSqlServers,
+            writableNmem: this.specialistWritableNmem,
             readOnlyNmem: this.specialistReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
             workspaceRoot: this.cwd,
             agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),

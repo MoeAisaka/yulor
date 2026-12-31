@@ -21,7 +21,7 @@ import { isInsideRoot, resolveSharedAccountWorkspacePaths } from '@/daemon/share
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
 import { startSessionRoutineRunner } from '@/daemon/routineRunner';
 import { isRoutinePendingInQueue } from '@/modules/yulor/routines';
-import { isSpecialistSessionEnv, SPECIALIST_EXCLUDED_TOOL_NAMES } from '@/modules/yulor/specialistRuntime';
+import { isSpecialistSessionEnv, readSpecialistBirthFromEnv, specialistToolAllowed } from '@/modules/yulor/specialistRuntime';
 import { isMetadataPeerIsolated } from '@/daemon/peerSessionAwareness';
 import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
 import { startSessionMissionLoop } from '@/daemon/missionLoop';
@@ -258,7 +258,7 @@ export function createMcpServer(
         if (groupBot && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
         if (quickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
         if (confidential && CONFIDENTIAL_EXCLUDED_TOOL_NAMES.has(name)) return false;
-        if (specialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
+        if (specialistSession && !specialistToolAllowed(name)) return false;
         return true;
     };
     const isCallerIsolated = (): boolean => isMetadataPeerIsolated(orchestration?.metadata());
@@ -268,6 +268,7 @@ export function createMcpServer(
     };
     const checkCrossSessionAccess = async (targetId: string): Promise<string | null> => {
         if (relation(targetId) !== null) return null;
+        if (specialistSession) return 'Specialists may contact only their directly bound workers.';
         if (isCallerIsolated()) {
             return 'This session is privately isolated from cross-session collaboration.';
         }
@@ -975,11 +976,12 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
 
     const orchestration: OrchestrationPort | null = mail && host ? {
         selfId: client.sessionId,
+        specialistLead: readSpecialistBirthFromEnv()?.allowChildWorkers === true,
         metadata: () => client.getMetadata(),
         updateMetadata: (update) => client.updateMetadata(update, { strict: true }),
         cwd: host.cwd,
         ...(memberConfinedRoot ? { confinedRoot: memberConfinedRoot } : {}),
-        machineId: host.machineId,
+        machineId: sharedRuntimeInfo?.machineId ?? host.machineId,
         machineName: () => { const m = client.getMetadata(); return m?.name || m?.host || host.machineId; },
         ...(isSharedRuntime ? {
             localMachineAliases: () => {
@@ -1020,7 +1022,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             return true;
         }
         : undefined;
-    const stopSessionRoutines = isSharedRuntime && sessionAuthToken && deliverSelfRoutine && !isQuickAsk && !isConfidential && process.env.VITEST !== 'true'
+    const stopSessionRoutines = isSharedRuntime && !isSpecialistSession && sessionAuthToken && deliverSelfRoutine && !isQuickAsk && !isConfidential && process.env.VITEST !== 'true'
         ? startSessionRoutineRunner({
             token: sessionAuthToken,
             sessionId: client.sessionId,
@@ -1034,7 +1036,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             mail,
         })
         : null;
-    const sessionMissionLoop = isSharedRuntime && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isQuickAsk && !isConfidential && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
+    const sessionMissionLoop = isSharedRuntime && !isSpecialistSession && sessionAuthToken && deliverSelfMission && host?.isGroupBot !== true && !isQuickAsk && !isConfidential && !isLegacyOverrideMember && host?.machineId && process.env.VITEST !== 'true'
         ? startSessionMissionLoop({
             token: sessionAuthToken,
             machineId: host.machineId,
@@ -1060,6 +1062,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         deliverSelf: deliverSelfRoutine,
         actorRole,
         isSharedRuntime,
+        isSpecialistSession,
     });
 
     const workspace: WorkspaceSessionHub = createWorkspaceSessionHub(
@@ -1186,7 +1189,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (isQuickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;
             if (isConfidential && CONFIDENTIAL_EXCLUDED_TOOL_NAMES.has(name)) return false;
-            if (isSpecialistSession && SPECIALIST_EXCLUDED_TOOL_NAMES.has(name)) return false;
+            if (isSpecialistSession && !specialistToolAllowed(name)) return false;
             if (name === 'propose_autopilot' && isLegacyOverrideMember) return false;
             if (name === 'submit_handoff') return !!handoff;
             if (name === 'list_sessions' || name === 'send_to_session') return !!mail;

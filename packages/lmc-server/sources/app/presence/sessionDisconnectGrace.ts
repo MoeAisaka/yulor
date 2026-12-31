@@ -27,7 +27,7 @@ export function createSessionDisconnectGraceTracker(deps: SessionDisconnectGrace
         pending.delete(sessionId);
     }
 
-    function schedule(userId: string, sessionId: string): void {
+    function schedule(userId: string, sessionId: string, onExpired?: () => Promise<unknown>): void {
         cancel(sessionId);
         const token = Symbol(sessionId);
         const timer = setTimeout(() => {
@@ -48,7 +48,8 @@ export function createSessionDisconnectGraceTracker(deps: SessionDisconnectGrace
                 pending.delete(sessionId);
                 if (stillAlive) return;
                 try {
-                    await deps.markSessionInactive(userId, sessionId);
+                    // Only confirmed disconnects may retire a reserved worker slot.
+                    await Promise.all([deps.markSessionInactive(userId, sessionId), onExpired?.()]);
                 } catch (error) {
                     deps.onError?.(sessionId, error);
                 }

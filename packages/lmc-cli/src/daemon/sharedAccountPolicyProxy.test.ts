@@ -2054,6 +2054,85 @@ describe('sharedAccountPolicyProxy', () => {
         }
     });
 
+    it.each(['public', 'department', 'personal', 'wrong-id', 'invalid-dept', 'missing-owner', 'foreign-bundle', 'wrong-owner', 'codex', 'claude'])(
+        'enforces %s specialist spaces at the HTTP boundary without capture', async tier => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy({ sharedAllSpaceId: 'shared-all', enableAgyCapture: true });
+        const own = 'sp-sp_abcdefgh';
+        const dept = 'dept-42';
+        const owner = 'member-alice';
+        const personal = ['personal', 'codex', 'claude'].includes(tier);
+        if (tier === 'claude') nmem.spaces.push({ id: own, defaultRetrievalMode: 'shared', sharedSpaceIds: ['foreign'] });
+        const bundle = bundleOf({
+            accountId: tier === 'foreign-bundle' ? 'other' : 'svc',
+            builtinRequiredMcps: ['lmc'], specialistServiceOnly: true, specialistSharedMemorySpace: 'shared-all',
+            ...(tier !== 'public' ? { specialistDeptMemorySpace: tier === 'invalid-dept' ? 'dept-../42' : dept } : {}),
+            ...(personal || ['wrong-id', 'missing-owner', 'foreign-bundle', 'wrong-owner'].includes(tier) ? {
+                specialistPersonalSpaceId: tier === 'wrong-id' ? 'sp-sp_ijklmnop' : own,
+                ...(tier === 'missing-owner' ? {} : { specialistOwnerReadOnlySpaceId: tier === 'wrong-owner' ? own : owner }),
+            } : {}),
+        });
+        let currentBundle: MarketplaceRuntimeBundle | null = bundle;
+        const runtime = await startSharedAccountPolicyRuntime({
+            getAuthToken: () => 'test-session', fetchMarketplaceBundle: async () => currentBundle,
+            accountId: 'svc', accountUsername: '__specialist__sp_abcdefgh', engine: tier === 'codex' || tier === 'claude' ? tier : 'agy',
+            marketplaceBundle: bundle, lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+            workspaceDir: join(lmcHome, 'specialist'),
+        });
+        runtimes.push(runtime);
+        expect(runtime.agyPluginLinks).toEqual([]);
+        expect(runtime.env.NMEM_API_URL).not.toContain('/capture');
+        expect(runtime.env.NMEM_SPACE).toBeUndefined();
+        expect(runtime.specialistWritableMemorySpace).toBe(personal ? own : undefined);
+        expect(nmem.spaces.length).toBe(personal ? 1 : 0);
+        if (personal) expect(nmem.spaces[0]).toMatchObject({ id: own, defaultRetrievalMode: 'strict', sharedSpaceIds: [] });
+        const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        const call = async (name: string, args: Record<string, unknown> = {}) => {
+            const response = await fetch(mcp.url, { method: 'POST',
+                headers: { ...mcp.headers, 'x-nmem-space-id': 'member-victim', 'x-nmem-agent-id': 'untrusted' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: name ? 'tools/call' : 'tools/list',
+                    params: { name, arguments: args } }) });
+            return await response.json() as any;
+        };
+        const names = (await call('')).result.tools.map((tool: any) => tool.name);
+        expect(names.includes('memory_add')).toBe(personal);
+        expect(names).not.toContain('sync_thread');
+        const readable = personal ? [own, owner, dept, 'shared-all'] : tier === 'department' ? [dept, 'shared-all'] : ['shared-all'];
+        const before = nmem.mcpCalls().length;
+        await call('memory_search', { query: 'test' });
+        expect(nmem.mcpCalls().slice(before).map(c => c.headers['x-nmem-space-id']).sort()).toEqual([...readable].sort());
+        for (const space_id of [...readable, 'dept-other', 'member-victim', 'all', 'default', 'sp-sp_ijklmnop']) {
+            const read = await call('get_memory_by_id', { space_id, memory_id: 'example' });
+            expect(Boolean(read.error || read.result?.isError)).toBe(!readable.includes(space_id));
+            const write = await call('memory_add', { space_id, content: 'test' });
+            expect(Boolean(write.error || write.result?.isError)).toBe(!(personal && space_id === own));
+        }
+        const start = nmem.mcpCalls().length;
+        await call('memory_add', { spaceId: owner });
+        await call('sync_thread');
+        await call('memory_add', { content: 'work note' });
+        expect(nmem.mcpCalls().length - start).toBe(personal ? 1 : 0);
+        for (const c of nmem.mcpCalls()) {
+            expect(c.headers['x-nmem-space-protocol']).toBe('exact-v1');
+            expect(c.headers['x-nmem-agent-id']).toBeUndefined();
+            if (c.message.params?.name === 'memory_add') expect(c.headers['x-nmem-space-id']).toBe(own);
+        }
+        if (personal || tier === 'department') {
+            const baseline = nmem.mcpCalls().length;
+            currentBundle = null;
+            expect((await call('memory_search')).error).toBe('specialist_memory_not_authorized');
+            currentBundle = bundleOf({ ...bundle, specialistDeptMemorySpace: 'dept-other' });
+            expect((await call(personal ? 'memory_add' : 'memory_search')).error).toBe('specialist_memory_not_authorized');
+            expect(nmem.mcpCalls().length).toBe(baseline);
+            currentBundle = bundle;
+        }
+        runtime.syncMarketplaceRules(personal ? { ...bundle, specialistOwnerReadOnlySpaceId: 'member-different' } : null);
+        const count = nmem.mcpCalls().length;
+        await call('memory_search');
+        expect(nmem.mcpCalls().length).toBe(count);
+    });
+
     it('specialistServiceOnly mounts read-only shared-all memory only when attested and never creates personal writable memory', async () => {
         const nmem = await startFakeNmem();
         const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);

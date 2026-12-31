@@ -85,6 +85,7 @@ import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
 import { ComposerAutopilotButton } from './lmc/ComposerAutopilotButton';
 import { ComposerPlusSheet } from './lmc/ComposerPlusSheet';
 import { ComposerSpecialistQuickBar, appendComposerMentionToken } from './lmc/ComposerSpecialistQuickBar';
+import { useQuickSpecialistBarHidden, writeQuickSpecialistBarHidden } from './lmc/quickSpecialists';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
 import type { SwitchableEngine } from '@/sync/engineSwitch';
@@ -1683,6 +1684,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [availableModes, handleSettingsSelect, isCodex, isGemini, permissionModeKey, props.onPermissionModeChange, withSandboxSuffix]);
 
     const currentAccount = useCurrentLmcAccount();
+    const specialistBarHidden = useQuickSpecialistBarHidden(currentAccount.accountId);
     const modelSettingsGroups = React.useMemo<NativeSettingsMenuGroup[]>(() => {
         const groups: NativeSettingsMenuGroup[] = [];
         // A native menu has no room for a panel, so it keeps flat lists — but it
@@ -1950,6 +1952,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     inputRef.current?.setTextAndSelection(next, { start: next.length, end: next.length });
                                     inputRef.current?.focus();
                                 }}
+                                onShowSpecialistBar={Platform.OS === 'web' && props.sessionId && specialistBarHidden ? () => writeQuickSpecialistBarHidden(currentAccount.accountId, false) : undefined}
                                 buttonStyle={styles.lmcIconButton}
                             />
                         )}

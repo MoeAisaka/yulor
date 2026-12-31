@@ -9,6 +9,7 @@
  */
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
+import { isSpecialistSessionEnv } from '@/modules/yulor/specialistRuntime';
 import { resolveWorkerPermissionMode } from './workerPermission';
 import { isRemoteCodexPermissionMode } from '@/codex/executionPolicy';
 import { isPermissionMode } from '@/claude/utils/permissionMode';
@@ -99,6 +100,12 @@ export function configDirectives(text: string | undefined): WorkerConfig {
         if (key === 'model') out.model = m[2];
         else if (key === 'effort') out.effort = m[2];
         else out.permissionMode = m[2];
+    }
+    // Both legacy and receipt-backed mail use this parser. Neither hand-written
+    // configuration nor a task envelope may override the specialist sandbox.
+    if (isSpecialistSessionEnv()) {
+        delete out.workerDefault;
+        delete out.permissionMode;
     }
     return out;
 }

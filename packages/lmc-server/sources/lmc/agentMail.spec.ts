@@ -5,18 +5,18 @@ import { lmcAgentMailRoutes } from './agentMail';
 const { rows, database, verifyTokenMock, directory, sessionRows } = vi.hoisted(() => {
     const rows = new Map<string, any>();
     const directory: Array<{ accountId: string; sessionId: string; body: string; updatedAt: Date }> = [];
-    const sessionRows: Array<{ id: string; accountId: string; active: boolean }> = [];
+    const sessionRows: Array<{ id: string; accountId: string; active: boolean; tag?: string }> = [];
     const verifyTokenMock = vi.fn(async (_token: string): Promise<any> => ({ kind: 'device', userId: 'account' }));
     const database = {
         session: {
             findFirst: async ({ where }: any) => where.accountId === 'account' && ['hub', 'worker'].includes(where.id) ? { id: where.id } : null,
             findMany: async ({ where }: any) => sessionRows
-                .filter((row) => row.accountId === where.accountId && where.id.in.includes(row.id) && (where.active === undefined || row.active === where.active))
+                .filter((row) => row.accountId === where.accountId && (where.tag ? where.tag.in.includes(row.tag) : where.id.in.includes(row.id)) && (where.active === undefined || row.active === where.active))
                 .map((row) => ({ id: row.id, active: row.active })),
         },
         agentDirectoryEntry: {
             findMany: async ({ where }: any) => directory
-                .filter((entry) => entry.accountId === where.accountId)
+                .filter((entry) => entry.accountId === where.accountId && (!where.sessionId || where.sessionId.in.includes(entry.sessionId)))
                 .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
                 .map(({ sessionId, body, updatedAt }) => ({ sessionId, body, updatedAt })),
         },
@@ -45,6 +45,7 @@ const { rows, database, verifyTokenMock, directory, sessionRows } = vi.hoisted((
     };
     return { rows, database, verifyTokenMock, directory, sessionRows };
 });
+vi.mock('./specialists/leadWorkers', () => ({ requireLeadRun: async () => ({ parent: 'hub' }) }));
 vi.mock('@/storage/db', () => ({ db: database }));
 vi.mock('./auth', () => ({ lmcAuth: { verifyToken: verifyTokenMock, agentChannelKey: async () => 'test-key' } }));
 
@@ -192,6 +193,31 @@ describe('agent directory: live sessions by default, ended ones on request (v2.1
             { id: 'ended-1', accountId: 'account', active: false },
             { id: 'foreign-1', accountId: 'other-account', active: true },
         );
+    });
+
+    it('limits specialist mail and directory entries to the parent and its reserved children', async () => {
+        const common = { specialistService: true, specialistId: 'sp_abcdefgh', specialistRunId: 'sr_abcdefghij', machineId: 'm1' };
+        const lead = { ...common, sessionId: 'hub', allowChildWorkers: true };
+        const worker = { ...common, sessionId: 'worker', specialistChildWorker: true, parentSessionId: 'hub' };
+        const asSession = (extras: typeof lead | typeof worker) => verifyTokenMock.mockResolvedValueOnce({ kind: 'session', userId: 'account', extras });
+        for (const [id, tag] of [['hub', 'specialist:run'], ['worker', 'specialist-worker:hub:0'], ['outsider', 'specialist-worker:other:0']]) {
+            sessionRows.push({ id, tag, accountId: 'account', active: true });
+            directory.push({ sessionId: id, accountId: 'account', body: 'entry', updatedAt: new Date(1000) });
+        }
+        asSession(lead);
+        expect((await list('?includeInactive=1')).json().entries.map((e: any) => e.sessionId)).toEqual(['worker']);
+        asSession(worker);
+        expect((await list()).json().entries.map((e: any) => e.sessionId)).toEqual(['hub']);
+        const send = (fromSessionId: string, toSessionId: string) => app.inject({ method: 'POST', url: '/v1/lmc/agent/mail',
+            payload: { fromSessionId, toSessionId, body: 'message', hop: 1 } });
+        asSession(lead);
+        expect((await send('hub', 'worker')).statusCode).toBe(200);
+        asSession(lead);
+        expect((await send('hub', 'outsider')).statusCode).toBe(403);
+        asSession(worker);
+        expect((await send('worker', 'hub')).statusCode).toBe(200);
+        asSession(worker);
+        expect((await send('worker', 'outsider')).statusCode).toBe(403);
     });
 
     it('returns only live sessions by default, each marked active', async () => {

@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '@/generated/client';
 import { isPendingApprovalBlocked, parseBearerAuthorization, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '@/lmc/access/pendingApproval';
+import { canUseChildMachine } from '../specialists/leadPolicy';
+import { requireLeadRun } from '../specialists/leadWorkers';
 import { specialistStore } from '../specialists/store';
 import { assertBotScopeNotMutated, assertOrchestrationRoleNotForged } from '@/app/api/socket/sessionUpdateHandler';
 import { isRequestClosed } from '@/app/api/bodyLimits';
@@ -1730,6 +1732,9 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
         };
         scope.get('/v1/lmc/shared-machines', async req => {
             const actor = await identity(req.headers.authorization, ['web', 'device', 'session']);
+            const scope = actor.kind === 'session' ? parseRuntimeScope(actor.extras) : null;
+            const lead = scope?.specialistService ? await requireLeadRun(scope, actor.userId) : null;
+            if (lead && !scope?.allowChildWorkers) throw new AccessError(403, 'worker_recursion_forbidden', '执行节点无权查看设备');
             const [policies, actorActiveSessions] = await Promise.all([
                 db.lmcResourcePolicy.findMany({ where: { kind: 'machine', grants: { some: { accountId: actor.userId } } }, include: { grants: { where: { accountId: actor.userId } } } }),
                 db.session.findMany({ where: { accountId: actor.userId, active: true }, select: { id: true } }),
@@ -1750,7 +1755,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             // v2.9.0: merge explicit pinned grants with admin-owned cluster machines for cluster-enabled actors.
             const actorAccount = await db.account.findUnique({ where: { id: actor.userId }, select: { id: true, enabled: true, role: true } });
             const clusterEntries = new Map<string, string[]>();
-            if (actorAccount?.enabled) {
+            if (!lead && actorAccount?.enabled) {
                 const clusterIds = clusterStore.listClusterMachineIds();
                 if (clusterIds.length > 0) {
                     const clusterMachines = await db.machine.findMany({ where: { id: { in: clusterIds }, accountId: { not: actor.userId } }, select: { id: true, accountId: true, dataEncryptionKey: true } });
@@ -1763,7 +1768,16 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                 }
             }
             const entries: Array<{ machineId: string; ownerAccountId: string | null; rawActions: string[]; source: 'grant' | 'cluster' | 'both' }> = [];
-            for (const policy of policies) {
+            if (lead) {
+                const hosts = await db.machine.findMany({
+                    where: { account: { enabled: true, role: 'admin' },
+                        OR: [{ accountId: lead.spec.ownerAccountId }, { id: lead.run.executionSnapshot!.machineId }] },
+                    select: { id: true, accountId: true },
+                });
+                for (const host of hosts) entries.push({ machineId: host.id, ownerAccountId: host.accountId,
+                    rawActions: ['read', ...SHARED_MACHINE_ENGINES.map(e => `execute:${e}`)], source: 'grant' });
+            }
+            for (const policy of lead ? [] : policies) {
                 const grantActions = Array.isArray(policy.grants[0]?.actions) ? (policy.grants[0].actions as string[]) : [];
                 const cluster = clusterEntries.get(policy.resourceId);
                 if (cluster) {
@@ -1805,7 +1819,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
                     return { metadata: meta, daemonState: state };
                 }));
                 const isMachineActive = machine.active && Date.now() - machine.lastActiveAt.getTime() < 90_000;
-                const resources = isMachineActive
+                const resources = !lead && isMachineActive
                     ? filterSharedMachineResources(daemonState, actorSessionIds, liveActorMemory)
                     : undefined;
                 const host = typeof metadata.host === 'string' && metadata.host.trim() ? metadata.host.trim() : undefined;
@@ -1943,6 +1957,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             // v2.10.56: regular members get opaque cloud-node labels and status-only telemetry;
             // admin / co_admin keep the full payload unchanged.
             const isRegularMember = actorAccount?.role === 'member';
+            if (lead) return { machines: sanitizeSharedMachineListForMember(result) };
             const machines = isRegularMember ? sanitizeSharedMachineListForMember(result) : result;
             const clusterView = cluster && isRegularMember ? maskMemberClusterNodeCounts(cluster) : cluster;
             return {
@@ -3240,6 +3255,10 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             let callerSessionId: string | undefined;
             if (actor.kind === 'session') {
                 const rtScope = parseRuntimeScope(actor.extras);
+                if (rtScope?.specialistService) {
+                    throw new AccessError(403, rtScope.specialistChildWorker ? 'worker_recursion_forbidden' : 'specialist_worker_forbidden',
+                        '专员不可直接创建通用会话');
+                }
                 if (!rtScope || rtScope.machineId !== machineId) {
                     throw new AccessError(403, 'machine_scope_mismatch', '会话凭据仅可在所属宿主机上启动执行单元');
                 }
@@ -4538,10 +4557,21 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             }
             return { type: 'success', sessionId: created.id };
         });
-        const assertSpecialistServiceRuntimeAuthorized = (
+        const assertSpecialistServiceRuntimeAuthorized = async (
             runtime: { userId: string; extras?: Record<string, unknown> },
             sessionId: string,
         ) => {
+            if (runtime.extras?.specialistChildWorker === true) {
+                const scope = parseRuntimeScope(runtime.extras);
+                if (!scope || scope.sessionId !== sessionId) throw new AccessError(403, 'specialist_session_revoked', '执行节点绑定不匹配');
+                const { spec, run } = await requireLeadRun(scope, runtime.userId);
+                const host = await db.machine.findUnique({ where: { id: scope.machineId },
+                    select: { accountId: true, account: { select: { role: true, enabled: true } } } });
+                if (!canUseChildMachine(host, scope.machineId, spec.ownerAccountId, run.executionSnapshot?.machineId)) {
+                    throw new AccessError(403, 'child_machine_forbidden', '执行节点宿主机授权已失效');
+                }
+                return;
+            }
             const runId = typeof runtime.extras?.specialistRunId === 'string' ? runtime.extras.specialistRunId : '';
             const specId = typeof runtime.extras?.specialistId === 'string' ? runtime.extras.specialistId : '';
             const tokenMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : '';
@@ -4575,7 +4605,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const rtScope = parseRuntimeScope(runtime.extras);
             const input = z.object({ metadata: z.string().max(1024 * 1024), agentState: z.string().nullable() }).strict().parse(req.body);
             if (isSpecialistService) {
-                assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
+                await assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
             }
             await accessTransaction(async tx => {
                 if (!isSpecialistService) {
@@ -4641,7 +4671,7 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             const { id: sessionId } = idSchema.parse(req.params);
             if (runtime.extras?.sessionId !== sessionId) throw new AccessError(403, 'scope', '会话身份不匹配');
             if (runtime.extras?.specialistService === true) {
-                assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
+                await assertSpecialistServiceRuntimeAuthorized(runtime, sessionId);
                 return { allowed: true };
             }
             const expectedMachineId = typeof runtime.extras?.machineId === 'string' ? runtime.extras.machineId : undefined;

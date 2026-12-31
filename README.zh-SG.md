@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.226` 里程碑新特性（`Agent 1.2.368`）**：**数字专员分级治理、无外框实体工牌与只读能力补全**（一等「公共员工 / 专属员工」权限分级覆盖花名册、运行总览、`@` 提及与决策台阅览室；服务端持久化 `NO.0001` 顺序递增工号；无外框悬浮实体工牌弹窗与卡底内嵌派单；补全经审计的 SQL 估费/黄金 SQL/元数据、Figma REST 与 DevOps 只读 MCP 白名单并增强 `server/tool` 拦截日志），**零依赖只读 Figma REST MCP 与 Bridge `create_page`**（容器化免插件只读设计稿 MCP 含按 Token 隔离的 LRU 缓存与 SSRF 防护、个人/团队 Figma 清晰命名区分，以及插件 Bridge 新增 `create_page` 与 `figma.new` 引导），**共享宿主机安全与超大文本防 OOM 预览加固**（共享 Linux 宿主机本人 Plan 目录 `--ro-bind` 只读预览、2 MiB 分片截断与 >100 MiB 头部 256 KiB `prefixOnly` 预览及单 fd 8 MiB 读取、共享成员 `preview_start`/`preview_inspect` 锁定个人回环端口段拦截代理/控制面端口与全网卡监听、`internal_app` 同步封禁代理端口），**全链路跨实例用量无缝统合与 Codex 额度自适应**（团队分母排除 `__specialist__*` 服务账号、仪表盘全链路纯数值无痕合并、Codex 按实际返回窗口紧凑展示 `7d`/`5h` 额度），以及 **钉钉群聊 FIFO 排队与导航细节打磨**（每群有界排队与出队复核、按群隔离引用补全、三处能力市场入口统一直达 `/marketplace`、社区成员全胶囊圆角与精简主菜单）。
+> **`v2.10.229` · `Agent 1.2.369`** — 可通过赛博人事创建个人数字专员，分享给部门或申请全员公开。在能力市场查找专员后，可将常用专员固定到输入框上方。
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

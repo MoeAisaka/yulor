@@ -2814,9 +2814,9 @@ function normalizeActiveSpecialistsDigest(
         const duty = clean(item.duty, 120);
         if (!name || !duty) continue;
         seen.add(id);
-        out.push({ id, name, role: role || name, duty });
+        out.push({ id, name, role: role || name, duty, ...(item.isHrSpecialist === true ? { isHrSpecialist: true } : {}) });
     }
-    out.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    out.sort((a, b) => Number(!!b.isHrSpecialist) - Number(!!a.isHrSpecialist) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     return out.slice(0, MAX_ACTIVE_SPECIALISTS_DIGEST);
 }
 
@@ -5873,6 +5873,7 @@ export const marketplaceStore = {
             confidentialOnly?: boolean;
             specialistServiceOnly?: boolean;
             specialistAllowedItemIds?: readonly string[];
+            specialistMemory?: import('../specialists/memoryPolicy').SpecialistMemoryGrant;
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
@@ -6395,7 +6396,7 @@ export const marketplaceStore = {
             ...(confidentialOnly ? { confidentialOnly: true } : {}),
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             ...(specialistServiceOnly ? { specialistServiceOnly: true } : {}),
-            ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
+            ...(specialistSharedMemorySpace ? { ...options?.specialistMemory, specialistSharedMemorySpace } : {}),
             ...(memberTopDeptId ? { memberTopDeptId } : {}),
             failedPreflightMcpIds: sortedFailedPreflight,
             mcpServers: sortedMcps.map((s) => ({
@@ -6471,7 +6472,7 @@ export const marketplaceStore = {
             ...(confidentialOnly ? { confidentialOnly: true as const } : {}),
             ...(confidentialSharedMemorySpace ? { confidentialSharedMemorySpace } : {}),
             ...(specialistServiceOnly ? { specialistServiceOnly: true as const } : {}),
-            ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
+            ...(specialistSharedMemorySpace ? { ...options?.specialistMemory, specialistSharedMemorySpace } : {}),
             ...(memberTopDeptId ? { memberTopDeptId } : {}),
             summary: {
                 revision: state.revision,
@@ -6501,6 +6502,7 @@ export const marketplaceStore = {
             confidentialOnly?: boolean;
             specialistServiceOnly?: boolean;
             specialistAllowedItemIds?: readonly string[];
+            specialistMemory?: import('../specialists/memoryPolicy').SpecialistMemoryGrant;
             audienceContext?: AccountAudienceContext | null;
             allowedPersonalPrivateIps?: readonly string[];
             activeSpecialists?: readonly MarketplaceActiveSpecialistDigestItem[];

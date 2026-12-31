@@ -21,11 +21,14 @@ import {
     MAX_SPECIALIST_RUNS,
     MAX_SPECIALISTS,
     SPECIALIST_AGENTS,
+    SPECIALIST_BUSINESS_LINES,
     SPECIALIST_EFFORTS,
     SPECIALIST_ICONS,
     SPECIALIST_ID_RE,
     SPECIALIST_ITEM_ID_RE,
+    SPECIALIST_MEMORY_SCOPES,
     SPECIALIST_PERMISSION_MODES,
+    SPECIALIST_PUBLISH_REVIEW_STATUSES,
     SPECIALIST_RUN_ID_RE,
     SPECIALIST_SLUG_RE,
     SAFE_ACCOUNT_ID_RE,
@@ -36,12 +39,16 @@ import {
     type SpecialistAccessScope,
     type SpecialistAgent,
     type SpecialistApprovalRecord,
+    type SpecialistBusinessLine,
     type SpecialistCreateInputSchema,
     type SpecialistDeliverable,
     type SpecialistEffort,
     type SpecialistExternalRunInputSchema,
     type SpecialistIcon,
+    type SpecialistMemoryScope,
     type SpecialistPermissionMode,
+    type SpecialistPublishReviewRecord,
+    type SpecialistPublishReviewStatus,
     type SpecialistRun,
     type SpecialistRunStatus,
     type SpecialistStats,
@@ -60,6 +67,50 @@ const VALID_ICONS = new Set<string>(SPECIALIST_ICONS);
 const VALID_AGENTS = new Set<string>(SPECIALIST_AGENTS);
 const VALID_EFFORTS = new Set<string>(SPECIALIST_EFFORTS);
 const VALID_PERMISSIONS = new Set<string>(SPECIALIST_PERMISSION_MODES);
+const VALID_BUSINESS_LINES = new Set<string>(SPECIALIST_BUSINESS_LINES);
+const VALID_MEMORY_SCOPES = new Set<string>(SPECIALIST_MEMORY_SCOPES);
+const VALID_PUBLISH_REVIEW_STATUSES = new Set<string>(SPECIALIST_PUBLISH_REVIEW_STATUSES);
+
+function normalizeBusinessLine(raw: unknown): SpecialistBusinessLine {
+    return typeof raw === 'string' && VALID_BUSINESS_LINES.has(raw) ? (raw as SpecialistBusinessLine) : 'general';
+}
+
+function defaultMemoryScopeForAudience(audience: DigitalSpecialist['audience']): SpecialistMemoryScope {
+    if (audience.mode !== 'targeted') return 'public_shared_only';
+    return audience.deptIds.length > 0 ? 'department_readonly' : 'personal_only';
+}
+
+function normalizeMemoryScope(raw: unknown, audience: DigitalSpecialist['audience']): SpecialistMemoryScope {
+    return typeof raw === 'string' && VALID_MEMORY_SCOPES.has(raw)
+        ? (raw as SpecialistMemoryScope)
+        : defaultMemoryScopeForAudience(audience);
+}
+
+function sanitizePublishReview(raw: unknown): SpecialistPublishReviewRecord | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const status = typeof obj.status === 'string' && VALID_PUBLISH_REVIEW_STATUSES.has(obj.status)
+        ? (obj.status as SpecialistPublishReviewStatus)
+        : 'none';
+    if (status === 'none') return null;
+    return {
+        status,
+        requestedAt: typeof obj.requestedAt === 'number' && Number.isFinite(obj.requestedAt) ? Math.floor(obj.requestedAt) : null,
+        requestedByAccountId: typeof obj.requestedByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.requestedByAccountId.trim())
+            ? obj.requestedByAccountId.trim()
+            : null,
+        reviewedAt: typeof obj.reviewedAt === 'number' && Number.isFinite(obj.reviewedAt) ? Math.floor(obj.reviewedAt) : null,
+        reviewedByAccountId: typeof obj.reviewedByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.reviewedByAccountId.trim())
+            ? obj.reviewedByAccountId.trim()
+            : null,
+        reviewedByName: typeof obj.reviewedByName === 'string' && obj.reviewedByName.trim()
+            ? scrubSpecialistText(obj.reviewedByName, 80, false)
+            : null,
+        note: typeof obj.note === 'string' && obj.note.trim()
+            ? scrubSpecialistText(obj.note, 400, true)
+            : null,
+    };
+}
 
 interface StoredSpecialistsFile {
     version: 1;
@@ -131,10 +182,10 @@ function assignSequentialBadgeNumbers(
     return Math.min(MAX_BADGE_NUMBER + 1, Math.max(storedNext, nextCandidate, maxAssigned + 1));
 }
 
-function resolveSpecialistAudience(
+export function resolveSpecialistAudience(
     accessScope: SpecialistAccessScope | undefined,
     audience: DigitalSpecialist['audience'] | undefined,
-    fallback: DigitalSpecialist['audience'],
+    fallback: DigitalSpecialist['audience'] = DEFAULT_MARKETPLACE_AUDIENCE,
 ) {
     const base = audience !== undefined ? normalizeMarketplaceAudience(audience) : normalizeMarketplaceAudience(fallback);
     if (accessScope === 'public') {
@@ -238,6 +289,7 @@ function mergeDeliverables(
 function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
     return {
         ...s,
+        ...(s.publishReview ? { publishReview: { ...s.publishReview } } : {}),
         approverAccountIds: [...s.approverAccountIds],
         audience: {
             mode: s.audience.mode,
@@ -372,6 +424,11 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         : {}) as Record<string, unknown>;
 
     const badgeNumber = normalizeBadgeNumber(obj.badgeNumber) ?? 0;
+    const audience = normalizeMarketplaceAudience(obj.audience);
+    const businessLine = normalizeBusinessLine(obj.businessLine);
+    const samplePrompt = scrubSpecialistText(obj.samplePrompt, 160, false);
+    const memoryScope = normalizeMemoryScope(obj.memoryScope, audience);
+    const publishReview = sanitizePublishReview(obj.publishReview);
     return {
         id: obj.id,
         badgeNumber,
@@ -380,15 +437,21 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         role,
         duty,
         description: scrubSpecialistText(obj.description, 800, true),
+        businessLine,
+        ...(samplePrompt ? { samplePrompt } : {}),
+        memoryScope,
+        ...(publishReview ? { publishReview } : {}),
         icon,
         ...(avatarFile ? { avatarFile } : {}),
         enabled: obj.enabled !== false,
+        isHrSpecialist: obj.isHrSpecialist === true,
+        ...(typeof obj.accentColor === 'string' && /^#[a-fA-F0-9]{6}$/.test(obj.accentColor) ? { accentColor: obj.accentColor } : {}),
         ownerAccountId,
         ...(typeof obj.serviceAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.serviceAccountId.trim())
             ? { serviceAccountId: obj.serviceAccountId.trim() }
             : {}),
         approverAccountIds: dedupIds(obj.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST),
-        audience: normalizeMarketplaceAudience(obj.audience),
+        audience,
         execution: {
             machineId: execObj.machineId.trim().slice(0, 191),
             directory: execObj.directory.trim().slice(0, 500),
@@ -396,6 +459,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
             ...(typeof execObj.model === 'string' && execObj.model.trim() ? { model: execObj.model.trim().slice(0, 120) } : {}),
             ...(effort ? { effort } : {}),
             useWorktree: execObj.useWorktree === true,
+            allowChildWorkers: execObj.allowChildWorkers === true,
             permissionMode,
             allowedMarketplaceItemIds: dedupIds(execObj.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST),
             systemInstructions: scrubSpecialistText(execObj.systemInstructions, 3000, true),
@@ -443,6 +507,18 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
     const executionSnapshot = rawSnap && typeof rawSnap.machineId === 'string' && rawSnap.machineId.trim()
         ? {
             machineId: rawSnap.machineId.trim().slice(0, 191),
+            ...((obj.triggeredByAccountId === null || (typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)))
+                && typeof rawSnap.memoryOwnerId === 'string' && SAFE_ACCOUNT_ID_RE.test(rawSnap.memoryOwnerId)
+                && typeof rawSnap.memoryScope === 'string' && VALID_MEMORY_SCOPES.has(rawSnap.memoryScope)
+                ? { memoryOwnerId: rawSnap.memoryOwnerId, memoryScope: rawSnap.memoryScope as SpecialistMemoryScope } : {}),
+            ...(rawSnap.hrAtDispatch === true && obj.triggerKind === 'manual'
+                && typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)
+                ? { hrAtDispatch: true as const } : {}),
+            allowChildWorkers: rawSnap.allowChildWorkers === true,
+            ...(typeof rawSnap.leadDirectory === 'string' && typeof rawSnap.leadWorktree === 'boolean'
+                ? { leadDirectory: rawSnap.leadDirectory, leadWorktree: rawSnap.leadWorktree } : {}),
+            ...(typeof rawSnap.leadOwnerId === 'string' && SAFE_ACCOUNT_ID_RE.test(rawSnap.leadOwnerId)
+                ? { leadOwnerId: rawSnap.leadOwnerId } : {}),
             permissionMode: (typeof rawSnap.permissionMode === 'string' && VALID_PERMISSIONS.has(rawSnap.permissionMode)
                 ? rawSnap.permissionMode
                 : 'default') as SpecialistPermissionMode,
@@ -725,6 +801,10 @@ export const specialistStore = {
         return found ? cloneSpecialist(found) : null;
     },
 
+    countOwnedSpecialists(ownerAccountId: string): number {
+        return readFileState(false).specialists.filter((s) => s.ownerAccountId === ownerAccountId).length;
+    },
+
     listRuns(filter?: {
         specialistId?: string;
         status?: SpecialistRunStatus;
@@ -771,7 +851,7 @@ export const specialistStore = {
     },
 
     createSpecialist(
-        input: z.infer<typeof SpecialistCreateInputSchema>,
+        input: z.infer<typeof SpecialistCreateInputSchema> & { publishReview?: SpecialistPublishReviewRecord | null },
         actorId: string,
         nowMs = Date.now(),
     ): { specialist: DigitalSpecialist; webhookSecret?: string } {
@@ -820,6 +900,11 @@ export const specialistStore = {
         if (badgeNumber > MAX_BADGE_NUMBER) {
             throw new AccessError(409, 'specialist_badge_limit_reached', '数字专员工牌号已达上限，无法继续分配');
         }
+        const audience = resolveSpecialistAudience(input.accessScope, input.audience, { ...DEFAULT_MARKETPLACE_AUDIENCE });
+        const businessLine = normalizeBusinessLine(input.businessLine);
+        const samplePrompt = scrubSpecialistText(input.samplePrompt, 160, false);
+        const memoryScope = normalizeMemoryScope(input.memoryScope, audience);
+        const publishReview = sanitizePublishReview(input.publishReview);
         const created: DigitalSpecialist = {
             id,
             badgeNumber,
@@ -828,13 +913,19 @@ export const specialistStore = {
             role: scrubSpecialistText(input.role, 48, false),
             duty: scrubSpecialistText(input.duty, 120, false),
             description: scrubSpecialistText(input.description, 800, true),
+            businessLine,
+            ...(samplePrompt ? { samplePrompt } : {}),
+            memoryScope,
+            ...(publishReview ? { publishReview } : {}),
             icon: input.icon,
             ...(input.avatarFile ? { avatarFile: input.avatarFile } : {}),
             enabled: input.enabled,
+            isHrSpecialist: input.isHrSpecialist === true,
+            ...(input.accentColor ? { accentColor: input.accentColor } : {}),
             ownerAccountId,
             approverAccountIds: dedupIds(input.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST)
                 .filter((aid) => aid !== ownerAccountId),
-            audience: resolveSpecialistAudience(input.accessScope, input.audience, { ...DEFAULT_MARKETPLACE_AUDIENCE }),
+            audience,
             execution: {
                 machineId: input.execution.machineId.trim(),
                 directory: input.execution.directory.trim(),
@@ -842,6 +933,7 @@ export const specialistStore = {
                 ...(input.execution.model?.trim() ? { model: input.execution.model.trim() } : {}),
                 ...(input.execution.effort ? { effort: input.execution.effort } : {}),
                 useWorktree: input.execution.useWorktree,
+                allowChildWorkers: input.execution.allowChildWorkers === true,
                 permissionMode: input.execution.permissionMode,
                 allowedMarketplaceItemIds: dedupIds(
                     input.execution.allowedMarketplaceItemIds,
@@ -876,7 +968,7 @@ export const specialistStore = {
 
     updateSpecialist(
         id: string,
-        patch: z.infer<typeof SpecialistUpdateInputSchema>,
+        patch: z.infer<typeof SpecialistUpdateInputSchema> & { publishReview?: SpecialistPublishReviewRecord | null },
         nowMs = Date.now(),
     ): { specialist: DigitalSpecialist; webhookSecret?: string } {
         const state = cloneFileState(readFileState(true));
@@ -885,6 +977,8 @@ export const specialistStore = {
             throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
         }
         const cur = state.specialists[idx];
+        // updatedAt is also the optimistic revision checked when publishing.
+        nowMs = Math.max(nowMs, cur.updatedAt + 1);
         const nextOwner = patch.ownerAccountId ?? cur.ownerAccountId;
         const nextApprovers = patch.approverAccountIds !== undefined
             ? dedupIds(patch.approverAccountIds, SAFE_ACCOUNT_ID_RE, MAX_APPROVERS_PER_SPECIALIST).filter((a) => a !== nextOwner)
@@ -957,6 +1051,7 @@ export const specialistStore = {
                     ? (patch.execution.effort ? { effort: patch.execution.effort } : {})
                     : (cur.execution.effort ? { effort: cur.execution.effort } : {})),
                 useWorktree: patch.execution.useWorktree ?? cur.execution.useWorktree,
+                allowChildWorkers: patch.execution.allowChildWorkers ?? cur.execution.allowChildWorkers ?? false,
                 permissionMode: patch.execution.permissionMode ?? cur.execution.permissionMode,
                 allowedMarketplaceItemIds: patch.execution.allowedMarketplaceItemIds !== undefined
                     ? dedupIds(patch.execution.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST)
@@ -967,18 +1062,39 @@ export const specialistStore = {
             }
             : cur.execution;
 
+        const nextAudience = resolveSpecialistAudience(patch.accessScope, patch.audience, cur.audience);
+        const nextBusinessLine = patch.businessLine !== undefined
+            ? normalizeBusinessLine(patch.businessLine)
+            : normalizeBusinessLine(cur.businessLine);
+        const nextSamplePrompt = patch.samplePrompt !== undefined
+            ? scrubSpecialistText(patch.samplePrompt, 160, false)
+            : (cur.samplePrompt ?? '');
+        const nextMemoryScope = patch.memoryScope !== undefined
+            ? normalizeMemoryScope(patch.memoryScope, nextAudience)
+            : normalizeMemoryScope(cur.memoryScope, nextAudience);
+        const nextPublishReview = patch.publishReview !== undefined
+            ? sanitizePublishReview(patch.publishReview)
+            : (nextAudience.mode === 'all' && cur.publishReview?.status === 'pending' ? null : (cur.publishReview ?? null));
+
         const updated: DigitalSpecialist = {
             ...cur,
             ...(patch.name !== undefined ? { name: scrubSpecialistText(patch.name, 48, false) } : {}),
             ...(patch.role !== undefined ? { role: scrubSpecialistText(patch.role, 48, false) } : {}),
             ...(patch.duty !== undefined ? { duty: scrubSpecialistText(patch.duty, 120, false) } : {}),
             ...(patch.description !== undefined ? { description: scrubSpecialistText(patch.description, 800, true) } : {}),
+            businessLine: nextBusinessLine,
+            ...(nextSamplePrompt ? { samplePrompt: nextSamplePrompt } : { samplePrompt: undefined }),
+            memoryScope: nextMemoryScope,
+            publishReview: nextPublishReview?.status === 'pending'
+                ? { ...nextPublishReview, requestedAt: nowMs }
+                : nextPublishReview,
             ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
             ...(patch.avatarFile !== undefined ? { avatarFile: patch.avatarFile } : {}),
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+            ...(patch.isHrSpecialist !== undefined ? { isHrSpecialist: patch.isHrSpecialist } : {}),
             ownerAccountId: nextOwner,
             approverAccountIds: nextApprovers,
-            audience: resolveSpecialistAudience(patch.accessScope, patch.audience, cur.audience),
+            audience: nextAudience,
             execution: nextExec,
             triggers: {
                 manualEnabled: patch.triggers?.manualEnabled ?? cur.triggers.manualEnabled,
@@ -1003,6 +1119,68 @@ export const specialistStore = {
         state.updatedAt = nowMs;
         writeFileState(state);
         return { specialist: cloneSpecialist(updated), ...(rotatedSecret ? { webhookSecret: rotatedSecret } : {}) };
+    },
+
+    reviewSpecialistPublish(
+        id: string,
+        input: {
+            decision: 'approve' | 'reject';
+            expectedUpdatedAt?: number;
+            reviewerAccountId: string;
+            reviewerName: string;
+            note?: string | null;
+        },
+        nowMs = Date.now(),
+    ): DigitalSpecialist {
+        const state = cloneFileState(readFileState(true));
+        const idx = state.specialists.findIndex((s) => s.id === id);
+        if (idx < 0) {
+            throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
+        }
+        const cur = state.specialists[idx];
+        if (input.decision === 'approve' && input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== cur.updatedAt) {
+            throw new AccessError(409, 'review_revision_mismatch', '该数字专员在审核期间已被修改，请刷新核对最新内容后再批准');
+        }
+        nowMs = Math.max(nowMs, cur.updatedAt + 1);
+        if (cur.publishReview?.status !== 'pending') {
+            throw new AccessError(409, 'specialist_publish_not_pending', '该数字员工当前没有待审批的全员公开申请');
+        }
+        const cleanReviewerName = scrubSpecialistText(input.reviewerName, 80, false) || input.reviewerAccountId.slice(0, 8);
+        const cleanNote = input.note ? scrubSpecialistText(input.note, 400, true) : null;
+        const nextReview: SpecialistPublishReviewRecord = {
+            status: input.decision === 'approve' ? 'approved' : 'rejected',
+            requestedAt: cur.publishReview.requestedAt ?? nowMs,
+            requestedByAccountId: cur.publishReview.requestedByAccountId ?? cur.ownerAccountId,
+            reviewedAt: nowMs,
+            reviewedByAccountId: input.reviewerAccountId,
+            reviewedByName: cleanReviewerName,
+            note: cleanNote,
+        };
+        if (input.decision === 'approve' && cur.execution.allowChildWorkers) {
+            throw new AccessError(400, 'lead_specialist_admin_exclusive_only', '请先关闭执行节点授权再公开专员');
+        }
+        const nextAudience = input.decision === 'approve'
+            ? normalizeMarketplaceAudience({
+                mode: 'all',
+                deptIds: [],
+                accountIds: [],
+                excludeAccountIds: cur.audience.excludeAccountIds,
+            })
+            : cur.audience;
+        const nextMemoryScope = input.decision === 'approve' && cur.memoryScope === 'personal_only'
+            ? 'public_shared_only'
+            : normalizeMemoryScope(cur.memoryScope, nextAudience);
+        const updated: DigitalSpecialist = {
+            ...cur,
+            audience: nextAudience,
+            memoryScope: nextMemoryScope,
+            publishReview: nextReview,
+            updatedAt: nowMs,
+        };
+        state.specialists[idx] = updated;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneSpecialist(updated);
     },
 
     deleteSpecialist(id: string, nowMs = Date.now()): { deleted: boolean; cancelledRuns: SpecialistRun[] } {
@@ -1121,7 +1299,12 @@ export const specialistStore = {
             status: 'queued',
             machineId: spec.execution.machineId,
             executionSnapshot: {
+                memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
                 machineId: spec.execution.machineId,
+                ...(spec.execution.allowChildWorkers ? {
+                    allowChildWorkers: true, leadOwnerId: spec.ownerAccountId,
+                    leadDirectory: spec.execution.directory, leadWorktree: spec.execution.useWorktree,
+                } : {}),
                 permissionMode: spec.execution.permissionMode,
                 allowedMarketplaceItemIds: [...spec.execution.allowedMarketplaceItemIds],
             },
@@ -1187,7 +1370,14 @@ export const specialistStore = {
             status: 'queued',
             machineId: spec.execution.machineId,
             executionSnapshot: {
+                ...(spec.isHrSpecialist && input.triggerKind === 'manual' && input.triggeredByAccountId
+                    ? { hrAtDispatch: true as const } : {}),
+                memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
                 machineId: spec.execution.machineId,
+                ...(spec.execution.allowChildWorkers ? {
+                    allowChildWorkers: true, leadOwnerId: spec.ownerAccountId,
+                    leadDirectory: spec.execution.directory, leadWorktree: spec.execution.useWorktree,
+                } : {}),
                 permissionMode: spec.execution.permissionMode,
                 allowedMarketplaceItemIds: [...spec.execution.allowedMarketplaceItemIds],
             },
@@ -1575,6 +1765,8 @@ export const specialistStore = {
                 id: spec.id,
                 badgeNumber: spec.badgeNumber,
                 accessScope: deriveSpecialistAccessScope(spec.audience),
+                businessLine: normalizeBusinessLine(spec.businessLine),
+                samplePrompt: spec.samplePrompt ?? '',
                 name: spec.name,
                 role: spec.role,
                 duty: spec.duty,
@@ -1616,8 +1808,8 @@ export const specialistStore = {
             return cloneSpecialist(spec);
         }
         spec.serviceAccountId = cleanAcct;
-        spec.updatedAt = nowMs;
-        state.updatedAt = nowMs;
+        spec.updatedAt = Math.max(nowMs, spec.updatedAt + 1);
+        state.updatedAt = spec.updatedAt;
         writeFileState(state);
         return cloneSpecialist(spec);
     },

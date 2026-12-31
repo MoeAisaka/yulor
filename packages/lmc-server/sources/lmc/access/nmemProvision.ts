@@ -44,6 +44,11 @@ function renderSafeId(template: string, vars: Record<string, string>, label: str
     return rendered;
 }
 
+export function memberMemorySpaceId(accountId: string, username?: string, template?: string): string {
+    return renderSafeId(template ?? process.env.LMC_NMEM_SPACE_TEMPLATE ?? 'member-{accountSlug}',
+        { accountSlug: deriveSharedAccountSlug(accountId, username), accountId }, 'spaceId');
+}
+
 function directJsonRequest(
     baseUrl: URL,
     method: 'GET' | 'POST' | 'PATCH',
@@ -144,11 +149,7 @@ export async function provisionMemberNmemSpace(
 
     const apiKey = (opts.apiKey !== undefined ? opts.apiKey : (process.env.LMC_NMEM_API_KEY ?? null)) || null;
     const accountSlug = deriveSharedAccountSlug(opts.accountId, opts.username);
-    const spaceId = renderSafeId(
-        opts.spaceIdTemplate ?? process.env.LMC_NMEM_SPACE_TEMPLATE ?? 'member-{accountSlug}',
-        { accountSlug, accountId: opts.accountId },
-        'spaceId',
-    );
+    const spaceId = memberMemorySpaceId(opts.accountId, opts.username, opts.spaceIdTemplate);
     const agentId = renderSafeId(
         opts.agentIdTemplate ?? process.env.LMC_NMEM_AGENT_TEMPLATE ?? '{spaceId}-helper',
         { accountSlug, accountId: opts.accountId, spaceId },

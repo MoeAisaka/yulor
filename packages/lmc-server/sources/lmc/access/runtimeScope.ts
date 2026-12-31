@@ -1,3 +1,4 @@
+import { childSlots } from '../specialists/leadPolicy';
 import { db } from '@/storage/db';
 import {
     confidentialScopeFromSessionMetadata,
@@ -29,6 +30,9 @@ export type RuntimeScope = {
     specialistService?: true;
     specialistId?: string;
     specialistRunId?: string;
+    allowChildWorkers?: true;
+    specialistChildWorker?: true;
+    parentSessionId?: string;
 };
 export function parseRuntimeScope(value: unknown): RuntimeScope | null {
     const scope = value as (Partial<RuntimeScope> & {
@@ -42,9 +46,19 @@ export function parseRuntimeScope(value: unknown): RuntimeScope | null {
     if (!(scope && typeof scope.sessionId === 'string' && /^[\w-]{1,191}$/.test(scope.sessionId) && typeof scope.machineId === 'string' && /^[\w-]{1,191}$/.test(scope.machineId))) return null;
     const quickAsk = scope.quickAsk === true ? { quickAsk: true as const } : {};
     const confidential = scope.confidential === true ? { confidential: true as const } : {};
+    const child = scope.specialistChildWorker === true;
+    if (scope.specialistService !== undefined && typeof scope.specialistService !== 'boolean') return null;
+    if (scope.specialistChildWorker !== undefined && !child) return null;
+    if ((child || scope.allowChildWorkers !== undefined || scope.parentSessionId !== undefined) && scope.specialistService !== true) return null;
+    if (child && (typeof scope.parentSessionId !== 'string' || !/^[\w-]{1,191}$/.test(scope.parentSessionId)
+        || scope.parentSessionId === scope.sessionId)) return null;
+    if (!child && scope.parentSessionId !== undefined) return null;
     const specialistService = scope.specialistService === true
         ? {
             specialistService: true as const,
+            ...(child ? { specialistChildWorker: true as const, parentSessionId: scope.parentSessionId }
+                : scope.allowChildWorkers === true && !scope.botMode && !scope.quickAsk && !scope.confidential
+                    ? { allowChildWorkers: true as const } : {}),
             ...(typeof scope.specialistId === 'string' && /^sp_[a-z0-9]{8,24}$/.test(scope.specialistId) ? { specialistId: scope.specialistId } : {}),
             ...(typeof scope.specialistRunId === 'string' && /^sr_[a-z0-9]{10,32}$/.test(scope.specialistRunId) ? { specialistRunId: scope.specialistRunId } : {}),
         }
@@ -216,8 +230,36 @@ async function allowsSpecialistServiceRuntimeHttp(
     pathname: string,
     body?: any,
     searchParams?: URLSearchParams,
+    accountId?: string,
 ): Promise<boolean> {
     const sid = encodeURIComponent(scope.sessionId);
+    const child = scope.specialistChildWorker === true;
+    const lead = !child && scope.allowChildWorkers === true;
+    if ((lead || child) && scope.specialistId && scope.specialistRunId && !scope.botMode && !scope.quickAsk && !scope.confidential) {
+        if (lead && method === 'POST' && pathname === '/v1/lmc/orchestration/spawn-worker') {
+            return body?.hubSessionId === scope.sessionId && !body?.resumeSessionId && !body?.resumeOnly;
+        }
+        if (lead && method === 'GET' && pathname === '/v1/lmc/shared-machines') return true;
+        // The agent routes also restrict directory rows and derive a per-parent mail key.
+        if (method === 'GET' && (pathname === '/v1/lmc/agent/channel-key' || pathname === '/v1/lmc/agent/directory')) return true;
+        if (method === 'PUT' && pathname === '/v1/lmc/agent/directory') return body?.sessionId === scope.sessionId;
+        if (method === 'GET' && pathname === '/v1/lmc/agent/mail') return searchParams?.get('sessionId') === scope.sessionId;
+        if (method === 'POST' && pathname === '/v1/lmc/agent/mail/ack') return body?.sessionId === scope.sessionId;
+        const sending = method === 'POST' && pathname === '/v1/lmc/agent/mail';
+        const transcript = lead && method === 'GET' && (pathname.match(/^\/v1\/lmc\/sessions\/([\w-]{1,191})\/transcript$/)
+            ?? pathname.match(/^\/v3\/sessions\/([\w-]{1,191})\/messages$/));
+        if (sending || transcript) {
+            if (sending && body?.fromSessionId !== scope.sessionId) return false;
+            const target = transcript ? transcript[1] : body?.toSessionId;
+            if (typeof target !== 'string' || !/^[\w-]{1,191}$/.test(target)) return false;
+            if (child) return target === scope.parentSessionId;
+            if (target === scope.sessionId) return !sending;
+            if (!accountId) return false;
+            const row = await db.session.findUnique({ where: { id: target }, select: { accountId: true, tag: true } });
+            return row?.accountId === accountId && (childSlots(scope.sessionId).includes(row.tag)
+                || (!sending && row.tag === `closed-worker:${scope.sessionId}:${target}`));
+        }
+    }
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
     if (['GET', 'POST'].includes(method) && pathname === `/v3/sessions/${sid}/messages`) return true;
     if (method === 'POST' && pathname === `/v1/sessions/${sid}/push-event`) return true;
@@ -231,15 +273,19 @@ async function allowsSpecialistServiceRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/lmc/cluster/health-signal') return body?.machineId === scope.machineId;
     if (method === 'GET' && (pathname === '/v1/lmc/marketplace/runtime' || pathname === '/v1/lmc/marketplace/revisions')) return true;
     if (['POST', 'GET', 'DELETE'].includes(method) && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+    // The intake handler additionally verifies the live HR designation and bound manual run.
+    if (method === 'POST' && pathname === '/v1/lmc/specialists/hr-intake') {
+        return !child && !!scope.specialistRunId && !!scope.specialistId && !scope.botMode && !scope.quickAsk && !scope.confidential;
+    }
     // Specialist run self-status and self-report ONLY (strictly forbids dispatching other specialists).
-    if (scope.specialistRunId) {
+    if (!child && scope.specialistRunId) {
         const rid = encodeURIComponent(scope.specialistRunId);
         if (method === 'GET' && pathname === `/v1/lmc/specialists/runs/${rid}`) return true;
         if (method === 'POST' && pathname === `/v1/lmc/specialists/runs/${rid}/report`) {
             return body?.sessionId === scope.sessionId;
         }
     }
-    if (method === 'GET' && pathname === '/v1/lmc/specialists') return true;
+    if (!child && method === 'GET' && pathname === '/v1/lmc/specialists') return true;
     // Resource Hub read-only search/context + session-bound deliverables (routes enforce write/read-only boundaries).
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
         return searchParams?.get('sessionId') === scope.sessionId;
@@ -287,7 +333,8 @@ export async function allowsRuntimeHttp(
 ): Promise<boolean> {
     const sid = encodeURIComponent(scope.sessionId);
     const mid = encodeURIComponent(scope.machineId);
-    if (scope.specialistService === true) return allowsSpecialistServiceRuntimeHttp(scope, method, pathname, body, searchParams);
+    if (scope.specialistService === true) return allowsSpecialistServiceRuntimeHttp(scope, method, pathname, body, searchParams, accountId);
+    if (scope.specialistChildWorker || scope.allowChildWorkers) return false;
     if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
     if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
     if (scope.confidential === true && deniedForConfidentialSession(scope, method, pathname, body)) return false;

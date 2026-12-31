@@ -14,13 +14,15 @@ import { UtilityDialog } from '../UtilityDialog';
 import { specialistIcon } from './specialistIcons';
 import { specialistErrorText } from './specialistsModel';
 
-type Props = { specialist: DigitalSpecialist; onDispatched: (run: SpecialistRun) => void; onClose?: () => void };
+/** A work order already begun, for the person to complete. */
+export type DispatchDraft = { title: string; prompt: string };
+type Props = { specialist: DigitalSpecialist; draft?: DispatchDraft; onDispatched: (run: SpecialistRun) => void; onClose?: () => void };
 
-export const SpecialistDispatchDialog = React.memo(function SpecialistDispatchDialog({ specialist, onDispatched, onClose }: Props) {
+export const SpecialistDispatchDialog = React.memo(function SpecialistDispatchDialog({ specialist, draft, onDispatched, onClose }: Props) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const [title, setTitle] = React.useState('');
-    const [prompt, setPrompt] = React.useState('');
+    const [title, setTitle] = React.useState(draft?.title ?? '');
+    const [prompt, setPrompt] = React.useState(draft?.prompt ?? '');
     const [context, setContext] = React.useState('');
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
@@ -54,7 +56,7 @@ export const SpecialistDispatchDialog = React.memo(function SpecialistDispatchDi
                     </View>
                 </View>
                 <MissionField testID="specialist-dispatch-title" label={t('lmc.specialists.orderTitle')} placeholder={t('lmc.specialists.orderTitlePlaceholder')} value={title} onChangeText={setTitle} maxLength={SPECIALIST_LIMITS.title} editable={!busy} autoFocus />
-                <MissionField testID="specialist-dispatch-prompt" label={t('lmc.specialists.orderPrompt')} placeholder={t('lmc.specialists.orderPromptPlaceholder')} value={prompt} onChangeText={setPrompt} maxLength={SPECIALIST_LIMITS.prompt} editable={!busy} multiline style={{ minHeight: 120, lineHeight: 20, textAlignVertical: 'top' }} />
+                <MissionField testID="specialist-dispatch-prompt" label={t('lmc.specialists.orderPrompt')} placeholder={t('lmc.specialists.orderPromptPlaceholder')} value={prompt} onChangeText={setPrompt} maxLength={SPECIALIST_LIMITS.prompt} editable={!busy} multiline style={{ minHeight: draft ? 220 : 120, lineHeight: 20, textAlignVertical: 'top' }} />
                 <MissionField testID="specialist-dispatch-context" label={t('lmc.specialists.orderContext')} placeholder={t('lmc.specialists.orderContextPlaceholder')} value={context} onChangeText={setContext} maxLength={SPECIALIST_LIMITS.context} editable={!busy} multiline style={{ minHeight: 60, lineHeight: 20, textAlignVertical: 'top' }} />
                 <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{t('lmc.specialists.orderHint', { name: specialist.ownerName })}</Text>
                 {error ? <MissionNotice testID="specialist-dispatch-error" tone="danger" icon="alert-circle-outline">{error}</MissionNotice> : null}
@@ -67,6 +69,6 @@ export const SpecialistDispatchDialog = React.memo(function SpecialistDispatchDi
     );
 });
 
-export function openSpecialistDispatch(specialist: DigitalSpecialist, onDispatched: Props['onDispatched']): void {
-    Modal.show({ component: SpecialistDispatchDialog, props: { specialist, onDispatched }, blurBackdrop: true });
+export function openSpecialistDispatch(specialist: DigitalSpecialist, onDispatched: Props['onDispatched'], draft?: DispatchDraft): void {
+    Modal.show({ component: SpecialistDispatchDialog, props: { specialist, onDispatched, ...(draft ? { draft } : {}) }, blurBackdrop: true });
 }

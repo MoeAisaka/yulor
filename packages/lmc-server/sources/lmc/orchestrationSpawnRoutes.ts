@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { log } from '@/utils/log';
 import { AccessError, type AccountRole, type SharedMachineEngine } from './access/policy';
 import { assertModelSelectionAllowed, resolveEffectiveMemberPolicy, type PolicySessionRole } from './access/memberPolicies';
-import { parseRuntimeScope } from './access/runtimeScope';
+import { parseRuntimeScope, type RuntimeScope } from './access/runtimeScope';
 import { extractConcurrencyLimitError } from './access/deviceRuns';
 
 /** Overall server deadline kept strictly below the CLI's 115s HTTP timeout. */
@@ -68,6 +68,7 @@ export interface OrchestrationSpawnRouteDeps {
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccount: (userId: string) => Promise<{ id: string; enabled: boolean; role?: AccountRole } | null>;
+    spawnSpecialistChild?: (scope: RuntimeScope, accountId: string, input: OrchestrationSpawnBody) => Promise<OwnerSpawnSuccessResponse>;
     loadHubSession: (actorId: string, hubSessionId: string) => Promise<HubSessionRecord | null>;
     resolveTargetMachine: (
         actorId: string,
@@ -240,6 +241,9 @@ export function registerOrchestrationSpawnRoutes(
         }
         if (verified.kind === 'session') {
             const rtScope = parseRuntimeScope(verified.extras);
+            if (rtScope?.specialistChildWorker) {
+                return reply.code(403).send({ code: 'worker_recursion_forbidden', error: 'Workers cannot spawn workers' });
+            }
             if (!rtScope || rtScope.sessionId !== input.hubSessionId) {
                 return reply.code(403).send({
                     error: '会话凭据仅可为自身中枢会话发起跨机执行单元',
@@ -252,6 +256,14 @@ export function registerOrchestrationSpawnRoutes(
         const deadline = startedAt + ORCHESTRATION_TOTAL_TIMEOUT_MS;
 
         try {
+            const scope = verified.kind === 'session' ? parseRuntimeScope(verified.extras) : null;
+            if (scope?.specialistService) {
+                if (!scope.allowChildWorkers || !scope.specialistRunId || !scope.specialistId || scope.botMode
+                    || scope.quickAsk || scope.confidential || input.resumeSessionId || input.resumeOnly || !deps.spawnSpecialistChild) {
+                    throw new AccessError(403, 'specialist_worker_forbidden', '专员未获授权或不可唤醒已有会话');
+                }
+                return reply.send(await deps.spawnSpecialistChild(scope, verified.userId, input));
+            }
             const hub = await deps.loadHubSession(verified.userId, input.hubSessionId);
             if (!hub) {
                 return reply.code(404).send({ error: '指定的中枢会话不存在或不属于当前账号', code: 'hub_not_found' });

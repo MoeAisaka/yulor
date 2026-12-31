@@ -48,6 +48,7 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     onPasteImage,
     onTriggerSlashWorkflow,
     onInsertWorkflowCommand,
+    onShowSpecialistBar,
     buttonStyle,
 }: {
     hasSelectedImages?: boolean;
@@ -57,6 +58,8 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
     onPasteImage?: () => void;
     onTriggerSlashWorkflow?: () => void;
     onInsertWorkflowCommand?: (commandText: string) => void;
+    /** Given only while the person has put the digital staff bar away; brings it back. */
+    onShowSpecialistBar?: () => void;
     buttonStyle?: any;
 }) {
     const { theme } = useUnistyles();
@@ -185,6 +188,15 @@ export const ComposerPlusSheet = React.memo(function ComposerPlusSheet({
                 ? (zh ? `已启用 ${enabledWorkflows.length} 个工作流，点选直接插入` : `${enabledWorkflows.length} enabled — tap to insert`)
                 : (zh ? '查看已启用工作流或前往能力市场开启' : 'Browse enabled workflows or enable in Marketplace'),
             onPress: () => setWorkflowsExpanded((v) => !v),
+        });
+    }
+    if (onShowSpecialistBar) {
+        capabilityRows.push({
+            id: 'specialist-bar',
+            icon: 'users',
+            title: t('lmc.composer.quickSummonShowBar'),
+            subtitle: t('lmc.composer.quickSummonShowBarHint'),
+            onPress: () => runAction(onShowSpecialistBar),
         });
     }
     capabilityRows.push({

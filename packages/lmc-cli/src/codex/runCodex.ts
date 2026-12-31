@@ -6,7 +6,7 @@ import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { cachedDefaultEffort, cachedDefaultModel } from '@/runtime/modelCatalogCache';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { readComputerUseSetup } from '@/runtime/computerUse';
-import { clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import { buildSpecialistEnvVars, clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { codexUsageLimits } from './usageLimits';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
@@ -1989,7 +1989,7 @@ export async function runCodex(opts: {
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
-                ...(specialistBirth ? { LMC_SPECIALIST_ID: specialistBirth.specialistId } : {}),
+                ...(specialistBirth ? buildSpecialistEnvVars(specialistBirth) : {}),
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.

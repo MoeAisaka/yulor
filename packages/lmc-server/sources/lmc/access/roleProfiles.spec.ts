@@ -4,6 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 
+type AccountFilter = {
+    id?: { in?: string[] };
+    role?: { not?: string };
+    OR?: Array<{ NOT?: { username?: { startsWith: string } } }>;
+    AND?: AccountFilter[];
+};
+
 const mocks = vi.hoisted(() => ({
     accounts: new Map<string, { id: string; username: string | null; role: 'admin' | 'co_admin' | 'member'; enabled: boolean; accessVersion: number; createdAt: Date }>(),
     machines: new Map<string, { id: string; accountId: string; dataEncryptionKey: Buffer | null; active: boolean; updatedAt: Date }>(),
@@ -32,14 +39,16 @@ vi.mock('@/storage/db', () => {
                 rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
                 return rows[0] ?? null;
             }),
-            findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] }; role?: { not?: string } } } = {}) => {
+            findMany: vi.fn(async ({ where }: { where?: AccountFilter } = {}) => {
+                // withHumanAccountWhere wraps the requested IDs and service exclusion in AND.
                 let rows = [...mocks.accounts.values()];
-                if (where?.id?.in) {
-                    const set = new Set(where.id.in);
-                    rows = rows.filter((r) => set.has(r.id));
-                }
-                if (where?.role?.not) {
-                    rows = rows.filter((r) => r.role !== where.role!.not);
+                for (const filter of [where, ...(where?.AND ?? [])]) {
+                    const ids = filter?.id?.in;
+                    const excludedRole = filter?.role?.not;
+                    if (ids) rows = rows.filter(r => ids.includes(r.id));
+                    if (excludedRole) rows = rows.filter(r => r.role !== excludedRole);
+                    const excludedPrefix = filter?.OR?.find(clause => clause.NOT)?.NOT?.username?.startsWith;
+                    if (excludedPrefix) rows = rows.filter(r => !r.username?.startsWith(excludedPrefix));
                 }
                 return rows;
             }),

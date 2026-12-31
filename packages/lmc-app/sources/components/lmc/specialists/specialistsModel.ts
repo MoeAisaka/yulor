@@ -1,16 +1,25 @@
 /** What the specialist screens share: names for states, filters, the edit form and its rules. */
 import {
     SPECIALIST_LIMITS, awaitsMe, isActiveRun,
-    type DigitalSpecialist, type SpecialistAccessScope, type SpecialistAdminOptions, type SpecialistAgent, type SpecialistEffort, type SpecialistIcon, type SpecialistInput,
-    type SpecialistPermissionMode, type SpecialistRun, type SpecialistRunStatus, type SpecialistTriggerKind, type SpecialistWebhookProvider,
+    type DigitalSpecialist, type SpecialistAccessScope, type SpecialistAgent, type SpecialistBusinessLine, type SpecialistCreatorOptions, type SpecialistEffort, type SpecialistIcon,
+    type SpecialistInput, type SpecialistMachineOption, type SpecialistMemberInput, type SpecialistMemberPatch, type SpecialistMemoryScope, type SpecialistPermissionMode, type SpecialistRun, type SpecialistRunStatus,
+    type SpecialistShareTier, type SpecialistTriggerKind, type SpecialistWebhookProvider,
 } from '@/sync/apiSpecialists';
 import type { UiTone } from '@/components/ui/tokens';
 import { t } from '@/text';
 import { triggerLabel } from './specialistIcons';
+import { specialistShareTier } from './specialistLabels';
 
 export const AGENT_NAMES: Record<SpecialistAgent, string> = { agy: 'Antigravity', claude: 'Claude', codex: 'Codex' };
 
-export type RosterScopeFilter = 'all' | SpecialistAccessScope;
+export type RosterScopeFilter = 'all' | 'review' | SpecialistShareTier;
+export type RosterLineFilter = 'all' | SpecialistBusinessLine;
+export const awaitsPublishReview = (specialist: Pick<DigitalSpecialist, 'publishReviewStatus'>) => specialist.publishReviewStatus === 'pending';
+
+export function matchesRosterFilter(specialist: DigitalSpecialist, scope: RosterScopeFilter, line: RosterLineFilter): boolean {
+    if (line !== 'all' && (specialist.businessLine ?? 'general') !== line) return false;
+    return scope === 'all' || (scope === 'review' ? awaitsPublishReview(specialist) : specialistShareTier(specialist) === scope);
+}
 
 export function specialistAccessScope(specialist: Pick<DigitalSpecialist, 'accessScope' | 'audience'>): SpecialistAccessScope {
     if (specialist.accessScope === 'exclusive' || specialist.accessScope === 'public') return specialist.accessScope;
@@ -80,9 +89,21 @@ export function specialistErrorText(error: unknown): string {
         case 'specialist_run_not_found': return t('lmc.specialists.errGone');
         case 'approver_required':
         case 'cancel_forbidden':
+        case 'specialist_edit_forbidden':
+        case 'specialist_delete_forbidden':
+        case 'specialist_review_forbidden':
         case 'admin_only': return t('lmc.specialists.errForbidden');
         case 'invalid_cron_expression': return t('lmc.specialists.needCron');
         case 'invalid_timezone': return t('lmc.specialists.errTimezone');
+        case 'specialist_publish_not_pending': return t('lmc.specialists.errSettled');
+        case 'member_specialist_quota_reached': return t('lmc.specialists.errQuota');
+        case 'hr_intake_required': return t('lmc.specialists.errHrIntake');
+        case 'personal_machine_exclusive_only': return t('lmc.specialists.needPersonalExclusive');
+        case 'personal_memory_not_shareable': return t('lmc.specialists.needSharedMemory');
+        case 'department_required': return t('lmc.specialists.needDepartment');
+        case 'lead_specialist_admin_exclusive_only': return t('lmc.specialists.childWorkersUnavailable');
+        case 'cluster_permission_readonly_only': return t('lmc.specialists.machineClusterHint');
+        case 'avatar_too_large': return t('lmc.specialists.errAvatarSize');
         case 'specialist_limit_reached': return t('lmc.specialists.errLimit');
         case 'rate_limited': return t('lmc.liaison.errRate');
         default: {
@@ -102,11 +123,18 @@ export interface SpecialistForm {
     role: string;
     duty: string;
     description: string;
+    businessLine: SpecialistBusinessLine;
+    samplePrompt: string;
     icon: SpecialistIcon;
+    /** Set only by an upload or a removal here; left out, the stored picture stays. */
+    avatarFile?: string | null;
+    avatarUrl: string | null;
     enabled: boolean;
+    /** Administrators only; never sent for a member. */
+    isHrSpecialist: boolean;
     ownerId: string;
     approverIds: string[];
-    targeted: boolean;
+    shareTier: SpecialistShareTier;
     deptIds: string[];
     memberIds: string[];
     machineId: string;
@@ -116,6 +144,8 @@ export interface SpecialistForm {
     effort: SpecialistEffort | '';
     useWorktree: boolean;
     permissionMode: SpecialistPermissionMode;
+    memoryScope: SpecialistMemoryScope;
+    allowChildWorkers: boolean;
     itemIds: string[];
     instructions: string;
     manual: boolean;
@@ -130,24 +160,40 @@ export interface SpecialistForm {
     notifyOwner: boolean;
 }
 
+/** What the person at the form may do; the server holds the same lines. */
+export interface FormRules {
+    /** Without full administrator rights: only one's own specialist, inside what one already has. */
+    member: boolean;
+    machines: readonly SpecialistMachineOption[];
+    ownDepartment: SpecialistCreatorOptions['ownDepartment'];
+}
+
 export const CRON_PRESETS = { daily: '0 9 * * *', weekdays: '0 9 * * 1-5', weekly: '0 9 * * 1', hourly: '0 * * * *' } as const;
 
 export function localTimezone(): string {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; }
 }
 
-export function formFor(specialist: DigitalSpecialist | null, me: string | null, defaultTemplate: string): SpecialistForm {
+const TIER_MEMORY: Record<SpecialistShareTier, SpecialistMemoryScope> = { exclusive: 'personal_only', department: 'department_readonly', public: 'public_shared_only' };
+
+export function formFor(specialist: DigitalSpecialist | null, me: string | null, defaultTemplate: string, member = false): SpecialistForm {
     const { execution, triggers, delivery, audience } = specialist ?? {};
+    const current = specialist ? specialistShareTier(specialist) : 'exclusive';
     return {
         name: specialist?.name ?? '',
         role: specialist?.role ?? '',
         duty: specialist?.duty ?? '',
         description: specialist?.description ?? '',
+        businessLine: specialist?.businessLine ?? 'general',
+        samplePrompt: specialist?.samplePrompt ?? '',
         icon: specialist?.icon ?? 'sparkles',
+        avatarUrl: specialist?.avatarUrl ?? null,
         enabled: specialist?.enabled ?? true,
+        isHrSpecialist: specialist?.isHrSpecialist === true,
         ownerId: specialist?.ownerAccountId ?? me ?? '',
         approverIds: specialist?.approverAccountIds ?? [],
-        targeted: audience?.mode === 'targeted',
+        // An owner sees what they asked for. An administrator sees what is so, or saving would approve the request.
+        shareTier: member && specialist && awaitsPublishReview(specialist) ? 'public' : current,
         deptIds: audience?.deptIds ?? [],
         memberIds: audience?.accountIds ?? [],
         machineId: execution?.machineId ?? '',
@@ -157,6 +203,8 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
         effort: execution?.effort ?? '',
         useWorktree: execution?.useWorktree ?? false,
         permissionMode: execution?.permissionMode ?? 'default',
+        memoryScope: specialist?.memoryScope ?? TIER_MEMORY[current],
+        allowChildWorkers: execution?.allowChildWorkers ?? false,
         itemIds: execution?.allowedMarketplaceItemIds ?? [],
         instructions: execution?.systemInstructions ?? '',
         manual: triggers?.manualEnabled ?? true,
@@ -172,53 +220,79 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
     };
 }
 
+/** Another circle of people brings the memory that suits it. */
+export function pickTier(form: SpecialistForm, shareTier: SpecialistShareTier): SpecialistForm {
+    return shareTier === form.shareTier ? form : { ...form, shareTier, memoryScope: TIER_MEMORY[shareTier] };
+}
+
 /** Choosing a machine fills in its folder, unless the person already wrote one of their own. */
-export function pickMachine(form: SpecialistForm, machineId: string, machines: SpecialistAdminOptions['machines']): SpecialistForm {
+export function pickMachine(form: SpecialistForm, machineId: string, machines: readonly SpecialistMachineOption[], member = false): SpecialistForm {
     const next = machines.find((machine) => machine.id === machineId);
     const previous = machines.find((machine) => machine.id === form.machineId);
-    const untouched = !form.directory.trim() || form.directory === previous?.defaultDirectory;
-    return {
+    const untouched = next?.lockDirectory || !form.directory.trim() || form.directory === previous?.defaultDirectory;
+    const picked: SpecialistForm = {
         ...form,
         machineId,
         directory: untouched ? next?.defaultDirectory ?? '' : form.directory,
         agent: next && next.agents.length > 0 && !next.agents.includes(form.agent) ? next.agents[0] : form.agent,
     };
+    if (!member) return picked;
+    if (next?.ownership === 'cluster') return { ...picked, permissionMode: 'read-only', useWorktree: false };
+    return pickTier(picked, 'exclusive');
 }
 
-export type SpecialistFormProblem = { field: 'name' | 'role' | 'duty' | 'audience' | 'machine' | 'directory' | 'cron' | 'schedulePrompt'; text: string };
+/** Only an administrator's own, exclusive specialist may lead workers. */
+export function mayLeadWorkers(form: SpecialistForm, me: string | null, before: DigitalSpecialist | null): boolean {
+    if (form.shareTier !== 'exclusive') return false;
+    // One that already leads was checked by the server, other administrators in it included, and stays so while its people do.
+    if (before?.execution.allowChildWorkers === true && before.ownerAccountId === form.ownerId && form.memberIds.every((id) => before.audience.accountIds.includes(id))) return true;
+    return me !== null && form.ownerId === me && form.memberIds.every((id) => id === form.ownerId);
+}
+
+export function isMemoryScopeAllowedForTier(scope: SpecialistMemoryScope, shareTier: SpecialistShareTier): boolean {
+    if (shareTier === 'public') return scope === 'public_shared_only';
+    if (shareTier === 'department') return scope !== 'personal_only';
+    return true;
+}
+
+export type SpecialistFormProblem = { field: 'name' | 'role' | 'duty' | 'audience' | 'memory' | 'machine' | 'directory' | 'cron' | 'schedulePrompt'; text: string };
 /** The first thing that keeps the form from being saved, in reading order. */
-export function formProblem(form: SpecialistForm): SpecialistFormProblem | null {
+export function formProblem(form: SpecialistForm, rules?: FormRules): SpecialistFormProblem | null {
     const short = (value: string) => value.trim().length < 2;
+    const machine = rules?.machines.find((item) => item.id === form.machineId);
     if (short(form.name)) return { field: 'name', text: t('lmc.specialists.needName') };
     if (short(form.role)) return { field: 'role', text: t('lmc.specialists.needRole') };
     if (short(form.duty)) return { field: 'duty', text: t('lmc.specialists.needDuty') };
     if (!form.machineId) return { field: 'machine', text: t('lmc.specialists.needMachine') };
-    if (!form.directory.trim()) return { field: 'directory', text: t('lmc.specialists.needDirectory') };
+    if (form.shareTier === 'department' && (rules?.member ? !rules.ownDepartment : form.deptIds.length === 0)) return { field: 'audience', text: t('lmc.specialists.needDepartment') };
+    if (rules?.member && form.shareTier !== 'exclusive' && machine?.ownership === 'personal') return { field: 'audience', text: t('lmc.specialists.needPersonalExclusive') };
+    if (!isMemoryScopeAllowedForTier(form.memoryScope, form.shareTier)) return { field: 'memory', text: t('lmc.specialists.needSharedMemory') };
+    if (!form.directory.trim() && !machine?.lockDirectory) return { field: 'directory', text: t('lmc.specialists.needDirectory') };
     if (form.scheduled && form.cron.trim().split(/\s+/).length !== 5) return { field: 'cron', text: t('lmc.specialists.needCron') };
     if (form.scheduled && !form.schedulePrompt.trim()) return { field: 'schedulePrompt', text: t('lmc.specialists.needSchedulePrompt') };
     return null;
 }
 
-/** The form as the server takes it. What was switched off keeps its settings if it had any. */
-export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null): SpecialistInput {
+/** What owners and administrators send alike. What was switched off keeps its settings if it had any. */
+function sharedInput(form: SpecialistForm, before: DigitalSpecialist | null) {
     const cron = form.cron.trim().replace(/\s+/g, ' ');
     const prompt = form.schedulePrompt.trim();
     const model = form.model.trim();
-    const template = form.template.trim();
     const keepSchedule = form.scheduled || (before?.triggers.schedule != null && prompt !== '' && cron.split(' ').length === 5);
     return {
-        name: form.name.trim(),
-        role: form.role.trim(),
-        duty: form.duty.trim(),
-        description: form.description.trim(),
-        icon: form.icon,
-        enabled: form.enabled,
-        ...(form.ownerId ? { ownerAccountId: form.ownerId } : {}),
-        approverAccountIds: form.approverIds.filter((id) => id !== form.ownerId).slice(0, SPECIALIST_LIMITS.approvers),
-        accessScope: form.targeted ? 'exclusive' : 'public',
-        audience: form.targeted
-            ? { mode: 'targeted', deptIds: form.deptIds, accountIds: form.memberIds, excludeAccountIds: before?.audience.excludeAccountIds ?? [] }
-            : { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] },
+        identity: {
+            name: form.name.trim(),
+            role: form.role.trim(),
+            duty: form.duty.trim(),
+            description: form.description.trim(),
+            businessLine: form.businessLine,
+            samplePrompt: form.samplePrompt.trim(),
+            memoryScope: form.memoryScope,
+            icon: form.icon,
+            ...(form.avatarFile !== undefined ? { avatarFile: form.avatarFile } : {}),
+            enabled: form.enabled,
+            approverAccountIds: form.approverIds.filter((id) => id !== form.ownerId).slice(0, SPECIALIST_LIMITS.approvers),
+        },
         execution: {
             machineId: form.machineId,
             directory: form.directory.trim(),
@@ -231,13 +305,60 @@ export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null
             allowedMarketplaceItemIds: form.itemIds.slice(0, SPECIALIST_LIMITS.items),
             systemInstructions: form.instructions.trim(),
         },
+        schedule: keepSchedule ? { enabled: form.scheduled, cronExpression: cron, timezone: form.timezone, prompt } : null,
+    };
+}
+
+/** The form as the server takes it from an administrator. */
+export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null, me: string | null = null): SpecialistInput {
+    const { identity, execution, schedule } = sharedInput(form, before);
+    const template = form.template.trim();
+    return {
+        ...identity,
+        // Said only when it matters, so a server that does not know the role is not asked about it.
+        ...(form.isHrSpecialist || before?.isHrSpecialist ? { isHrSpecialist: form.isHrSpecialist } : {}),
+        ...(form.ownerId ? { ownerAccountId: form.ownerId } : {}),
+        accessScope: form.shareTier === 'public' ? 'public' : 'exclusive',
+        audience: form.shareTier === 'public'
+            ? { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] }
+            : { mode: 'targeted', deptIds: form.shareTier === 'department' ? form.deptIds : [], accountIds: form.memberIds, excludeAccountIds: before?.audience.excludeAccountIds ?? [] },
+        execution: { ...execution, allowChildWorkers: form.allowChildWorkers && mayLeadWorkers(form, me, before) },
         triggers: {
             manualEnabled: form.manual,
-            schedule: keepSchedule ? { enabled: form.scheduled, cronExpression: cron, timezone: form.timezone, prompt } : null,
+            schedule,
             webhook: form.webhook || before?.triggers.webhook
                 ? { enabled: form.webhook, provider: form.provider, ...(template ? { promptTemplate: template } : {}) }
                 : null,
         },
         delivery: { showInReadingRoom: form.showInReadingRoom, notifyOwnerOnComplete: form.notifyOwner },
     };
+}
+
+/** The same from its owner: a shared host's folder and rights are not theirs to choose, so they are not sent as a choice. */
+export function memberInputFrom(form: SpecialistForm, before: DigitalSpecialist | null, machines: readonly SpecialistMachineOption[]): SpecialistMemberInput {
+    const { identity, execution: { directory, ...execution }, schedule } = sharedInput(form, before);
+    const machine = machines.find((item) => item.id === form.machineId);
+    return {
+        ...identity,
+        shareTier: form.shareTier,
+        execution: {
+            ...execution,
+            ...(machine?.lockDirectory ? {} : { directory }),
+            ...(machine?.ownership === 'cluster' ? { permissionMode: 'read-only' as const, useWorktree: false } : {}),
+        },
+        triggers: { manualEnabled: form.manual, schedule },
+        delivery: { notifyOwnerOnComplete: form.notifyOwner },
+    };
+}
+
+/** Only what the owner changed: anything about how a public specialist works sends it back to review. */
+export function memberPatchFrom(form: SpecialistForm, before: DigitalSpecialist, machines: readonly SpecialistMachineOption[]): SpecialistMemberPatch {
+    const next = memberInputFrom(form, before, machines);
+    const was = memberInputFrom(formFor(before, before.ownerAccountId, '', true), before, machines);
+    const changed = <T extends object>(now: T, then: T): Partial<T> => Object.fromEntries(Object.entries(now)
+        .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(then[key as keyof T]))) as Partial<T>;
+    const { triggers, ...rest } = next;
+    const { triggers: triggersWere, ...restWas } = was;
+    const triggerChanges = changed(triggers, triggersWere);
+    return { ...changed(rest, restWas), ...(Object.keys(triggerChanges).length > 0 ? { triggers: triggerChanges } : {}) };
 }

@@ -1,4 +1,4 @@
-/** Full administrators only: who a specialist is, who answers for it, what it may touch and what sets it off. */
+/** Who a specialist is, who answers for it, what it may touch and what sets it off. Administrators set all of it; everyone else their own, within what they already have. */
 import * as React from 'react';
 import { ActivityIndicator, Platform, ScrollView, View, useWindowDimensions } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -13,16 +13,23 @@ import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import {
     SPECIALIST_EFFORTS, SPECIALIST_ICONS, SPECIALIST_LIMITS, SPECIALIST_WEBHOOK_PROVIDERS, SPECIALIST_AGENTS,
-    fetchSpecialistAdminOptions, removeSpecialist, saveSpecialist,
-    type DigitalSpecialist, type SpecialistAdminOptions, type SpecialistEffort, type SpecialistPermissionMode, type SpecialistWebhookProvider,
+    SPECIALIST_BUSINESS_LINES, SPECIALIST_MEMORY_SCOPES, SPECIALIST_SHARE_TIERS, fetchSpecialistCreatorOptions, isSpecialistCreationGated, removeMemberSpecialist, removeSpecialist, saveMemberSpecialist, saveSpecialist,
+    type DigitalSpecialist, type SpecialistBusinessLine, type SpecialistCreatorOptions, type SpecialistEffort, type SpecialistMemoryScope, type SpecialistPermissionMode, type SpecialistShareTier,
+    type SpecialistWebhookProvider,
 } from '@/sync/apiSpecialists';
 import { t } from '@/text';
 import { MissionButton, MissionField, MissionNotice, MissionSegmented } from '../missionUi';
 import { showToast } from '../Toast';
 import { UtilityDialog } from '../UtilityDialog';
 import { specialistIcon } from './specialistIcons';
+import { SpecialistAvatarField } from './SpecialistAvatarField';
+import { SpecialistGovernanceCard } from './SpecialistGovernanceCard';
+import { businessLineLabel, memoryScopeLabel, shareTierLabel } from './specialistLabels';
 import { SpecialistPicker } from './SpecialistPicker';
-import { AGENT_NAMES, CRON_PRESETS, formFor, formProblem, inputFrom, localTimezone, pickMachine, specialistErrorText, type SpecialistForm } from './specialistsModel';
+import {
+    AGENT_NAMES, CRON_PRESETS, awaitsPublishReview, formFor, formProblem, inputFrom, isMemoryScopeAllowedForTier, localTimezone, mayLeadWorkers, memberInputFrom, memberPatchFrom, pickMachine, pickTier, specialistErrorText,
+    type FormRules, type SpecialistForm,
+} from './specialistsModel';
 import { smoothScroll } from '@/hooks/usePaneMotion';
 
 const TIMEZONES = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles'];
@@ -59,7 +66,7 @@ function Section({ title, hint, children, first }: { title: string; hint?: strin
     );
 }
 
-function Toggle({ title, hint, value, onChange, testID }: { title: string; hint?: string; value: boolean; onChange: (value: boolean) => void; testID: string }) {
+function Toggle({ title, hint, value, onChange, disabled, testID }: { title: string; hint?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean; testID: string }) {
     const { theme } = useUnistyles();
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -67,7 +74,7 @@ function Toggle({ title, hint, value, onChange, testID }: { title: string; hint?
                 <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
                 {hint ? <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{hint}</Text> : null}
             </View>
-            <Switch testID={testID} accessibilityLabel={title} value={value} onValueChange={onChange} />
+            <Switch testID={testID} accessibilityLabel={title} value={value} onValueChange={onChange} disabled={disabled} />
         </View>
     );
 }
@@ -105,14 +112,17 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const wide = useWindowDimensions().width >= 700;
-    const { accountId } = useCurrentLmcAccount();
+    const { accountId, isAdmin } = useCurrentLmcAccount();
     /** What is stored now; a new specialist becomes one the moment it is created. */
     const [stored, setStored] = React.useState(initial);
-    const [form, setForm] = React.useState<SpecialistForm>(() => formFor(initial, accountId, defaultTemplate));
-    const [options, setOptions] = React.useState<SpecialistAdminOptions | null>(null);
+    const [form, setForm] = React.useState<SpecialistForm>(() => formFor(initial, accountId, defaultTemplate, !isAdmin));
+    const [options, setOptions] = React.useState<SpecialistCreatorOptions | null>(null);
+    /** The server has the last word on who is an administrator. */
+    const member = !(options?.isAdmin ?? isAdmin);
     const [optionsError, setOptionsError] = React.useState<string | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const [busy, setBusy] = React.useState<'save' | 'rotate' | 'delete' | null>(null);
+    const [uploading, setUploading] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
     /** Both destructive steps ask once more in place. */
     const [asking, setAsking] = React.useState<'rotate' | 'delete' | null>(null);
@@ -124,14 +134,19 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     React.useEffect(() => {
         let live = true;
         setOptionsError(null);
-        fetchSpecialistAdminOptions().then(
+        fetchSpecialistCreatorOptions().then(
             (result) => {
                 if (!live) return;
                 const list = <T,>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : []);
-                const next = { machines: list(result?.machines), members: list(result?.members), departments: list(result?.departments), marketplaceItems: list(result?.marketplaceItems) };
+                const next: SpecialistCreatorOptions = { ...result, machines: list(result?.machines), members: list(result?.members), departments: list(result?.departments), marketplaceItems: list(result?.marketplaceItems) };
+                const asMember = next.isAdmin === false;
                 setOptions(next);
                 // The first machine that is online is a fair start for a new specialist.
-                setForm((current) => (current.machineId ? current : pickMachine(current, (next.machines.find((machine) => machine.online) ?? next.machines[0])?.id ?? '', next.machines)));
+                setForm((current) => {
+                    const filled = { ...current, template: current.template || next.defaultWebhookTemplate || '' };
+                    if (initial && asMember === isAdmin) filled.shareTier = formFor(initial, accountId, '', asMember).shareTier;
+                    return filled.machineId ? filled : pickMachine(filled, (next.machines.find((machine) => machine.online) ?? next.machines[0])?.id ?? '', next.machines, asMember);
+                });
             },
             (failure) => { if (live) setOptionsError(specialistErrorText(failure)); },
         );
@@ -143,22 +158,34 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     const machine = machines.find((item) => item.id === form.machineId);
     const members = React.useMemo(() => (options?.members ?? []).map((member) => ({ id: member.id, label: member.displayName, detail: member.department })), [options]);
     const timezones = React.useMemo(() => [...new Set([form.timezone, localTimezone(), ...TIMEZONES])].map((zone) => ({ id: zone, label: zone })), [form.timezone]);
+    const rules: FormRules = { member, machines, ownDepartment: options?.ownDepartment ?? null };
+    const personal = machine?.ownership === 'personal';
+    const cluster = machine?.ownership === 'cluster';
+    /** A member's own computer serves only them, and a shared host only reads for them. */
+    const tierClosed = (tier: SpecialistShareTier) => member && ((tier !== 'exclusive' && personal) || (tier === 'department' && !options?.ownDepartment));
+    const lead = !member && mayLeadWorkers(form, accountId, stored);
+    const tierHint = form.shareTier === 'exclusive' ? (member && personal ? t('lmc.specialists.needPersonalExclusive') : t('lmc.specialists.tierExclusiveHint'))
+        : form.shareTier === 'department' ? t('lmc.specialists.tierDepartmentHint')
+            : member ? t('lmc.specialists.tierPublicReviewHint') : t('lmc.specialists.tierPublicHint');
     const storedWebhook = stored?.triggers.webhook ?? null;
     const reveal = () => scrollRef.current?.scrollTo({ y: 0, animated: smoothScroll() });
 
     const save = async () => {
-        if (busy) return;
-        const problem = formProblem(form);
+        if (busy || uploading) return;
+        const problem = formProblem(form, rules);
         if (problem) { setError(problem.text); return; }
         setBusy('save');
         setError(null);
         try {
-            const { specialist, webhookSecret } = await saveSpecialist(stored?.id ?? null, inputFrom(form, stored));
-            showToast(stored ? t('lmc.specialists.saved') : t('lmc.specialists.created', { name: specialist.name }), 'success');
+            const { specialist, webhookSecret } = member
+                ? { ...(await saveMemberSpecialist(stored?.id ?? null, stored ? memberPatchFrom(form, stored, machines) : memberInputFrom(form, null, machines))), webhookSecret: undefined }
+                : await saveSpecialist(stored?.id ?? null, inputFrom(form, stored, accountId));
+            const submitted = awaitsPublishReview(specialist) && !(stored && awaitsPublishReview(stored));
+            showToast(submitted ? t('lmc.specialists.submittedForReview', { name: specialist.name }) : stored ? t('lmc.specialists.saved') : t('lmc.specialists.created', { name: specialist.name }), 'success');
             if (!webhookSecret) { onClose?.(); return; }
             // The secret is shown this once, so the dialog stays until it has been copied.
             setStored(specialist);
-            setForm(formFor(specialist, accountId, defaultTemplate));
+            setForm(formFor(specialist, accountId, defaultTemplate, member));
             setSecret(webhookSecret);
             reveal();
         } catch (failure) {
@@ -185,7 +212,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
         setBusy('delete');
         setError(null);
         try {
-            await removeSpecialist(stored.id);
+            await (member ? removeMemberSpecialist : removeSpecialist)(stored.id);
             showToast(t('lmc.specialists.deleted', { name: stored.name }), 'success');
             onClose?.();
         } catch (failure) {
@@ -216,12 +243,21 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                     </View>
                 ) : null}
 
-                <Section first title={t('lmc.specialists.sectionIdentity')}>
+                <SpecialistGovernanceCard startOpen={!initial} />
+                {stored?.publishReviewStatus === 'pending' ? <MissionNotice testID="specialist-editor-review" tone="warning" icon="hourglass-outline">{t('lmc.specialists.reviewPending')}</MissionNotice> : null}
+                {stored?.publishReviewStatus === 'rejected' ? <MissionNotice testID="specialist-editor-review" tone="danger" icon="close-circle-outline">{[t('lmc.specialists.reviewRejected'), stored.publishReviewNote].filter(Boolean).join(' · ')}</MissionNotice> : null}
+
+                <Section first title={t('lmc.specialists.sectionIdentity')} hint={member && !stored && options?.quota ? t('lmc.specialists.quotaUsed', { used: options.quota.used, max: options.quota.max }) : undefined}>
+                    <SpecialistAvatarField form={form} onChange={set} onBusy={setUploading} />
                     {pair(
                         <MissionField testID="specialist-name" label={t('lmc.specialists.name')} placeholder={t('lmc.specialists.namePlaceholder')} value={form.name} onChangeText={(name) => set({ name })} maxLength={SPECIALIST_LIMITS.name} />,
                         <MissionField testID="specialist-role" label={t('lmc.specialists.role')} placeholder={t('lmc.specialists.rolePlaceholder')} value={form.role} onChangeText={(role) => set({ role })} maxLength={SPECIALIST_LIMITS.role} />,
                     )}
                     <MissionField testID="specialist-duty" label={t('lmc.specialists.duty')} placeholder={t('lmc.specialists.dutyPlaceholder')} value={form.duty} onChangeText={(duty) => set({ duty })} maxLength={SPECIALIST_LIMITS.duty} />
+                    <MissionField testID="specialist-sample-prompt" label={t('lmc.specialists.samplePrompt')} placeholder={t('lmc.specialists.samplePromptPlaceholder')} hint={t('lmc.specialists.samplePromptHint')} value={form.samplePrompt} onChangeText={(samplePrompt) => set({ samplePrompt })} maxLength={SPECIALIST_LIMITS.samplePrompt} />
+                    <Labelled label={t('lmc.specialists.businessLine')} hint={t('lmc.specialists.businessLineHint')}>
+                        <MissionSegmented<SpecialistBusinessLine> testID="specialist-line" value={form.businessLine} onChange={(businessLine) => set({ businessLine })} options={SPECIALIST_BUSINESS_LINES.map((line) => ({ value: line, label: businessLineLabel(line) }))} />
+                    </Labelled>
                     <MissionField testID="specialist-description" label={t('lmc.specialists.description')} value={form.description} onChangeText={(description) => set({ description })} maxLength={SPECIALIST_LIMITS.description} multiline style={area(56)} />
                     <Labelled label={t('lmc.specialists.icon')}>
                         <View accessibilityRole="radiogroup" accessibilityLabel={t('lmc.specialists.icon')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -237,6 +273,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                         </View>
                     </Labelled>
                     <Toggle testID="specialist-enabled" title={t('lmc.specialists.enabled')} hint={t('lmc.specialists.enabledHint')} value={form.enabled} onChange={(enabled) => set({ enabled })} />
+                    {member ? null : <Toggle testID="specialist-hr" title={t('lmc.specialists.hrRole')} hint={t('lmc.specialists.hrRoleHint')} value={form.isHrSpecialist} onChange={(isHrSpecialist) => set({ isHrSpecialist })} />}
                 </Section>
 
                 {optionsError ? (
@@ -248,23 +285,29 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                 {!options ? (optionsError ? null : <ActivityIndicator style={{ paddingVertical: 24 }} color={theme.colors.textSecondary} />) : (
                     <>
                         <Section title={t('lmc.specialists.sectionPeople')}>
-                            {pair(
+                            {member ? <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((item) => item.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} /> : pair(
                                 <SpecialistPicker testID="specialist-owner" label={t('lmc.specialists.owner')} placeholder={t('lmc.specialists.choose')} hint={t('lmc.specialists.ownerHint')} options={members} value={form.ownerId ? [form.ownerId] : []} onChange={([ownerId]) => set({ ownerId, approverIds: form.approverIds.filter((id) => id !== ownerId) })} />,
-                                <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((member) => member.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} />,
+                                <SpecialistPicker testID="specialist-approvers" multiple max={SPECIALIST_LIMITS.approvers} label={t('lmc.specialists.approvers')} placeholder={t('lmc.specialists.approversNone')} options={members.filter((item) => item.id !== form.ownerId)} value={form.approverIds} onChange={(approverIds) => set({ approverIds })} />,
                             )}
-                            <Labelled label={t('lmc.specialists.accessScope')} hint={form.targeted ? t('lmc.specialists.scopeExclusiveHint') : t('lmc.specialists.scopePublicHint')}>
-                                <MissionSegmented testID="specialist-audience" value={form.targeted ? 'targeted' : 'all'} onChange={(mode) => set({ targeted: mode === 'targeted' })} options={[{ value: 'all', label: t('lmc.specialists.scopePublic') }, { value: 'targeted', label: t('lmc.specialists.scopeExclusive') }]} />
+                            <Labelled label={t('lmc.specialists.accessScope')} hint={tierHint}>
+                                <MissionSegmented<SpecialistShareTier> testID="specialist-tier" value={form.shareTier} onChange={(tier) => { setForm((current) => pickTier(current, tier)); setError(null); }} options={SPECIALIST_SHARE_TIERS.map((tier) => ({ value: tier, label: shareTierLabel(tier), disabled: tierClosed(tier) }))} />
                             </Labelled>
-                            {form.targeted ? pair(
-                                <SpecialistPicker testID="specialist-depts" multiple max={64} label={t('lmc.specialists.departments')} placeholder={t('lmc.specialists.chooseOptional')} options={options.departments.map((dept) => ({ id: dept.id, label: dept.name }))} value={form.deptIds} onChange={(deptIds) => set({ deptIds })} />,
-                                <SpecialistPicker testID="specialist-members" multiple max={200} label={t('lmc.specialists.members')} placeholder={t('lmc.specialists.chooseOptional')} options={members} value={form.memberIds} onChange={(memberIds) => set({ memberIds })} />,
+                            {!member && form.shareTier !== 'public' ? (
+                                <>
+                                    {form.shareTier === 'department' ? <SpecialistPicker testID="specialist-depts" multiple max={64} label={t('lmc.specialists.departments')} placeholder={t('lmc.specialists.choose')} options={options.departments.map((dept) => ({ id: dept.id, label: dept.name }))} value={form.deptIds} onChange={(deptIds) => set({ deptIds })} /> : null}
+                                    <SpecialistPicker testID="specialist-members" multiple max={200} label={t('lmc.specialists.members')} placeholder={t('lmc.specialists.chooseOptional')} options={members} value={form.memberIds} onChange={(memberIds) => set({ memberIds })} />
+                                </>
                             ) : null}
+                            <Labelled label={t('lmc.specialists.memoryScope')} hint={t('lmc.specialists.memoryHint')}>
+                                <MissionSegmented<SpecialistMemoryScope> testID="specialist-memory" value={form.memoryScope} onChange={(memoryScope) => set({ memoryScope })} options={SPECIALIST_MEMORY_SCOPES.map((scope) => ({ value: scope, label: memoryScopeLabel(scope), disabled: !isMemoryScopeAllowedForTier(scope, form.shareTier) }))} />
+                            </Labelled>
                         </Section>
 
                         <Section title={t('lmc.specialists.sectionExecution')} hint={t('lmc.specialists.sectionExecutionHint')}>
                             {pair(
-                                <SpecialistPicker testID="specialist-machine" label={t('lmc.specialists.machine')} placeholder={t('lmc.specialists.choose')} options={machines.map((item) => ({ id: item.id, label: item.name, online: item.online, detail: item.online ? t('lmc.liaison.online') : t('lmc.liaison.offline') }))} value={form.machineId ? [form.machineId] : []} onChange={([machineId]) => { setForm((current) => pickMachine(current, machineId, machines)); setError(null); }} />,
-                                <MissionField testID="specialist-directory" label={t('lmc.specialists.directory')} value={form.directory} onChangeText={(directory) => set({ directory })} maxLength={SPECIALIST_LIMITS.directory} autoCapitalize="none" autoCorrect={false} />,
+                                <SpecialistPicker testID="specialist-machine" label={t('lmc.specialists.machine')} placeholder={t('lmc.specialists.choose')} options={machines.map((item) => ({ id: item.id, label: item.name, online: item.online, detail: [item.ownership === 'personal' ? t('lmc.specialists.machinePersonal') : item.ownership === 'cluster' ? t('lmc.specialists.machineCluster') : null, item.online ? t('lmc.liaison.online') : t('lmc.liaison.offline')].filter(Boolean).join(' · ') }))}
+                                    hint={member && machine ? (cluster ? t('lmc.specialists.machineClusterHint') : t('lmc.specialists.machinePersonalHint')) : undefined} value={form.machineId ? [form.machineId] : []} onChange={([machineId]) => { setForm((current) => pickMachine(current, machineId, machines, member)); setError(null); }} />,
+                                <MissionField testID="specialist-directory" label={t('lmc.specialists.directory')} hint={member && machine?.lockDirectory ? t('lmc.specialists.directoryLocked') : undefined} editable={!(member && machine?.lockDirectory)} value={form.directory} onChangeText={(directory) => set({ directory })} maxLength={SPECIALIST_LIMITS.directory} autoCapitalize="none" autoCorrect={false} />,
                             )}
                             <Labelled label={t('lmc.specialists.agent')}>
                                 <MissionSegmented testID="specialist-agent" value={form.agent} onChange={(agent) => set({ agent, ...(agent === form.agent ? {} : { model: '' }) })} options={SPECIALIST_AGENTS.map((agent) => ({ value: agent, label: AGENT_NAMES[agent], disabled: machine !== undefined && machine.agents.length > 0 && !machine.agents.includes(agent) }))} />
@@ -276,11 +319,12 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 </Labelled>,
                             )}
                             <Labelled label={t('lmc.specialists.permission')}>
-                                <MissionSegmented<SpecialistPermissionMode> testID="specialist-permission" value={form.permissionMode} onChange={(permissionMode) => set({ permissionMode })} options={[{ value: 'read-only', label: t('lmc.specialists.permissionReadOnly') }, { value: 'default', label: t('lmc.specialists.permissionDefault') }]} />
-                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{form.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnlyHint') : t('lmc.specialists.permissionDefaultHint')}</Text>
+                                <MissionSegmented<SpecialistPermissionMode> testID="specialist-permission" value={member && cluster ? 'read-only' : form.permissionMode} onChange={(permissionMode) => set({ permissionMode })} options={[{ value: 'read-only', label: t('lmc.specialists.permissionReadOnly') }, { value: 'default', label: t('lmc.specialists.permissionDefault'), disabled: member && cluster }]} />
+                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{form.permissionMode === 'read-only' || (member && cluster) ? t('lmc.specialists.permissionReadOnlyHint') : t('lmc.specialists.permissionDefaultHint')}</Text>
                             </Labelled>
-                            <Toggle testID="specialist-worktree" title={t('lmc.specialists.worktree')} hint={t('lmc.specialists.worktreeHint')} value={form.useWorktree} onChange={(useWorktree) => set({ useWorktree })} />
-                            <SpecialistPicker testID="specialist-items" multiple max={SPECIALIST_LIMITS.items} label={t('lmc.specialists.items')} placeholder={t('lmc.specialists.itemsAll')} hint={form.itemIds.length > 0 ? t('lmc.specialists.itemsLimited') : t('lmc.specialists.itemsAllHint')} options={options.marketplaceItems.map((item) => ({ id: item.id, label: item.name, detail: item.kind }))} value={form.itemIds} onChange={(itemIds) => set({ itemIds })} />
+                            {member && cluster ? null : <Toggle testID="specialist-worktree" title={t('lmc.specialists.worktree')} hint={t('lmc.specialists.worktreeHint')} value={form.useWorktree} onChange={(useWorktree) => set({ useWorktree })} />}
+                            {member ? null : <Toggle testID="specialist-child-workers" title={t('lmc.specialists.childWorkers')} hint={lead ? t('lmc.specialists.childWorkersHint') : t('lmc.specialists.childWorkersUnavailable')} value={form.allowChildWorkers && lead} disabled={!lead} onChange={(allowChildWorkers) => set({ allowChildWorkers })} />}
+                            <SpecialistPicker testID="specialist-items" multiple max={SPECIALIST_LIMITS.items} label={t('lmc.specialists.items')} placeholder={member ? t('lmc.specialists.chooseOptional') : t('lmc.specialists.itemsAll')} hint={member ? t('lmc.specialists.itemsMemberHint') : form.itemIds.length > 0 ? t('lmc.specialists.itemsLimited') : t('lmc.specialists.itemsAllHint')} options={options.marketplaceItems.map((item) => ({ id: item.id, label: item.name, detail: item.kind }))} value={form.itemIds} onChange={(itemIds) => set({ itemIds })} />
                             <MissionField testID="specialist-instructions" label={t('lmc.specialists.instructions')} placeholder={t('lmc.specialists.instructionsPlaceholder')} value={form.instructions} onChangeText={(instructions) => set({ instructions })} maxLength={SPECIALIST_LIMITS.instructions} multiline style={area(110)} />
                         </Section>
 
@@ -307,8 +351,8 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                     <MissionField testID="specialist-schedule-prompt" label={t('lmc.specialists.schedulePrompt')} placeholder={t('lmc.specialists.schedulePromptPlaceholder')} value={form.schedulePrompt} onChangeText={(schedulePrompt) => set({ schedulePrompt })} maxLength={SPECIALIST_LIMITS.prompt} multiline style={area(80)} />
                                 </View>
                             ) : null}
-                            <Toggle testID="specialist-webhook" title={t('lmc.specialists.triggerWebhook')} hint={t('lmc.specialists.webhookHint')} value={form.webhook} onChange={(webhook) => set({ webhook })} />
-                            {form.webhook ? (
+                            {member ? null : <Toggle testID="specialist-webhook" title={t('lmc.specialists.triggerWebhook')} hint={t('lmc.specialists.webhookHint')} value={form.webhook} onChange={(webhook) => set({ webhook })} />}
+                            {!member && form.webhook ? (
                                 <View style={{ gap: 14, paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: colors.border }}>
                                     <Labelled label={t('lmc.specialists.provider')}>
                                         <MissionSegmented testID="specialist-provider" fit value={form.provider} onChange={(provider) => set({ provider })} options={SPECIALIST_WEBHOOK_PROVIDERS.map((provider) => ({ value: provider, label: providerName(provider) }))} />
@@ -333,7 +377,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                         </Section>
 
                         <Section title={t('lmc.specialists.sectionDelivery')}>
-                            <Toggle testID="specialist-reading-room" title={t('lmc.specialists.showInReadingRoom')} hint={t('lmc.specialists.showInReadingRoomHint')} value={form.showInReadingRoom} onChange={(showInReadingRoom) => set({ showInReadingRoom })} />
+                            {member ? null : <Toggle testID="specialist-reading-room" title={t('lmc.specialists.showInReadingRoom')} hint={t('lmc.specialists.showInReadingRoomHint')} value={form.showInReadingRoom} onChange={(showInReadingRoom) => set({ showInReadingRoom })} />}
                             <Toggle testID="specialist-notify" title={t('lmc.specialists.notifyOwner')} hint={t('lmc.specialists.notifyOwnerHint')} value={form.notifyOwner} onChange={(notifyOwner) => set({ notifyOwner })} />
                         </Section>
                     </>
@@ -351,10 +395,10 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                     </>
                 ) : (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                        {stored ? <MissionButton testID="specialist-delete" kind="danger" icon="trash-outline" label={t('common.delete')} disabled={busy !== null} onPress={() => { setAsking('delete'); setError(null); }} /> : null}
+                        {stored && stored.canDelete !== false ? <MissionButton testID="specialist-delete" kind="danger" icon="trash-outline" label={t('common.delete')} disabled={busy !== null} onPress={() => { setAsking('delete'); setError(null); }} /> : null}
                         <View style={{ flex: 1 }} />
                         <MissionButton label={t('common.cancel')} disabled={busy !== null} onPress={() => onClose?.()} />
-                        <MissionButton testID="specialist-save" kind="primary" label={stored ? t('common.save') : t('lmc.specialists.createConfirm')} busy={busy === 'save'} disabled={busy !== null || options === null} onPress={() => void save()} />
+                        <MissionButton testID="specialist-save" kind="primary" label={stored ? t('common.save') : t('lmc.specialists.createConfirm')} busy={busy === 'save'} disabled={busy !== null || uploading || options === null} onPress={() => void save()} />
                     </View>
                 )}
             </View>
@@ -363,5 +407,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
 });
 
 export function openSpecialistEditor(specialist: DigitalSpecialist | null, defaultTemplate = ''): void {
+    // Whatever led here, a new one starts with Cyber HR for those who go through it.
+    if (!specialist && isSpecialistCreationGated()) return;
     Modal.show({ component: SpecialistEditorDialog, props: { specialist, defaultTemplate }, blurBackdrop: true });
 }

@@ -1,4 +1,5 @@
 import { authRevocations } from '@/lmc/auth';
+import { retireChildWorker } from '@/lmc/specialists/workerCleanup';
 import { createHash } from 'node:crypto';
 import { onShutdown } from "@/utils/shutdown";
 import { Fastify } from "./types";
@@ -343,7 +344,12 @@ export function startSocket(app: Fastify) {
 
             // Reconcile session online status quickly if a CLI runner drops without session-end
             if (connection.connectionType === 'session-scoped' && socket.data.authKind !== 'web') {
-                sessionDisconnectGrace.schedule(userId, connection.sessionId);
+                const binding = parseRuntimeScope(socket.data.runtimeScope);
+                const parent = binding?.specialistChildWorker && binding.sessionId === connection.sessionId
+                    ? binding.parentSessionId : undefined;
+                sessionDisconnectGrace.schedule(userId, connection.sessionId, parent && binding
+                    ? () => retireChildWorker(userId, parent, binding.sessionId, binding.machineId)
+                    : undefined);
             }
         });
 

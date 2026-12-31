@@ -488,10 +488,14 @@ export const externalUsageStore = {
         const events: LeaderboardUsageEvent[] = [];
         const since = window.sinceMs;
         const until = window.untilMs;
-        for (const source of Object.values(state.sources)) {
+        for (const [sourceKey, source] of Object.entries(state.sources)) {
+            const sourceId = createHash('sha256').update('ext-src:' + sourceKey).digest('hex').slice(0, 12);
             for (const b of source.buckets) {
                 if (b.startMs >= until) continue;
                 if (since !== null && b.endMs < since) continue;
+                // Never assign individual turns to a clipped interval or infer them from a live gauge.
+                const evidence = b.sessionTags?.length && b.requests >= b.sessionTags.length && b.tokens >= b.sessionTags.length
+                    ? { sessionIds: b.sessionTags.map(tag => 'external:' + sourceId + ':' + tag) } : {};
                 const fullSpan = b.endMs - b.startMs;
                 if (fullSpan > 0) {
                     const overlapStart = since !== null ? Math.max(b.startMs, since) : b.startMs;
@@ -502,6 +506,7 @@ export const externalUsageStore = {
                     const requests = ratio >= 1 ? b.requests : (b.requests > 0 ? Math.max(1, Math.round(b.requests * ratio)) : 0);
                     events.push({
                         accountId: b.accountId,
+                        ...(ratio === 1 ? evidence : {}),
                         timestampMs: overlapStart,
                         ...(overlapEnd > overlapStart ? { endTimestampMs: overlapEnd } : {}),
                         requests,
@@ -512,6 +517,7 @@ export const externalUsageStore = {
                     if (since !== null && b.startMs < since) continue;
                     events.push({
                         accountId: b.accountId,
+                        ...evidence,
                         timestampMs: b.startMs,
                         requests: b.requests,
                         tokens: b.tokens,

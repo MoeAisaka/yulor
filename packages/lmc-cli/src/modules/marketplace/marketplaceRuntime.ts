@@ -65,6 +65,9 @@ export const PROTECTED_MANAGED_ENV_KEYS = new Set([
     'LMC_HOME_DIR',
     'LMC_SESSION_RUNTIME_FILE',
     'LMC_SPECIALIST_ID',
+    'LMC_SPECIALIST_HR',
+    'LMC_SPECIALIST_ALLOW_CHILD_WORKERS',
+    'LMC_SPECIALIST_CHILD_WORKER',
     'LMC_SPECIALIST_RUN_ID',
     'LMC_SPECIALIST_PERMISSION_MODE',
     'LMC_SPECIALIST_ALLOWED_ITEMS',
@@ -348,6 +351,7 @@ export interface RuntimeAiPersonalization {
 }
 
 export interface MarketplaceActiveSpecialistDigestItem {
+    isHrSpecialist?: boolean;
     id: string;
     name: string;
     role: string;
@@ -378,6 +382,9 @@ export interface MarketplaceRuntimeBundle {
     specialistServiceOnly?: boolean;
     /** Shared company memory Space (`shared-all`) a Digital Specialist session may read without ever writing back. */
     specialistSharedMemorySpace?: string;
+    specialistDeptMemorySpace?: string;
+    specialistPersonalSpaceId?: string;
+    specialistOwnerReadOnlySpaceId?: string;
     /** Server-attested top-level organization department ID for active human members (omitted on restricted/offboarded bundles). */
     memberTopDeptId?: string;
     builtinRequiredMcps: string[];
@@ -997,7 +1004,7 @@ export function renderMarketplaceCatalogPromptBlock(
             'When a request clearly matches one of the on-duty Digital Specialists below (especially when the specialist holds dedicated domain tools/MCPs or runs a structured inspection/audit), proactively call `team_specialist(action="dispatch", specialist_id="<id>", title="...", prompt="...")` — the dispatched specialist automatically joins this session\'s top-bar collaboration avatar stack:',
         );
         for (const sp of activeSpecialists) {
-            const safeName = sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
+            const safeName = (sp.isHrSpecialist === true ? '[HR] ' : '') + sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
             const safeId = sanitizePromptText(sp.id, { singleLine: true, stripBackticks: true }).slice(0, 32);
             const safeRole = sanitizePromptText(sp.role, { singleLine: true, stripBackticks: true }).slice(0, 48);
             const safeDuty = sanitizePromptText(sp.duty, { singleLine: true, stripBackticks: true }).slice(0, 120);
@@ -1092,6 +1099,9 @@ export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     | 'confidentialSharedMemorySpace'
     | 'specialistServiceOnly'
     | 'specialistSharedMemorySpace'
+    | 'specialistDeptMemorySpace'
+    | 'specialistPersonalSpaceId'
+    | 'specialistOwnerReadOnlySpaceId'
     | 'summary'
 >> | null | undefined;
 
@@ -1141,6 +1151,7 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
                 name: sp.name,
                 role: sp.role,
                 duty: sp.duty,
+                ...(sp.isHrSpecialist === true ? { isHrSpecialist: true } : {}),
             }))
             .sort((a, b) => a.id.localeCompare(b.id))
         : [];
@@ -1173,6 +1184,9 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
             ...(bundle.confidentialSharedMemorySpace ? { confidentialSharedMemorySpace: bundle.confidentialSharedMemorySpace } : {}),
             ...(bundle.specialistServiceOnly ? { specialistServiceOnly: true } : {}),
             ...(bundle.specialistSharedMemorySpace ? { specialistSharedMemorySpace: bundle.specialistSharedMemorySpace } : {}),
+            specialistDeptMemorySpace: bundle.specialistDeptMemorySpace,
+            specialistPersonalSpaceId: bundle.specialistPersonalSpaceId,
+            specialistOwnerReadOnlySpaceId: bundle.specialistOwnerReadOnlySpaceId,
         }))
         .digest('hex');
 }
@@ -1324,12 +1338,12 @@ export function formatMarketplaceCatalogDeltaNotice(
 
     const prevSpecialistsSig = JSON.stringify(
         (prevBundle?.activeSpecialistsDigest ?? [])
-            .map((sp) => [sp.id, sp.name, sp.role, sp.duty])
+            .map((sp) => [sp.id, sp.name, sp.role, sp.duty, sp.isHrSpecialist ? 'hr' : ''])
             .sort((a, b) => a[0].localeCompare(b[0])),
     );
     const nextSpecialistsSig = JSON.stringify(
         (nextBundle.activeSpecialistsDigest ?? [])
-            .map((sp) => [sp.id, sp.name, sp.role, sp.duty])
+            .map((sp) => [sp.id, sp.name, sp.role, sp.duty, sp.isHrSpecialist ? 'hr' : ''])
             .sort((a, b) => a[0].localeCompare(b[0])),
     );
     const specialistsChanged = prevSpecialistsSig !== nextSpecialistsSig;
@@ -1350,7 +1364,7 @@ export function formatMarketplaceCatalogDeltaNotice(
         const nextSpecialists = nextBundle.activeSpecialistsDigest ?? [];
         if (nextSpecialists.length > 0) {
             const labels = nextSpecialists.map((sp) => {
-                const safeName = sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
+                const safeName = (sp.isHrSpecialist === true ? '[HR] ' : '') + sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
                 const safeId = sanitizePromptText(sp.id, { singleLine: true, stripBackticks: true }).slice(0, 32);
                 return `${safeName} (\`${safeId}\`)`;
             });
@@ -1677,13 +1691,16 @@ export function applySpecialistCapabilityAllowlist(
     const {
         activeSpecialistsDigest: _omitSpecs,
         specialistSharedMemorySpace: rawSpecSharedMem,
+        specialistDeptMemorySpace,
+        specialistPersonalSpaceId,
+        specialistOwnerReadOnlySpaceId,
         ...restBundle
     } = bundle;
     const specialistSharedMemorySpace = allowedIds.has('nowledge-mem') ? rawSpecSharedMem : undefined;
 
     return {
         ...restBundle,
-        ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace } : {}),
+        ...(specialistSharedMemorySpace ? { specialistSharedMemorySpace, specialistDeptMemorySpace, specialistPersonalSpaceId, specialistOwnerReadOnlySpaceId } : {}),
         builtinRequiredMcps,
         mcpServers,
         skills,

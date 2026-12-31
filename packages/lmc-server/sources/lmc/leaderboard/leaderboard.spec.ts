@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadParallelEvents } from './parallelEvents';
 import Fastify from 'fastify';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,7 @@ import {
     resolveLeaderboardWindow,
     resolveNextWeeklySettlementMs,
     type LeaderboardUsageEvent,
+    type LeaderboardParallelEvent,
 } from './board';
 import { resetCheerStoreForTests, resolveCheerWeekKey } from './cheerStore';
 import { knowledgeSnapshotStore } from './knowledgeStore';
@@ -34,6 +36,46 @@ import {
 const MIN = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
+
+describe('parallel work database reads', () => {
+    it('uses leading member indexes, deduplicates batches and bounds the all-time window on both tables', async () => {
+        const mail = vi.fn().mockResolvedValue([]);
+        const audit = vi.fn().mockResolvedValue([]);
+        const db = { agentMail: { findMany: mail }, lmcAccessAudit: { findMany: audit } } as unknown as Parameters<typeof loadParallelEvents>[0];
+        const untilMs = Date.UTC(2026, 11, 1);
+        const ids = Array.from({ length: 501 }, (_, i) => 'member_' + i);
+        const range = { gte: new Date(untilMs - 365 * DAY), lt: new Date(untilMs) };
+        await loadParallelEvents(db, { sinceMs: null, untilMs }, []);
+        expect(mail).not.toHaveBeenCalled();
+        expect(audit).not.toHaveBeenCalled();
+        await loadParallelEvents(db, { sinceMs: null, untilMs }, [...ids, ids[0]]);
+        expect(mail).toHaveBeenCalledTimes(2);
+        expect(audit).toHaveBeenCalledTimes(2);
+        for (const [index, batch] of [ids.slice(0, 500), ids.slice(500)].entries()) {
+            expect(mail.mock.calls[index][0].where).toEqual({ accountId: { in: batch },
+                id: { startsWith: 'mail-' }, deliveredAt: range });
+            expect(audit.mock.calls[index][0].where).toEqual({ actorId: { in: batch },
+                action: 'specialist.dispatch', createdAt: range });
+        }
+    });
+
+    it('keeps explicit history windows and emits only effective mail and running dispatches', async () => {
+        const sinceMs = Date.UTC(2026, 4, 1);
+        const untilMs = sinceMs + DAY;
+        const range = { gte: new Date(sinceMs), lt: new Date(untilMs) };
+        const delivered = { accountId: 'member', fromSessionId: 'hub', toSessionId: 'worker', deliveredAt: new Date(sinceMs) };
+        const mail = vi.fn().mockResolvedValue([delivered, { ...delivered, toSessionId: 'hub' }, { ...delivered, deliveredAt: null }]);
+        const audit = vi.fn().mockResolvedValue(['running', 'failed'].map(status => ({ actorId: 'member', createdAt: new Date(sinceMs),
+            after: { sessionId: 'specialist', runId: 'run', status } })));
+        const db = { agentMail: { findMany: mail }, lmcAccessAudit: { findMany: audit } } as unknown as Parameters<typeof loadParallelEvents>[0];
+        expect(await loadParallelEvents(db, { sinceMs, untilMs }, ['member'])).toEqual([
+            { kind: 'coordination', accountId: 'member', timestampMs: sinceMs, fromSessionId: 'hub', toSessionId: 'worker' },
+            { kind: 'specialist', accountId: 'member', timestampMs: sinceMs, sessionId: 'specialist' },
+        ]);
+        expect(mail.mock.calls[0][0].where.deliveredAt).toEqual(range);
+        expect(audit.mock.calls[0][0].where.createdAt).toEqual(range);
+    });
+});
 
 describe('leaderboard scoring', () => {
     it('merges bursts into segments, gives a lone request half a minute, and caps a day at 8 hours', () => {
@@ -58,12 +100,12 @@ describe('leaderboard scoring', () => {
         expect(computeUsagePoints({ activeDays: 5, netActiveHours: 12.34, requests: 1500, totalTokens: 12_345_678, activeChannels: 3 })).toEqual({
             // 5*12, round(123.4), round(min(1500, 1000)*0.15), round(log10(1 + 123.45678)*18), (3-1)*15
             points: 60 + 123 + 150 + 38 + 30,
-            parts: { activeDays: 60, activeHours: 123, requests: 150, tokens: 38, channels: 30 },
+            parts: { activeDays: 60, activeHours: 123, requests: 150, tokens: 38, channels: 30, parallelPoints: 0 },
         });
         expect(computeUsagePoints({ activeDays: 0, netActiveHours: 0, requests: 0, totalTokens: 0, activeChannels: 0 }).points).toBe(0);
         // Requests cannot outrun active days; one channel earns no channel bonus.
         expect(computeUsagePoints({ activeDays: 1, netActiveHours: 0, requests: 100_000, totalTokens: 0, activeChannels: 1 }).parts)
-            .toEqual({ activeDays: 12, activeHours: 0, requests: 30, tokens: 0, channels: 0 });
+            .toEqual({ activeDays: 12, activeHours: 0, requests: 30, tokens: 0, channels: 0, parallelPoints: 0 });
         // Tokens grow on a log scale: 1000x the tokens is nowhere near 1000x the points.
         expect(computeUsagePoints({ activeDays: 1, netActiveHours: 0, requests: 0, totalTokens: 100_000, activeChannels: 1 }).parts.tokens).toBe(5);
         expect(computeUsagePoints({ activeDays: 1, netActiveHours: 0, requests: 0, totalTokens: 100_000_000, activeChannels: 1 }).parts.tokens).toBe(54);
@@ -312,13 +354,14 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         if (tempDir) rmSync(tempDir, { recursive: true, force: true });
     });
 
-    function buildApp() {
+    function buildApp(parallelEvents: LeaderboardParallelEvent[] = []) {
         const app = Fastify();
         registerLeaderboardRoutes(app, {
             origin: ORIGIN,
             verifyToken: async (token) => TOKENS[token] ?? null,
             loadAccountRole: async (userId) => ACCOUNTS[userId] ?? null,
             listMembers: async () => MEMBERS,
+            loadParallelEvents: async () => parallelEvents,
             loadUsageEvents: async (window) => {
                 usageLoads += 1;
                 return usageEvents.filter((e) => window.sinceMs === null || e.timestampMs >= window.sinceMs);
@@ -329,6 +372,89 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
     }
     const get = (app: ReturnType<typeof buildApp>, url: string, token: string) =>
         app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+
+    const turn = (timestampMs: number, ...sessionIds: string[]): LeaderboardUsageEvent => ({
+        accountId: 'acct_alice', timestampMs, tokens: 100, requests: sessionIds.length || 1, channel: 'yulor_web', sessionIds,
+    });
+    const parallelBoard = (events: LeaderboardUsageEvent[], tzOffsetMinutes = 0) => buildLeaderboardBoard({
+        period: 'all', nowMs, tzOffsetMinutes, members: MEMBERS, usageEvents: events,
+        communityItems: [], invocations: new Map(), knowledge: { updatedAt: null, accounts: {} },
+    }).entries.find(e => e.accountId === 'acct_alice')!;
+
+    it('counts distinct active turns once per slot and excludes idle, unrelated and ambiguous usage', () => {
+        const t = nowMs - 120 * MIN;
+        const noise = [
+            turn(t, 'one'), turn(t + MIN, 'one'), { ...turn(t, 'idle'), tokens: 0 },
+            { ...turn(t, 'foreign'), accountId: 'acct_bob' }, { ...turn(t, 'unconfirmed'), requests: 0 },
+            turn(t + 15 * MIN, 'next'), turn(t + 14 * MIN, 'one'),
+            { ...turn(t, 'a', 'b'), endTimestampMs: t + 16 * MIN },
+            { ...turn(t), requests: 10000 }, { ...turn(t, 'a', 'b'), requests: 1 },
+        ];
+        expect(parallelBoard(noise).parts.usage.parallelPoints).toBe(0);
+        const active = [...noise, turn(t + 2 * MIN, 'routine'), turn(t + 5 * MIN, 'mission'),
+            turn(t + 20 * MIN, 'another'), turn(t + 30 * MIN, 'worker', 'hub')];
+        const scored = parallelBoard(active);
+        const baseline = parallelBoard(active.map(event => ({ ...event, sessionIds: undefined })));
+        expect(scored.inputs.usage).toMatchObject({ parallelWorkDays: 1, parallelSlots: 3 });
+        expect(scored.parts.usage.parallelPoints).toBe(12);
+        expect(scored.totalPoints).toBe(baseline.totalPoints + 12);
+        expect(scored.usagePoints).toBe(baseline.usagePoints + 12);
+    });
+
+    it('caps credited slots by local day and period even for sustained high concurrency', () => {
+        const start = Date.UTC(2026, 5, 1, 15);
+        const burst = (t: number) => Array.from({ length: 8 }, (_, i) => turn(t + i * 15 * MIN, 'hub', 'worker', 'routine'));
+        expect(parallelBoard(burst(start)).inputs.usage.parallelSlots).toBe(3);
+        expect(parallelBoard(burst(start), -480).inputs.usage).toMatchObject({ parallelSlots: 6, parallelWorkDays: 2 });
+        const capped = parallelBoard(Array.from({ length: 8 }, (_, i) => burst(start + i * 86400000)).flat());
+        expect(capped.inputs.usage).toMatchObject({ parallelSlots: 15, parallelWorkDays: 8 });
+        expect(capped.parts.usage.parallelPoints).toBe(60);
+    });
+
+    it('does not credit an idle dispatch, a non-worker recipient or a specialist alongside a lone worker', async () => {
+        const timestampMs = nowMs - MIN;
+        const accountId = 'acct_alice';
+        usageEvents = [turn(timestampMs, 'regular'), { ...turn(timestampMs - 15 * MIN, 'bound'), workerActive: true }];
+        const app = buildApp([
+            { kind: 'coordination', accountId, timestampMs, fromSessionId: 'sender', toSessionId: 'regular' },
+            { kind: 'coordination', accountId, timestampMs, fromSessionId: 'sender', toSessionId: 'bound' },
+            { kind: 'specialist', accountId, timestampMs: timestampMs - 15 * MIN, sessionId: 'service' },
+            { kind: 'specialist', accountId, timestampMs: timestampMs - 30 * MIN, sessionId: 'service' },
+            { kind: 'specialist', accountId: 'acct_bob', timestampMs, sessionId: 'service' },
+        ]);
+        try {
+            const body = (await get(app, '/v1/lmc/leaderboard', 'alice-web')).json();
+            expect(body.me.parts.usage.parallelPoints).toBe(0);
+        } finally { await app.close(); }
+    });
+
+    it('requires working recipients or foreground activity, merges federation tags, and keeps witnesses private', async () => {
+        const time = (n: number) => nowMs - (n * 15 + 1) * MIN;
+        const accountId = 'acct_alice';
+        usageEvents = [{ ...turn(time(1), 'worker'), workerActive: true }, turn(time(2), 'foreground'), turn(time(3), 'other'), turn(time(4), 'one')];
+        const app = buildApp([
+            { kind: 'coordination', accountId, timestampMs: time(1), fromSessionId: 'hub', toSessionId: 'worker' },
+            { kind: 'specialist', accountId, timestampMs: time(2), sessionId: 'service' },
+            { kind: 'coordination', accountId, timestampMs: time(3), fromSessionId: 'hub', toSessionId: 'idle' },
+            { kind: 'coordination', accountId, timestampMs: time(4), fromSessionId: 'one', toSessionId: 'one' },
+            { kind: 'specialist', accountId, timestampMs: time(5), sessionId: 'idle' },
+        ]);
+        externalUsageStore.put('acct_admin', { sourceKey: 'region', replace: true, buckets: [
+            { accountId, startMs: time(6), requests: 2, tokens: 300, channel: 'yulor_web', sessionTags: ['secretTagA', 'secretTagB'] },
+            { accountId, startMs: time(7), requests: 200, tokens: 2000, channel: 'yulor_web' },
+        ] }, nowMs);
+        try {
+            const response = await get(app, '/v1/lmc/leaderboard?period=week&tzOffsetMinutes=0', 'alice-web');
+            expect(response.statusCode).toBe(200);
+            const body = response.json();
+            expect(body.rules.parallelWork).toEqual({ windowMinutes: 15, pointsPerSlot: 4, dailyCap: 3, periodCap: 15 });
+            expect(body.me.inputs.usage).toMatchObject({ parallelWorkDays: 1, parallelSlots: 3, requests: 206 });
+            expect(body.me.parts.usage.parallelPoints).toBe(12);
+            expect(response.body).not.toContain('secretTag');
+            expect(response.body).not.toContain('sessionIds');
+            expect(response.body).not.toContain('foreground');
+        } finally { await app.close(); }
+    });
 
     it('resolves week, month and all windows from the viewer\'s local day', () => {
         const now = Date.UTC(2026, 5, 15, 12);
@@ -372,7 +498,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
 
         const alice = board.entries.find((e) => e.accountId === 'acct_alice')!;
         expect(alice.inputs).toEqual({
-            usage: { activeDays: 2, netActiveHours: 0.08, requests: 3, totalTokens: 100_000, activeChannels: 2 },
+            usage: { parallelWorkDays: 0, parallelSlots: 0, activeDays: 2, netActiveHours: 0.08, requests: 3, totalTokens: 100_000, activeChannels: 2 },
             knowledge: { businessMemories: 0, purityRatio: 0, sharedAllContributions: 0, totalMemories: 0, highImportanceMemories: null, crystalPurity: 0 },
             ecosystem: {
                 publishedSharedCount: 1,
@@ -509,7 +635,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
         expect(res.headers['cache-control']).toBe('no-store');
         const body = res.json();
         expect(Object.keys(body).sort()).toEqual([
-            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'nextSettlementAt', 'period', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'viewerExcludedAsAdmin', 'window',
+            'axisCounts', 'axisLeaders', 'departments', 'entries', 'generatedAt', 'knowledgeSnapshotAt', 'me', 'nextSettlementAt', 'period', 'rules', 'tiers', 'topDeptId', 'totalMembers', 'tzOffsetMinutes', 'viewerExcludedAsAdmin', 'window',
         ]);
         expect(body).toMatchObject({ period: 'week', tzOffsetMinutes: 0, topDeptId: null, totalMembers: 4, knowledgeSnapshotAt: null, generatedAt: nowMs });
         expect(body.nextSettlementAt).toBe(resolveNextWeeklySettlementMs(nowMs, 0));
@@ -775,6 +901,8 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             requests: 13,
             totalTokens: 700_000,
             activeChannels: 2,
+            parallelWorkDays: 0,
+            parallelSlots: 0,
         });
 
         // Month view includes the 20-day-old external bucket as well (2 days, 18 requests, 1M tokens).
@@ -784,6 +912,8 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             requests: 18,
             totalTokens: 1_000_000,
             activeChannels: 2,
+            parallelWorkDays: 0,
+            parallelSlots: 0,
         });
 
         // Incremental upsert (replace: false) overwrites matching slot without duplicating requests/tokens.

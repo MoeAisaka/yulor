@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { db } from '@/storage/db';
+import { createSessionDisconnectGraceTracker } from '@/app/presence/sessionDisconnectGrace';
+import { cleanupChildWorkers, retireChildWorker, stopSpecialistSession } from '../specialists/workerCleanup';
+import { childSlots, reserveChildSlot } from '../specialists/leadPolicy';
+import * as execution from './execution';
+import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
 import { lmcAuth } from '../auth';
 import { allowsRuntimeHttp, allowsRuntimePacket, botScopeFromSessionMetadata, parseRuntimeScope, quickAskScopeFromSessionMetadata, shouldSyncPortableSshForRun, shouldSyncPortableSshForSessionMetadata } from './runtimeScope';
 import { assertBotScopeNotMutated } from '@/app/api/socket/sessionUpdateHandler';
@@ -317,5 +322,173 @@ describe('group-chat robot session isolation', () => {
         for (const [method, path, body] of deniedForQa) {
             expect(await allowsRuntimeHttp(qa, method, path, body, undefined, 'acct-member-a'), `${method} ${path}`).toBe(false);
         }
+    });
+});
+
+describe('specialist worker boundaries', () => {
+    const ordinary = { specialistService: true as const, specialistId: 'sp_abcdefgh', specialistRunId: 'sr_abcdefghij',
+        machineId: 'm1', sessionId: 'lead' };
+    const lead = { ...ordinary, allowChildWorkers: true as const };
+    const child = parseRuntimeScope({ ...lead, sessionId: 'worker', parentSessionId: 'lead', specialistChildWorker: true })!;
+    const spawn = '/v1/lmc/orchestration/spawn-worker';
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('never promotes a child or a malformed marker, even with conflicting scope flags', async () => {
+        expect(parseRuntimeScope(lead)).toEqual(lead);
+        expect(parseRuntimeScope({ ...lead, allowChildWorkers: 'true' })?.allowChildWorkers).toBeUndefined();
+        expect(parseRuntimeScope({ ...lead, specialistChildWorker: true })).toBeNull();
+        expect(child.allowChildWorkers).toBeUndefined();
+        expect(await allowsRuntimeHttp(child, 'POST', spawn, { hubSessionId: 'worker' })).toBe(false);
+        expect(await allowsRuntimeHttp(child, 'POST', '/v1/lmc/specialists/runs/sr_abcdefghij/report', { sessionId: 'worker' })).toBe(false);
+        for (const path of ['/v1/lmc/cluster/runs', '/v1/lmc/machines/m1/runs', '/v1/lmc/specialists/sp_abcdefgh/dispatch']) {
+            for (const scope of [ordinary, lead, child]) {
+                expect(await allowsRuntimeHttp(scope, 'POST', path, { hubSessionId: scope.sessionId })).toBe(false);
+            }
+        }
+    });
+
+    it('only permits the lead to spawn fresh children for itself and inspect sanitized capacity', async () => {
+        expect(await allowsRuntimeHttp(lead, 'POST', spawn, { hubSessionId: 'lead' })).toBe(true);
+        expect(await allowsRuntimeHttp(lead, 'POST', spawn, { hubSessionId: 'other' })).toBe(false);
+        expect(await allowsRuntimeHttp(lead, 'POST', spawn, { hubSessionId: 'lead', resumeSessionId: 'other' })).toBe(false);
+        expect(await allowsRuntimeHttp(ordinary, 'POST', spawn, { hubSessionId: 'lead' })).toBe(false);
+        for (const scope of [ordinary, child]) {
+            expect(await allowsRuntimeHttp(scope, 'GET', '/v1/lmc/shared-machines')).toBe(false);
+        }
+        expect(await allowsRuntimeHttp(lead, 'GET', '/v1/lmc/shared-machines')).toBe(true);
+        for (const path of ['/v1/lmc/agent/channel-key', '/v1/lmc/agent/directory']) {
+            expect(await allowsRuntimeHttp(ordinary, 'GET', path)).toBe(false);
+            expect(await allowsRuntimeHttp(lead, 'GET', path)).toBe(true);
+        }
+        expect(await allowsRuntimeHttp(lead, 'GET', '/v1/machines')).toBe(false);
+        expect(await allowsRuntimeHttp(lead, 'POST', '/v1/usage/query')).toBe(false);
+    });
+
+    it('binds encrypted mail and transcript access to the parent and direct children, never siblings or unrelated runs', async () => {
+        const row = vi.spyOn(db.session, 'findUnique').mockResolvedValue({ accountId: 'svc', tag: 'specialist-worker:lead:0' } as any);
+        const mail = (from: typeof child, to: string) => allowsRuntimeHttp(from, 'POST', '/v1/lmc/agent/mail',
+            { fromSessionId: from.sessionId, toSessionId: to }, undefined, 'svc');
+        const read = () => allowsRuntimeHttp(lead, 'GET', '/v1/lmc/sessions/worker/transcript', undefined, undefined, 'svc');
+        expect(await mail(lead, 'worker')).toBe(true);
+        expect(await mail(child, 'lead')).toBe(true);
+        expect(await mail(child, 'sibling')).toBe(false);
+        expect(await mail(ordinary, 'worker')).toBe(false);
+        expect(await read()).toBe(true);
+        expect(await allowsRuntimeHttp(lead, 'POST', '/v3/sessions/worker/messages')).toBe(false);
+        expect(await allowsRuntimeHttp(lead, 'GET', '/v1/lmc/agent/mail', null, new URLSearchParams('sessionId=other'))).toBe(false);
+        expect(await allowsRuntimeHttp(lead, 'POST', '/v1/lmc/agent/mail', { fromSessionId: 'other', toSessionId: 'worker' })).toBe(false);
+        for (const data of [{ accountId: 'svc', tag: 'specialist-worker:other:0' }, { accountId: 'other', tag: 'specialist-worker:lead:0' }]) {
+            row.mockResolvedValue(data as any);
+            expect(await mail(lead, 'worker')).toBe(false);
+            expect(await read()).toBe(false);
+        }
+    });
+});
+
+describe('specialist worker retirement', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+    });
+
+    function occupiedSlots() {
+        const child = { id: 'child', accountId: 'svc', tag: childSlots('parent')[0], active: false, seq: 9 };
+        const occupied = () => [child.tag, childSlots('parent')[1]];
+        const matches = (where: any) => where.id === child.id && where.accountId === child.accountId
+            && where.tag.in.includes(child.tag) && where.seq === undefined;
+        vi.spyOn(db.session, 'findFirst').mockImplementation((async ({ where }: any) => matches(where) ? child : null) as any);
+        const update = vi.spyOn(db.session, 'updateMany').mockImplementation((async ({ where, data }: any) => {
+            if (!matches(where)) return { count: 0 };
+            Object.assign(child, data);
+            return { count: 1 };
+        }) as any);
+        const revoke = vi.spyOn(lmcAuth, 'revokeSpecialistSessionTokens').mockResolvedValue(1);
+        return { child, occupied, update, revoke };
+    }
+
+    it('holds failed-launch slots through revocation, then recycles the exact slot even with seq > 0 and an offline host', async () => {
+        const { child, occupied, update, revoke } = occupiedSlots();
+        let finish!: (count: number) => void;
+        const barrier = new Promise<number>(resolve => { finish = resolve; });
+        revoke.mockReturnValueOnce(barrier);
+        const host = vi.spyOn(db.machine, 'findUnique').mockResolvedValue(null);
+        const closing = retireChildWorker('svc', 'parent', child.id, 'offline');
+        await vi.waitFor(() => expect(host).toHaveBeenCalled());
+        expect(update).not.toHaveBeenCalled();
+        expect(() => reserveChildSlot('parent', occupied())).toThrow();
+        finish(1);
+        expect(await closing).toEqual({ count: 1 });
+        expect(child).toMatchObject({ tag: 'closed-worker:parent:child', seq: 9, active: false });
+        expect(reserveChildSlot('parent', occupied())).toBe('specialist-worker:parent:0');
+        expect(await retireChildWorker('svc', 'parent', child.id, 'offline')).toEqual({ count: 0 });
+        expect(revoke).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not revoke or stop a sibling or foreign child and fails closed on revocation failure', async () => {
+        const { child, update, revoke } = occupiedSlots();
+        const host = vi.spyOn(db.machine, 'findUnique').mockResolvedValue(null);
+        for (const [account, parent, id] of [['other', 'parent', 'child'], ['svc', 'foreign', 'child'], ['svc', 'parent', 'other']]) {
+            expect(await retireChildWorker(account, parent, id, 'host')).toEqual({ count: 0 });
+        }
+        expect(host).not.toHaveBeenCalled();
+        expect(revoke).not.toHaveBeenCalled();
+        revoke.mockRejectedValueOnce(new Error('revocation unavailable'));
+        await expect(retireChildWorker('svc', 'parent', child.id)).rejects.toThrow('revocation unavailable');
+        expect(update).not.toHaveBeenCalled();
+    });
+
+    it('retires a crashed child after disconnect grace, never on a transient disconnect', async () => {
+        vi.useFakeTimers();
+        const { child, revoke, occupied } = occupiedSlots();
+        const tracker = createSessionDisconnectGraceTracker({ graceMs: 100,
+            hasLiveRunnerSocket: async () => false, markSessionInactive: async () => {} });
+        const expire = () => retireChildWorker('svc', 'parent', child.id, 'host');
+        vi.spyOn(db.machine, 'findUnique').mockResolvedValue(null);
+        tracker.schedule('svc', child.id, expire);
+        tracker.cancel(child.id);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(revoke).not.toHaveBeenCalled();
+        tracker.schedule('svc', child.id, expire);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(revoke).toHaveBeenCalledWith('svc', child.id);
+        expect(reserveChildSlot('parent', occupied())).toBe('specialist-worker:parent:0');
+    });
+
+    it('reclaims terminal-parent slots after login expiry, even without a remaining machine binding', async () => {
+        const { child, revoke } = occupiedSlots();
+        vi.spyOn(db.session, 'findUnique').mockResolvedValue({ accountId: 'svc' } as any);
+        vi.spyOn(db.session, 'findMany').mockResolvedValue([child] as any);
+        vi.spyOn(db.lmcLogin, 'findMany').mockResolvedValue([]);
+        revoke.mockResolvedValueOnce(0);
+        await cleanupChildWorkers('parent');
+        expect(child.tag).toBe('closed-worker:parent:child');
+    });
+
+    it('still stops the bound child on a demoted host without permitting unrelated stop requests', async () => {
+        vi.stubEnv('LMC_MULTI_ACCOUNT_ENABLED', '1');
+        const { child, update } = occupiedSlots();
+        vi.spyOn(db.session, 'findUnique').mockResolvedValue({ accountId: 'svc' } as any);
+        vi.spyOn(db.session, 'findMany').mockResolvedValue([child] as any);
+        vi.spyOn(db.lmcLogin, 'findMany').mockResolvedValue([{ extras: { specialistChildWorker: true,
+            specialistService: true, parentSessionId: 'parent', sessionId: child.id, machineId: 'host' } }] as any);
+        const key = new Uint8Array(32);
+        vi.spyOn(db.machine, 'findUnique').mockResolvedValue({ accountId: 'former-admin',
+            account: { enabled: true, role: 'member' }, dataEncryptionKey: key } as any);
+        vi.spyOn(db, '$transaction').mockImplementation((async (fn: any) => fn({})) as any);
+        vi.spyOn(lmcAuth, 'withResourceKey').mockImplementation((async (_tx: unknown, _opts: unknown, fn: any) => fn(key)) as any);
+        const send = vi.fn(async (_event: string, _rpc: { method: string; params: string }) => encryptResourceJson(key, { ok: true }));
+        const target = vi.spyOn(execution, 'sharedMachineTarget').mockResolvedValue({ timeout: () => ({ emitWithAck: send }) } as any);
+        expect((await stopSpecialistSession({ machineId: 'host', sessionId: 'foreign' })).ok).toBe(false);
+        expect(target).not.toHaveBeenCalled();
+        await cleanupChildWorkers('parent');
+        expect(target).toHaveBeenCalledWith('former-admin', 'host');
+        expect(send).toHaveBeenCalledTimes(1);
+        const rpc = send.mock.calls[0][1];
+        expect(rpc.method).toBe('host:specialist-stop');
+        expect(decryptResourceJson(key, rpc.params)).toEqual({ sessionId: child.id });
+        expect(update.mock.invocationCallOrder[0]).toBeGreaterThan(send.mock.invocationCallOrder[0]);
+        expect(child.tag).toBe('closed-worker:parent:child');
     });
 });

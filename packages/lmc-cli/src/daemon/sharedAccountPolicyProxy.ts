@@ -37,6 +37,7 @@ import {
 } from './sharedAccountWorkspace';
 import {
     applyManagedMarketplaceEnv,
+    fetchMarketplaceRevisions,
     materializeMarketplaceSkillsAndWorkflows,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
@@ -66,6 +67,8 @@ import {
     filterNmemToolsListJson,
     guardNmemMemberRequest,
     guardNmemReadOnlyRequest,
+    guardNmemSpecialistRequest,
+    resolveMemberReadOnlySpaces,
     isEventStream,
     parseMcpReply,
     type NmemFirewallVerdict,
@@ -314,8 +317,9 @@ export interface SharedAccountPolicyRuntime {
     sharedReadOnlySpaceId?: string;
     /** Ordered list of all read-only shared Spaces (e.g. `[deptSpace, sharedAllSpace]`) layered for this session. */
     sharedReadOnlySpaceIds?: string[];
-    /** True only when the read-only `nowledge-mem` route of a group-chat session is mounted. */
+    /** True only when the proxy enforces a fully read-only memory route. */
     groupSafeReadOnlyNmemMounted: boolean;
+    specialistWritableMemorySpace?: string;
     /** Configured personal LAN devices for this account. */
     lanDevices?: SharedLanDeviceEntry[];
     /** Dedicated non-overlapping dev-server port range assigned to this account. */
@@ -948,22 +952,22 @@ function isSuccessStatus(status: number): boolean {
     return status >= 200 && status < 300;
 }
 
-/** Creates a read-only shared Space (company or department), or tightens it back to `strict` isolation. */
-async function ensureSharedReadOnlySpace(
+/** Creates a shared or specialist Space, or tightens it back to `strict` isolation. */
+async function ensureStrictMemorySpace(
     baseUrl: URL,
     apiKey: string | null,
     spaces: unknown[],
     targetSpaceId: string,
-    kind: 'company' | 'department' = 'company',
+    kind: 'company' | 'department' | 'specialist' = 'company',
 ): Promise<void> {
     const found = spaces.find(
         (item): item is Record<string, unknown> => isPlainRecord(item) && (item.id === targetSpaceId || item.key === targetSpaceId),
     );
     if (!found) {
-        const description = kind === 'department'
+        const description = kind === 'specialist' ? 'Isolated digital specialist memory' : kind === 'department'
             ? 'Shared department knowledge that members in this top-level department can read'
             : 'Shared company knowledge that every member can read';
-        const instructions = kind === 'department'
+        const instructions = kind === 'specialist' ? 'Store only this specialist’s work here.' : kind === 'department'
             ? `Space ${targetSpaceId} holds shared knowledge for its top-level department. Never store private, personal, or sensitive data here.`
             : `Space ${targetSpaceId} holds company-wide knowledge every member can read. Never store private, personal, or sensitive data here.`;
         const created = await directJsonRequest(baseUrl, 'POST', '/spaces', apiKey, {
@@ -1103,8 +1107,8 @@ async function resolveAutoProvisionedPolicyEntry(
             }
             const spacesBody = isPlainRecord(spacesRes.body) ? spacesRes.body : {};
             const spaces = Array.isArray(spacesBody.spaces) ? spacesBody.spaces : [];
-            if (sharedAllSpaceId) await ensureSharedReadOnlySpace(baseUrl, apiKey, spaces, sharedAllSpaceId, 'company');
-            if (resolvedDeptSpaceId) await ensureSharedReadOnlySpace(baseUrl, apiKey, spaces, resolvedDeptSpaceId, 'department');
+            if (sharedAllSpaceId) await ensureStrictMemorySpace(baseUrl, apiKey, spaces, sharedAllSpaceId, 'company');
+            if (resolvedDeptSpaceId) await ensureStrictMemorySpace(baseUrl, apiKey, spaces, resolvedDeptSpaceId, 'department');
             const foundSpace = spaces.find(
                 (item) => isPlainRecord(item) && (item.id === spaceId || item.key === spaceId),
             ) as Record<string, unknown> | undefined;
@@ -1319,6 +1323,8 @@ interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     getRelayAuthToken?: () => string | null | undefined;
     /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
     readOnlyNmemSpace?: string;
+    specialistSpaces?: { spaces: NmemMemberSpaces; writable: boolean };
+    verifySpecialistMemory?: () => Promise<boolean>;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
     memberNmemSpaces?: NmemMemberSpaces;
     /** Optional unified multi-tier Nowledge Mem lookup deadline (ms). */
@@ -1410,6 +1416,7 @@ function relayReadOnlyToolsList(
     res: ServerResponse,
     responseHeaders: Record<string, string | string[]>,
     onDone?: () => void,
+    allowAdd = false,
 ): void {
     const status = upstreamRes.statusCode ?? 502;
     let finished = false;
@@ -1428,7 +1435,7 @@ function relayReadOnlyToolsList(
     };
 
     if (isEventStream(upstreamRes.headers['content-type'])) {
-        const filter = createNmemToolsListSseFilter();
+        const filter = createNmemToolsListSseFilter(allowAdd);
         res.writeHead(status, responseHeaders);
         upstreamRes.on('data', (chunk: Buffer) => {
             try {
@@ -1452,7 +1459,7 @@ function relayReadOnlyToolsList(
     }
 
     void readBodyLimited(upstreamRes, MAX_BUFFERED_MCP_REPLY_BYTES).then((raw) => {
-        const filtered = filterNmemToolsListJson(raw.toString('utf8'));
+        const filtered = filterNmemToolsListJson(raw.toString('utf8'), allowAdd);
         if (filtered !== null) {
             res.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
             res.end(filtered);
@@ -1501,9 +1508,12 @@ async function proxyGuardedNmemRequest(
         sendJson(res, tooLarge ? 413 : 400, { error: 'invalid_mcp_payload' });
         return;
     }
+    if (target.revoked) return sendJson(res, 403, { error: 'upstream_mcp_revoked' });
     const verdict = route.guard(rawBody);
     if (!verdict.ok) {
         sendJson(res, verdict.status, verdict.payload);
+    } else if (target.verifySpecialistMemory && (!await target.verifySpecialistMemory().catch(() => false) || target.revoked)) {
+        sendJson(res, 403, { error: 'specialist_memory_not_authorized' });
     } else if (verdict.sharedLookups && verdict.sharedLookups.length > 0) {
         await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookups);
     } else if (verdict.sharedLookup) {
@@ -1522,7 +1532,13 @@ function proxyMcpRequest(
     refreshCtx?: UpstreamIdentityRefreshContext,
 ): void {
     const { readOnlyNmemSpace, memberNmemSpaces } = target;
-    const route = readOnlyNmemSpace !== undefined
+    const specialist = target.specialistSpaces;
+    const route = specialist ? {
+        spaceId: specialist.spaces.memberSpaceId,
+        maxBodyBytes: MAX_READ_ONLY_MCP_BODY_BYTES,
+        allowServerPush: false,
+        guard: (rawBody: Buffer) => guardNmemSpecialistRequest(rawBody, specialist.spaces, specialist.writable),
+    } : readOnlyNmemSpace !== undefined
         ? {
             spaceId: readOnlyNmemSpace,
             maxBodyBytes: MAX_READ_ONLY_MCP_BODY_BYTES,
@@ -2056,7 +2072,7 @@ async function forwardMcpRequest(
                         }
                         const responseHeaders = pickMcpResponseHeaders(upstreamRes);
                         if (checked?.filterToolsList) {
-                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish);
+                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish, target.specialistSpaces?.writable);
                             return;
                         }
                         if (status === 400 && allowRetryOnProtocol400 && !checked && sentProtocolVersion && (method !== 'POST' || bufferedBody !== null) && !res.destroyed) {
@@ -2368,6 +2384,50 @@ async function proxyScopedCaptureRequest(
     }
 }
 
+function specialistSpacesFor(bundle: MarketplaceRuntimeBundle | null | undefined, accountId: string, username?: string) {
+    if (bundle?.specialistServiceOnly !== true || bundle.specialistSharedMemorySpace !== 'shared-all'
+        || bundle.groupSafeOnly || bundle.quickAskOnly || bundle.confidentialOnly) return undefined;
+    const shared = { spaces: { memberSpaceId: 'shared-all' }, writable: false };
+    if (bundle.accountId !== accountId || !username || !/^__specialist__sp_[a-z0-9]{8,24}$/.test(username)) return shared;
+    const dept = bundle.specialistDeptMemorySpace;
+    const own = bundle.specialistPersonalSpaceId;
+    const owner = bundle.specialistOwnerReadOnlySpaceId;
+    if (dept !== undefined && (typeof dept !== 'string' || !/^dept-[A-Za-z0-9_-]{1,64}$/.test(dept))) return shared;
+    if (own === undefined && owner === undefined) {
+        return dept ? { spaces: { memberSpaceId: dept, sharedAllSpaceId: 'shared-all' }, writable: false } : shared;
+    }
+    if (typeof own !== 'string' || !/^sp-sp_[a-z0-9]{8,24}$/.test(own)
+        || username !== '__specialist__' + own.slice(3)
+        || typeof owner !== 'string' || !/^member-[A-Za-z0-9_-]{1,121}$/.test(owner)) return shared;
+    return {
+        spaces: { memberSpaceId: own, extraReadOnlySpaceIds: dept ? [owner, dept] : [owner], sharedAllSpaceId: 'shared-all' },
+        writable: true,
+    };
+}
+
+async function ensureSpecialistSpace(auto: SharedAccountNmemAutoProvisionConfig, id: string, host: string, codex: string) {
+    const base = parseHttpUrl(auto.apiUrl);
+    if (!base) throw new Error('Invalid specialist memory endpoint');
+    const key = readHostNmemApiKey(auto.inheritHostHeadersFrom ?? 'nowledge-mem', host, codex);
+    const list = async () => {
+        const result = await directJsonRequest(base, 'GET', '/spaces', key);
+        if (!isSuccessStatus(result.status) || !isPlainRecord(result.body) || !Array.isArray(result.body.spaces)) {
+            throw new Error('Cannot verify specialist memory isolation');
+        }
+        return result.body.spaces as unknown[];
+    };
+    const strict = (rows: unknown[]) => rows.some(row => {
+        if (!isPlainRecord(row) || (row.id ?? row.key) !== id) return false;
+        const links = row.sharedSpaceIds ?? row.shared_space_ids;
+        return (row.defaultRetrievalMode ?? row.default_retrieval_mode) === 'strict' && Array.isArray(links) && !links.length;
+    });
+    const before = await list();
+    if (strict(before)) return;
+    await ensureStrictMemorySpace(base, key, before, id, 'specialist');
+    // A 409 can mean a competing creator used a different retrieval mode.
+    if (!strict(await list())) throw new Error('Specialist memory is not isolated');
+}
+
 /**
  * Start per-session host-managed MCP/capture proxy and build locked environment
  * variables for a non-owner shared account session.
@@ -2414,10 +2474,17 @@ export async function startSharedAccountPolicyRuntime(
             (groupSafeOnly && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (confidentialOnly && opts.marketplaceBundle?.confidentialSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
-            || (specialistServiceOnly && opts.marketplaceBundle?.specialistSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+            || (specialistServiceOnly && nmemAutoProvision.sharedAllSpaceId === 'shared-all'
+                && opts.marketplaceBundle?.specialistServiceOnly === true && opts.marketplaceBundle.specialistSharedMemorySpace === 'shared-all')
         )
         ? nmemAutoProvision.sharedAllSpaceId
         : undefined;
+    const specialistSpaces = specialistServiceOnly && restrictedSharedSpaceId === 'shared-all'
+        ? specialistSpacesFor(opts.marketplaceBundle, safeAccountId, opts.accountUsername) : undefined;
+    const specialistWritableMemorySpace = specialistSpaces?.writable ? specialistSpaces.spaces.memberSpaceId : undefined;
+    if (specialistWritableMemorySpace && nmemAutoProvision) {
+        await ensureSpecialistSpace(nmemAutoProvision, specialistWritableMemorySpace, hostHomeDir, codexHomeDir);
+    }
     let memberSharedSpaceId: string | undefined;
     let memberDeptSpaceId: string | undefined;
     let policy = loadSharedAccountPolicy(safeAccountId, lmcHomeDir);
@@ -2452,7 +2519,10 @@ export async function startSharedAccountPolicyRuntime(
         }
     }
     const sharedReadOnlySpaceId = restrictedSharedSpaceId ?? memberSharedSpaceId;
-    const sharedReadOnlySpaceIds = restrictedSharedSpaceId
+    const sharedReadOnlySpaceIds = specialistSpaces
+        ? [...(specialistSpaces.writable ? [] : [specialistSpaces.spaces.memberSpaceId]),
+            ...resolveMemberReadOnlySpaces(specialistSpaces.spaces)]
+        : restrictedSharedSpaceId
         ? [restrictedSharedSpaceId]
         : [memberDeptSpaceId, memberSharedSpaceId].filter((s): s is string => Boolean(s));
 
@@ -2846,10 +2916,11 @@ export async function startSharedAccountPolicyRuntime(
         for (const [k, v] of Object.entries(policy.env)) {
             if (k === 'HOME' || k === 'USERPROFILE' || k === 'CODEX_HOME' || k === 'CLAUDE_CONFIG_DIR') continue;
             if (nmemDisabledByMarketplace && k === 'NMEM_SPACE') continue;
+            if (specialistServiceOnly && /^(NMEM|NOWLEDGE)_/i.test(k)) continue;
             env[k] = v;
         }
     }
-    if (opts.marketplaceBundle?.managedEnv) {
+    if (!specialistServiceOnly && opts.marketplaceBundle?.managedEnv) {
         applyManagedMarketplaceEnv(env, opts.marketplaceBundle.managedEnv);
     }
 
@@ -2933,7 +3004,8 @@ export async function startSharedAccountPolicyRuntime(
             identityTokenExpiresAt: null,
             refreshable: false,
             revoked: false,
-            ...(readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
+            ...(readOnlyNmemSpace !== undefined && specialistSpaces ? { specialistSpaces }
+                : readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
             ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
                 ? {
                     memberNmemSpaces: {
@@ -2947,7 +3019,8 @@ export async function startSharedAccountPolicyRuntime(
         });
     }
 
-    const groupSafeReadOnlyNmemMounted = upstreamMcpTargets.get('nowledge-mem')?.readOnlyNmemSpace !== undefined;
+    const memoryTarget = upstreamMcpTargets.get('nowledge-mem');
+    const groupSafeReadOnlyNmemMounted = memoryTarget?.readOnlyNmemSpace !== undefined || memoryTarget?.specialistSpaces?.writable === false;
 
     const getBlockedPrivateTargetIps = (): string[] => [
         ...collectHostLocalIps(),
@@ -2962,6 +3035,7 @@ export async function startSharedAccountPolicyRuntime(
     // - Stdio servers are added to stdioMcpServers without overwriting built-ins (lmc / yulor-browser).
     if (opts.marketplaceBundle?.mcpServers?.length) {
         for (const srv of opts.marketplaceBundle.mcpServers) {
+            if (specialistServiceOnly && (srv.serverName === 'nowledge-mem' || srv.itemId === 'nowledge-mem')) continue;
             if (!srv.serverName || srv.serverName === 'lmc' || srv.serverName === 'yulor-browser' || srv.serverName === 'yulor-desktop') continue;
             if (srv.transport === 'sql' && srv.url) {
                 if (upstreamMcpTargets.has(srv.serverName) || directSqlHandlers.has(srv.serverName)) continue;
@@ -3070,10 +3144,26 @@ export async function startSharedAccountPolicyRuntime(
             configuration.serverUrl,
         ),
     });
+    const sameSpecialistGrant = (bundle: MarketplaceRuntimeBundle | null | undefined) =>
+        JSON.stringify(specialistSpacesFor(bundle, safeAccountId, opts.accountUsername)) === JSON.stringify(memoryTarget?.specialistSpaces);
+    // The normal capability refresh is best-effort. For live sessions, check the server again
+    // before any extended memory access, including lookups spanning multiple spaces.
+    if (memoryTarget?.specialistSpaces && memoryTarget.specialistSpaces.spaces.memberSpaceId !== 'shared-all' && opts.getAuthToken) {
+        memoryTarget.verifySpecialistMemory = async () => {
+            const token = opts.getAuthToken?.();
+            if (!token) return false;
+            if (opts.fetchMarketplaceBundle) return sameSpecialistGrant(await opts.fetchMarketplaceBundle(token));
+            const current = await fetchMarketplaceRevisions(token, { timeoutMs: 2500 });
+            return current.status === 'ok' && current.revisions.mcpRevision === opts.marketplaceBundle?.mcpRevision;
+        };
+    }
     const prevSyncMarketplaceRules = syncMarketplaceRules;
     syncMarketplaceRules = (nextBundle) => {
         if (nextBundle) {
             identityRefresher.applyBundle(nextBundle);
+        }
+        if (memoryTarget?.specialistSpaces && !sameSpecialistGrant(nextBundle)) {
+            memoryTarget.revoked = true;
         }
         prevSyncMarketplaceRules(nextBundle);
     };
@@ -3550,6 +3640,7 @@ export async function startSharedAccountPolicyRuntime(
         sharedReadOnlySpaceId,
         ...(sharedReadOnlySpaceIds.length > 0 ? { sharedReadOnlySpaceIds } : {}),
         groupSafeReadOnlyNmemMounted,
+        ...(memoryTarget?.specialistSpaces?.writable ? { specialistWritableMemorySpace } : {}),
         lanDevices,
         portRange,
         syncMarketplaceRules,

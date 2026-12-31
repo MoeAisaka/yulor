@@ -1,6 +1,24 @@
 import { z } from 'zod';
 import { AgentPersonaIconSchema } from 'lmc-wire';
 
+export const hrCreationArgs = z.object({
+    name: z.string().trim().min(2).max(48),
+    role_title: z.string().trim().min(2).max(48),
+    description: z.string().trim().min(2).max(800),
+    business_line: z.enum(['general', 'domestic', 'overseas']).optional(),
+    share_tier: z.enum(['exclusive', 'department', 'public']).optional(),
+    memory_scope: z.enum(['personal_only', 'department_readonly', 'public_shared_only']).optional(),
+    system_instructions: z.string().trim().min(1).max(3000),
+    sample_prompt: z.string().trim().max(160).optional(),
+    icon: z.enum(['analytics', 'shield', 'code', 'document', 'radar', 'sparkles', 'rocket', 'megaphone', 'layers', 'pulse']).optional(),
+    accent_color: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
+    permission_mode: z.enum(['default', 'read-only']).optional(),
+    allowed_marketplace_item_ids: z.array(z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/)).max(40).optional(),
+    department_ids: z.array(z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(40).optional(),
+    duplicate_check_summary: z.string().trim().min(10).max(500).describe('Existing roles checked and why reuse or upgrade is insufficient.'),
+}).strict();
+export type HrCreationArgs = z.infer<typeof hrCreationArgs>;
+
 export const YULOR_COMMON_TOOL_NAMES = [
     'get_quota_status',
     'list_machines',
@@ -592,10 +610,11 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     },
     team_specialist: {
         title: 'Team Digital Specialists (Roster, Task Dispatch, Run Ledger & Approval Escalation)',
-        description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or escalate a decision point / risky operation to the human owner/approver (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web.',
+        description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or escalate a decision point / risky operation to the human owner/approver (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web. Only an active Cyber HR specialist (isHrSpecialist=true) may use hr_create_specialist after checking for duplicates. Provide name, role_title, description, system_instructions and duplicate_check_summary (10–500 characters). The server verifies the session and assigns ownership to the human dispatcher.',
         inputSchema: {
-            action: z.enum(['list', 'runs', 'status', 'dispatch', 'report_progress', 'report_complete', 'report_fail', 'request_approval'])
-                .describe('Operation: list (available specialists), runs (public deliverable & run ledger), status (single run detail), dispatch (submit task order to specialist_id), report_progress / report_complete / report_fail / request_approval (bound specialist session callbacks; run_id defaults to LMC_SPECIALIST_RUN_ID).'),
+            ...hrCreationArgs.partial().shape,
+            action: z.enum(['list', 'runs', 'status', 'dispatch', 'report_progress', 'report_complete', 'report_fail', 'request_approval', 'hr_create_specialist'])
+                .describe('Operation: list (available specialists), runs (public deliverable & run ledger), status (single run detail), dispatch (submit task order to specialist_id), hr_create_specialist (active Cyber HR only), report_progress / report_complete / report_fail / request_approval (bound specialist session callbacks; run_id defaults to LMC_SPECIALIST_RUN_ID).'),
             specialist_id: z.string().regex(/^sp_[a-z0-9]{8,24}$/).optional()
                 .describe('Target Digital Specialist ID (`sp_*`) for dispatch or filtering runs.'),
             run_id: z.string().regex(/^sr_[a-z0-9]{10,32}$/).optional()

@@ -12,6 +12,7 @@ import {
     FEEDBACK_SUPPORTERS_PER_ITEM_CAP,
     LEADERBOARD_TIERS,
     LEADERBOARD_AXES,
+    PARALLEL_WORK_RULES,
     LIAISON_DAILY_CAP,
     LIAISON_PEER_DAILY_CAP,
     LIAISON_PERIOD_CAP,
@@ -53,7 +54,16 @@ export type LeaderboardRankDelta = {
     value: number;
 };
 
+export type LeaderboardParallelEvent = { accountId: string; timestampMs: number } & (
+    | { kind: 'coordination'; fromSessionId: string; toSessionId: string }
+    | { kind: 'specialist'; sessionId: string }
+);
+
 export interface LeaderboardUsageEvent {
+    /** Internal positive-work witnesses, never included in leaderboard responses. */
+    sessionIds?: readonly string[];
+    /** A single-session minute has positive usage from a bound worker. */
+    workerActive?: boolean;
     accountId: string;
     timestampMs: number;
     /** Optional end timestamp for a pre-bucketed interval; preserves exact activity span when merged. */
@@ -208,6 +218,7 @@ function scoreMembersForWindow(params: {
     feedbackItems: readonly LeaderboardFeedbackItem[];
     liaisonItems: readonly LeaderboardLiaisonItem[];
     dingtalkAuditEvents: readonly LeaderboardDingtalkAuditEvent[];
+    parallelEvents: readonly LeaderboardParallelEvent[];
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
 }): WindowScoredMember[] {
@@ -248,12 +259,34 @@ function scoreMembersForWindow(params: {
         return Math.min(total, periodCap);
     };
 
+    const slotMs = PARALLEL_WORK_RULES.windowMinutes * 60_000;
+    const slotKey = (ts: number) => Math.floor((ts - shiftMs) / slotMs);
+    // One session id per occupied slot. Null means two distinct work streams already qualified.
+    type Witness = { id: string; worker: boolean };
+    const work = new Map<string, Map<number, Witness | null>>();
     for (const event of usageEvents) {
         if (!memberIds.has(event.accountId)) continue;
         const startIn = inWindow(event.timestampMs);
         const hasEnd = typeof event.endTimestampMs === 'number' && event.endTimestampMs > event.timestampMs;
         const endIn = hasEnd && inWindow(event.endTimestampMs);
         if (!startIn && !endIn) continue;
+        // Missions, routines and workers use normal session-scoped usage reports. A launch,
+        // idle heartbeat, repeated turn in one session or ambiguous cross-slot bucket adds no credit.
+        if (startIn && event.sessionIds?.length && event.tokens > 0 && Number.isFinite(event.tokens)
+            && (event.requests ?? 1) >= event.sessionIds.length && (!hasEnd || (endIn
+                && slotKey(event.timestampMs) === slotKey(event.endTimestampMs!)))) {
+            const slot = slotKey(event.timestampMs);
+            const slots = work.get(event.accountId) ?? new Map<number, Witness | null>();
+            for (const raw of event.sessionIds) {
+                const id = raw.trim();
+                if (!id) continue;
+                const first = slots.get(slot);
+                if (first === undefined) slots.set(slot, { id, worker: event.workerActive === true });
+                else if (first && first.id !== id) slots.set(slot, null);
+                else if (first && event.workerActive) first.worker = true;
+            }
+            work.set(event.accountId, slots);
+        }
         const bucket = usageByAccount.get(event.accountId) ?? { stamps: [], requests: 0, tokens: 0, channels: new Set<string>() };
         const clampedStart = startIn ? event.timestampMs : (window.sinceMs ?? event.timestampMs);
         bucket.stamps.push(clampedStart);
@@ -414,6 +447,21 @@ function scoreMembersForWindow(params: {
         }
     }
 
+    // Coordination must reach a second agent that actually worked. A successful manual
+    // specialist dispatch runs under a separate service identity and needs concurrent user work.
+    for (const ev of params.parallelEvents) {
+        if (!inWindow(ev.timestampMs)) continue;
+        const slots = work.get(ev.accountId);
+        const slot = slotKey(ev.timestampMs);
+        const active = slots?.get(slot);
+        if (!slots || !active) continue;
+        if (ev.kind === 'coordination' && active.worker && ev.fromSessionId && ev.fromSessionId !== active.id && ev.toSessionId === active.id) {
+            slots.set(slot, null);
+        } else if (ev.kind === 'specialist' && !active.worker && ev.sessionId && ev.sessionId !== active.id) {
+            slots.set(slot, null);
+        }
+    }
+
     // 2. Explicit "Share to DingTalk" & human-initiated non-Agent DingTalk messages.
     const dingtalkShareDaysByAccount = new Map<string, Map<number, number>>();
     for (const ev of dingtalkAuditEvents) {
@@ -429,7 +477,15 @@ function scoreMembersForWindow(params: {
     const rows: WindowScoredMember[] = members.map((member) => {
         const usageRaw = usageByAccount.get(member.id);
         const activity = usageRaw ? computeActivity(usageRaw.stamps, tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
+        const parallelDays = new Map<number, number>();
+        for (const [slot, witness] of work.get(member.id) ?? []) {
+            if (witness !== null) continue;
+            const day = Math.floor(slot * slotMs / DAY_MS);
+            parallelDays.set(day, Math.min((parallelDays.get(day) ?? 0) + 1, PARALLEL_WORK_RULES.dailyCap));
+        }
         const usage: UsageScoreInput = {
+            parallelWorkDays: parallelDays.size,
+            parallelSlots: Math.min(PARALLEL_WORK_RULES.periodCap, [...parallelDays.values()].reduce((a, b) => a + b, 0)),
             activeDays: activity.activeDays,
             netActiveHours: activity.netActiveHours,
             requests: usageRaw?.requests ?? 0,
@@ -500,6 +556,7 @@ export function buildLeaderboardBoard(input: {
     liaisonItems?: readonly LeaderboardLiaisonItem[];
     /** Explicit human-initiated DingTalk share & active DM audit events (excludes background Agent auto-pushes). */
     dingtalkAuditEvents?: readonly LeaderboardDingtalkAuditEvent[];
+    parallelEvents?: readonly LeaderboardParallelEvent[];
     /** Per shared item, already limited to the same window. */
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     /** Per shared item for the immediately preceding window (used for `rankDelta`). */
@@ -538,6 +595,7 @@ export function buildLeaderboardBoard(input: {
         members: input.members,
         memberIds,
         usageEvents: scoringUsageEvents,
+        parallelEvents: input.parallelEvents ?? [],
         communityItems: input.communityItems,
         feedbackItems,
         liaisonItems,
@@ -617,6 +675,7 @@ export function buildLeaderboardBoard(input: {
             members: input.members,
             memberIds,
             usageEvents: scoringUsageEvents,
+            parallelEvents: input.parallelEvents ?? [],
             communityItems: input.communityItems,
             feedbackItems,
             liaisonItems,
@@ -642,6 +701,7 @@ export function buildLeaderboardBoard(input: {
                     members: input.members,
                     memberIds,
                     usageEvents: scoringUsageEvents,
+                    parallelEvents: input.parallelEvents ?? [],
                     communityItems: input.communityItems,
                     feedbackItems,
                     liaisonItems,
@@ -681,7 +741,7 @@ export function buildLeaderboardBoard(input: {
 
     const rawFor = (e: LeaderboardBoardEntry, axis: LeaderboardAxisKey): number => ({
         focus: e.parts.usage.activeDays + e.parts.usage.activeHours,
-        throughput: e.parts.usage.requests + e.parts.usage.tokens,
+        throughput: e.parts.usage.requests + e.parts.usage.tokens + e.parts.usage.parallelPoints,
         reach: e.inputs.usage.activeChannels,
         crystals: e.parts.knowledge.businessMemories + e.parts.knowledge.sharedAll,
         purity: e.inputs.knowledge.crystalPurity ?? 0,
@@ -785,6 +845,7 @@ export interface LeaderboardEntryView extends MemberScore {
 }
 
 export interface LeaderboardResponse {
+    rules: { parallelWork: typeof PARALLEL_WORK_RULES };
     period: LeaderboardPeriod;
     tzOffsetMinutes: number;
     generatedAt: number;
@@ -841,6 +902,7 @@ export function presentLeaderboard(
     const mine = board.entries.find((entry) => entry.accountId === viewer.accountId);
 
     return {
+        rules: { parallelWork: { ...PARALLEL_WORK_RULES } },
         period: board.period,
         tzOffsetMinutes: board.tzOffsetMinutes,
         generatedAt: board.generatedAt,

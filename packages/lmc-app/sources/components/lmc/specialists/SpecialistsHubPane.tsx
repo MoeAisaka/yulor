@@ -8,7 +8,7 @@ import { Text } from '@/components/StyledText';
 import { lmcColors, uiFont, uiRadius, uiStableGutter, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import {
-    SPECIALIST_LIMITS, awaitsMe, cancelSpecialistRun, decideSpecialistRun, fetchSpecialistRun, isActiveRun, refreshSpecialists, runSpecialistScheduleNow, saveSpecialist, useSpecialistsStore,
+    SPECIALIST_LIMITS, awaitsMe, cancelSpecialistRun, decideSpecialistRun, fetchSpecialistRun, isActiveRun, refreshSpecialists, runSpecialistScheduleNow, saveMemberSpecialist, saveSpecialist, useSpecialistHrGate, useSpecialistsStore,
     type DigitalSpecialist, type SpecialistApprovalRecord, type SpecialistRun, type SpecialistTriggerKind,
 } from '@/sync/apiSpecialists';
 import { usePaneMotion } from '@/hooks/usePaneMotion';
@@ -20,12 +20,20 @@ import { SettingsSegmentedControl } from '../settings/settingsPrimitives';
 import { SmoothChevron, SmoothCollapsible } from '../SmoothCollapsible';
 import { showToast } from '../Toast';
 import { CyberEmployeeAvatarWithBadge, openCyberEmployeeBadge } from './CyberEmployeeBadgeCard';
-import { badgeOfSpecialist, type BadgeTone } from './cyberBadgeModel';
+import { badgeOfSpecialist } from './cyberBadgeModel';
+import { CreateSpecialistButton } from './CreateSpecialistButton';
 import { deliverableIcon, openDeliverable, openRunSession } from './openDeliverable';
 import { openSpecialistDispatch } from './SpecialistDispatchDialog';
 import { openSpecialistEditor } from './SpecialistEditorDialog';
 import { staffNumber } from '@/utils/lmc/cyberBadge';
-import { activeTriggers, arrangeRuns, exclusiveScopeSummary, matchesRunFilter, runStatusView, specialistAccessScope, specialistErrorText, triggerIcon, triggerLabel, type RosterScopeFilter, type RunFilter } from './specialistsModel';
+import { activeTriggers, arrangeRuns, exclusiveScopeSummary, matchesRunFilter, runStatusView, specialistErrorText, triggerIcon, triggerLabel, type RunFilter } from './specialistsModel';
+import { PublishReviewActions } from './PublishReviewActions';
+import { RosterFilters, useRosterFilters } from './RosterFilters';
+import { specialistShareTier } from './specialistLabels';
+import { SpecialistGovernanceCard } from './SpecialistGovernanceCard';
+import { BusinessLinePill, HrPill, ReviewPill, SamplePrompt, ShareTierPill, useDutyState } from './specialistPills';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useQuickSpecialistBarHidden, writeQuickSpecialistBarHidden } from '../quickSpecialists';
 
 type OpenSession = (sessionId: string) => void;
 type View_ = 'roster' | 'ledger';
@@ -66,18 +74,12 @@ function TriggerChip({ kind, labelOverride }: { kind: SpecialistTriggerKind; lab
 function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { specialist: DigitalSpecialist; half: boolean; defaultTemplate: string; onRun: (run: SpecialistRun) => void; onLedger: (specialistId: string) => void }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const tones = uiTones(theme);
     const [busy, setBusy] = React.useState<'schedule' | 'enabled' | null>(null);
     const { stats, execution } = specialist;
-    const waiting = stats.pendingApprovals > 0;
-    const working = stats.activeRuns > stats.pendingApprovals;
-    const state: { label: string; color: string; tone: BadgeTone } = !specialist.enabled ? { tone: 'idle', label: t('lmc.specialists.paused'), color: theme.colors.status.disconnected }
-        : waiting ? { tone: 'attention', label: t('lmc.specialists.waitingCount', { count: stats.pendingApprovals }), color: tones.warning.fg }
-            : working ? { tone: 'active', label: t('lmc.specialists.workingCount', { count: stats.activeRuns }), color: colors.brandInk }
-                : { tone: 'scheduled', label: t('lmc.specialists.standby'), color: theme.colors.status.connected };
+    const state = useDutyState(specialist);
     const triggers = activeTriggers(specialist);
-    const scope = specialistAccessScope(specialist);
-    const isExclusive = scope === 'exclusive';
+    const tier = specialistShareTier(specialist);
+    const canEdit = specialist.canEdit ?? specialist.canManage;
     const canOrder = specialist.triggers.manualEnabled && specialist.canDispatch;
     const showBadge = () => openCyberEmployeeBadge(badgeOfSpecialist(specialist, { tone: state.tone, label: state.label }, triggers), canOrder ? { label: t('lmc.specialists.dispatch'), icon: 'paper-plane-outline', onPress: () => openSpecialistDispatch(specialist, onRun) } : null);
 
@@ -91,7 +93,7 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
         if (busy) return;
         setBusy('enabled');
         try {
-            await saveSpecialist(specialist.id, { enabled: !specialist.enabled });
+            await (specialist.canManage ? saveSpecialist : saveMemberSpecialist)(specialist.id, { enabled: !specialist.enabled });
             showToast(specialist.enabled ? t('lmc.specialists.pausedToast', { name: specialist.name }) : t('lmc.specialists.resumedToast', { name: specialist.name }), 'success');
         } catch (failure) { showToast(specialistErrorText(failure), 'error'); }
         setBusy(null);
@@ -137,11 +139,11 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                     </View>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         <MissionBadge label={specialist.role} tone="neutral" />
-                        <MissionBadge
-                            testID={`specialist-scope-${specialist.id}`}
-                            label={isExclusive ? t('lmc.specialists.scopeExclusive') : t('lmc.specialists.scopePublic')}
-                            tone={isExclusive ? 'warning' : 'accent'}
-                        />
+                        <HrPill specialist={specialist} />
+                        <BusinessLinePill testID={`specialist-line-${specialist.id}`} line={specialist.businessLine ?? 'general'} />
+                        <ShareTierPill testID={`specialist-scope-${specialist.id}`} tier={tier} />
+                        <ReviewPill specialist={specialist} />
+                        {execution.allowChildWorkers ? <MissionBadge label={t('lmc.specialists.childWorkers')} tone="neutral" /> : null}
                     </View>
                 </View>
                 <View testID={`specialist-state-${specialist.id}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, minHeight: 22 }}>
@@ -150,9 +152,12 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                 </View>
             </View>
             <Text style={{ ...uiFont.bodySm, lineHeight: 21, color: theme.colors.text, ...Typography.default() }}>{specialist.duty}</Text>
+            <SamplePrompt text={specialist.samplePrompt} testID={`specialist-sample-${specialist.id}`} />
+            {canEdit && specialist.publishReviewStatus === 'rejected' && specialist.publishReviewNote ? <MissionNotice tone="danger" icon="chatbubble-ellipses-outline">{specialist.publishReviewNote}</MissionNotice> : null}
+            <PublishReviewActions specialist={specialist} />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 6 }}>
                 <Fact icon="person-circle-outline">{t('lmc.specialists.ownedBy', { name: specialist.ownerName })}</Fact>
-                {isExclusive ? <Fact icon="lock-closed-outline">{exclusiveScopeSummary(specialist)}</Fact> : null}
+                {tier !== 'public' ? <Fact icon="lock-closed-outline">{exclusiveScopeSummary(specialist)}</Fact> : null}
                 <Fact icon="desktop-outline">{`${execution.machineName} · ${execution.agent}`}</Fact>
                 <Fact icon={execution.permissionMode === 'read-only' ? 'eye-outline' : 'create-outline'}>{execution.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnly') : `${t('lmc.specialists.permission')} · ${t('lmc.specialists.permissionDefault')}`}</Fact>
             </View>
@@ -174,10 +179,10 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                     </Pressable>
                     {specialist.triggers.manualEnabled ? <MissionButton testID={`specialist-dispatch-${specialist.id}`} kind="primary" icon="paper-plane-outline" label={t('lmc.specialists.dispatch')} disabled={!specialist.canDispatch} onPress={() => openSpecialistDispatch(specialist, onRun)} /> : null}
                 </View>
-                {specialist.canManage ? (
+                {canEdit ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -8, marginTop: 6 }}>
                         <TextAction testID={`specialist-edit-${specialist.id}`} icon="create-outline" label={t('lmc.specialists.edit')} onPress={() => openSpecialistEditor(specialist, defaultTemplate)} />
-                        {specialist.triggers.schedule && specialist.enabled ? <TextAction testID={`specialist-run-now-${specialist.id}`} icon="play-outline" label={t('lmc.specialists.runScheduleNow')} busy={busy === 'schedule'} onPress={() => void runNow()} /> : null}
+                        {specialist.canManage && specialist.triggers.schedule && specialist.enabled ? <TextAction testID={`specialist-run-now-${specialist.id}`} icon="play-outline" label={t('lmc.specialists.runScheduleNow')} busy={busy === 'schedule'} onPress={() => void runNow()} /> : null}
                         <TextAction testID={`specialist-toggle-${specialist.id}`} icon={specialist.enabled ? 'pause-outline' : 'power-outline'} label={specialist.enabled ? t('lmc.specialists.pause') : t('lmc.specialists.resume')} busy={busy === 'enabled'} onPress={() => void setEnabled()} />
                     </View>
                 ) : null}
@@ -349,14 +354,16 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const wide = useWindowDimensions().width >= 860;
-    const { specialists, runs, canManage, defaultWebhookTemplate, pendingApprovalsCount, loaded, error } = useSpecialistsStore();
+    const { specialists, runs, canCreateSpecialist, defaultWebhookTemplate, pendingApprovalsCount, loaded, error } = useSpecialistsStore();
     const [chosen, setView] = React.useState<View_ | null>(focusRunId ? 'ledger' : null);
     const view = chosen ?? (pendingApprovalsCount > 0 ? 'ledger' : 'roster');
     // Opens on what waits, and stays there: an approval given later does not turn the page.
     React.useEffect(() => { if (loaded && chosen === null) setView(view); }, [loaded, chosen, view]);
     const paneMotion = usePaneMotion(view, VIEWS);
     const [filter, setFilter] = React.useState<RunFilter>('all');
-    const [scopeFilter, setScopeFilter] = React.useState<RosterScopeFilter>('all');
+    const rosterFilters = useRosterFilters(specialists);
+    const { accountId } = useCurrentLmcAccount();
+    const barHidden = useQuickSpecialistBarHidden(accountId);
     const [specialistId, setSpecialistId] = React.useState<string | null>(null);
     const [focusId, setFocusId] = React.useState<string | null>(focusRunId ?? null);
     /** A linked run older than the ledger the server sends. */
@@ -377,12 +384,6 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
     const scoped = React.useMemo(() => (specialistId === null ? ledger : ledger.filter((run) => run.specialistId === specialistId)), [ledger, specialistId]);
     const shown = React.useMemo(() => arrangeRuns(ledger, filter, specialistId, focusId), [ledger, filter, specialistId, focusId]);
     const count = (key: RunFilter) => scoped.filter((run) => matchesRunFilter(run, key)).length;
-    const publicCount = React.useMemo(() => specialists.filter((item) => specialistAccessScope(item) === 'public').length, [specialists]);
-    const exclusiveCount = specialists.length - publicCount;
-    const visibleRoster = React.useMemo(
-        () => (scopeFilter === 'all' ? specialists : specialists.filter((item) => specialistAccessScope(item) === scopeFilter)),
-        [specialists, scopeFilter],
-    );
     const scopeName = specialistId === null ? null : specialists.find((item) => item.id === specialistId)?.name ?? ledger.find((run) => run.specialistId === specialistId)?.specialistName ?? specialistId;
 
     const show = (next: View_) => { setView(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
@@ -395,7 +396,8 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
         const sessionId = run.sessionId;
         showToast(t('lmc.specialists.dispatchedToast', { name: run.specialistName }), 'success', sessionId ? { label: t('lmc.specialists.openRunSession'), onPress: () => openRunSession(sessionId, onOpenSession) } : undefined);
     };
-    const create = (testID: string) => <MissionButton testID={testID} kind="primary" icon="add" label={t('lmc.specialists.create')} onPress={() => openSpecialistEditor(null, defaultWebhookTemplate)} />;
+    const hrGate = useSpecialistHrGate();
+    const create = (testID: string) => <CreateSpecialistButton testID={testID} canCreate={canCreateSpecialist} template={defaultWebhookTemplate} onDispatched={showRun} />;
 
     return (
         <View testID="specialists-hub" style={{ flex: 1, minHeight: 0 }}>
@@ -413,7 +415,13 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                             { value: 'ledger', label: t('lmc.specialists.ledger'), ...(pendingApprovalsCount > 0 ? { count: pendingApprovalsCount } : {}) },
                         ]}
                     />
-                    {view === 'roster' && canManage && specialists.length > 0 ? create('specialist-create') : null}
+                    {view === 'roster' ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            {/* The bar above the composer exists only on the web, and is offered here only while it is put away. */}
+                            {Platform.OS === 'web' && barHidden ? <MissionButton testID="specialists-show-bar" icon="eye-outline" label={t('lmc.composer.quickSummonShowBar')} onPress={() => writeQuickSpecialistBarHidden(accountId, false)} /> : null}
+                            {specialists.length > 0 ? create('specialist-create') : null}
+                        </View>
+                    ) : null}
                 </View>
                 <View key={view} testID={`specialists-pane-${view}`} {...paneMotion} style={{ gap: 14 }}>
                 {view === 'ledger' ? (
@@ -445,41 +453,15 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                 ) : null}
                 {!loaded ? (error ? null : <ActivityIndicator style={{ paddingVertical: 40 }} color={theme.colors.textSecondary} />)
                     : view === 'roster' ? (
-                        specialists.length === 0 ? <Empty icon="sparkles-outline" title={t('lmc.specialists.emptyRoster')} body={canManage ? t('lmc.specialists.emptyRosterAdmin') : t('lmc.specialists.emptyRosterMember')} action={canManage ? create('specialist-create-first') : undefined} /> : (
+                        specialists.length === 0 ? <Empty icon="sparkles-outline" title={t('lmc.specialists.emptyRoster')} body={hrGate.gated ? t('lmc.specialists.emptyRosterHr') : canCreateSpecialist ? t('lmc.specialists.emptyRosterAdmin') : t('lmc.specialists.emptyRosterMember')} action={canCreateSpecialist || hrGate.gated ? create('specialist-create-first') : undefined} /> : (
                             <View style={{ gap: 12 }}>
-                                <View testID="specialists-scope-filters" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                                    {([
-                                        ['all', t('lmc.specialists.filterAll'), specialists.length],
-                                        ['public', t('lmc.specialists.scopePublic'), publicCount],
-                                        ['exclusive', t('lmc.specialists.scopeExclusive'), exclusiveCount],
-                                    ] as const).map(([key, label, total]) => {
-                                        const active = scopeFilter === key;
-                                        return (
-                                            <Pressable
-                                                key={key}
-                                                testID={`specialists-scope-filter-${key}`}
-                                                accessibilityRole="radio"
-                                                accessibilityLabel={label}
-                                                accessibilityState={{ checked: active }}
-                                                aria-checked={active}
-                                                onPress={() => setScopeFilter(key)}
-                                                style={{ flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 32, paddingHorizontal: 12, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: active ? colors.brandInk : colors.border, backgroundColor: active ? colors.brandSoft : 'transparent' }}
-                                            >
-                                                <Text style={{ ...uiFont.caption, color: active ? colors.brandInk : theme.colors.text, ...Typography.default('semiBold') }}>{label}</Text>
-                                                <Text style={{ ...uiFont.caption, color: active ? colors.brandInk : theme.colors.textSecondary, ...Typography.default() }}>{total}</Text>
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
-                                {visibleRoster.length === 0 ? (
-                                    <Empty
-                                        icon={scopeFilter === 'exclusive' ? 'lock-closed-outline' : 'people-outline'}
-                                        title={scopeFilter === 'exclusive' ? t('lmc.specialists.emptyExclusiveRoster') : t('lmc.specialists.emptyPublicRoster')}
-                                        body={scopeFilter === 'exclusive' ? t('lmc.specialists.emptyExclusiveRosterHint') : undefined}
-                                    />
+                                {hrGate.gated ? <SpecialistGovernanceCard startOpen={false} /> : null}
+                                <RosterFilters specialists={specialists} filters={rosterFilters} testIDPrefix="specialists-scope" />
+                                {rosterFilters.shown.length === 0 ? (
+                                    <Empty icon="people-outline" title={t('lmc.specialists.emptyMatch')} />
                                 ) : (
                                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-                                        {visibleRoster.map((specialist) => <RosterCard key={specialist.id} specialist={specialist} half={wide} defaultTemplate={defaultWebhookTemplate} onRun={showRun} onLedger={(id) => { setSpecialistId(id); setFilter('all'); show('ledger'); }} />)}
+                                        {rosterFilters.shown.map((specialist) => <RosterCard key={specialist.id} specialist={specialist} half={wide} defaultTemplate={defaultWebhookTemplate} onRun={showRun} onLedger={(id) => { setSpecialistId(id); setFilter('all'); show('ledger'); }} />)}
                                     </View>
                                 )}
                             </View>

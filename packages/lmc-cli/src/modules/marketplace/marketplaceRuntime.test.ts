@@ -603,7 +603,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         // Member global rules enforce product-layer voice, cloud workspace hygiene, Hub/Workers, red lines, and agent-assisted setup
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install OS-level packages');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v5 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v6 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Cross-Model Review');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerDispatchCapabilities');
@@ -1564,11 +1564,15 @@ describe('activeSpecialistsDigest rendering, hot-sync delta, allowlist stripping
             ],
         };
         expect(computeMarketplaceCatalogFingerprint(prev)).not.toBe(computeMarketplaceCatalogFingerprint(next));
+        const hr = { ...prev, activeSpecialistsDigest: [{ ...prev.activeSpecialistsDigest[0], isHrSpecialist: true }] };
+        expect(renderMarketplaceCatalogPromptBlock(hr)).toContain('[HR] Data');
+        expect(computeMarketplaceCatalogFingerprint(prev)).not.toBe(computeMarketplaceCatalogFingerprint(hr));
+        expect(formatMarketplaceCatalogDeltaNotice(prev, hr)).toContain('[HR] Data');
         const delta = formatMarketplaceCatalogDeltaNotice(prev, next);
         expect(delta).toContain('Active Team Digital Specialists updated');
         expect(delta).toContain('Knowledge Zhi (`sp_xiaozhi0004`)');
 
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('<!-- YULOR-TEAM-COLLABORATION v1 BEGIN -->');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('<!-- YULOR-TEAM-COLLABORATION v2 BEGIN -->');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_specialist');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_liaison');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('Yulor 阅览室');

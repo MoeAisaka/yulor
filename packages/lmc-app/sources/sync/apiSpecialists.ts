@@ -97,6 +97,8 @@ export interface SpecialistWebhook {
 }
 
 export interface SpecialistExecution {
+    /** Lets an administrator's exclusive specialist hand parts of its work to at most two direct workers. */
+    allowChildWorkers?: boolean;
     machineId: string;
     machineName: string;
     directory: string;
@@ -111,11 +113,28 @@ export interface SpecialistExecution {
 }
 
 export type SpecialistAccessScope = 'public' | 'exclusive';
+export const SPECIALIST_BUSINESS_LINES = ['general', 'domestic', 'overseas'] as const;
+export type SpecialistBusinessLine = (typeof SPECIALIST_BUSINESS_LINES)[number];
+/** What a specialist may remember from; a shared one never reads its owner's private memory. */
+export const SPECIALIST_MEMORY_SCOPES = ['personal_only', 'department_readonly', 'public_shared_only'] as const;
+export type SpecialistMemoryScope = (typeof SPECIALIST_MEMORY_SCOPES)[number];
+/** Who may use it: its owner, the owner's department at once, or everyone after a review. */
+export const SPECIALIST_SHARE_TIERS = ['exclusive', 'department', 'public'] as const;
+export type SpecialistShareTier = (typeof SPECIALIST_SHARE_TIERS)[number];
+export type SpecialistPublishReviewStatus = 'none' | 'pending' | 'approved' | 'rejected';
 
 export interface DigitalSpecialist {
     id: string;
     badgeNumber?: number;
     accessScope?: SpecialistAccessScope;
+    shareTier?: SpecialistShareTier;
+    businessLine?: SpecialistBusinessLine;
+    samplePrompt?: string;
+    memoryScope?: SpecialistMemoryScope;
+    publishReviewStatus?: SpecialistPublishReviewStatus;
+    publishReviewNote?: string | null;
+    publishReviewedByName?: string | null;
+    publishReviewedAt?: number | null;
     slug: string;
     name: string;
     role: string;
@@ -138,6 +157,13 @@ export interface DigitalSpecialist {
     canDispatch: boolean;
     canApprove: boolean;
     canManage: boolean;
+    /** The owner and administrators; owners go through the self-service endpoints. */
+    canEdit?: boolean;
+    canDelete?: boolean;
+    /** Waits for this person's decision on opening it to everyone. */
+    canReviewPublish?: boolean;
+    /** Takes the team's requests for new specialists. Only administrators appoint it. */
+    isHrSpecialist?: boolean;
     recentRuns: SpecialistRun[];
     createdAt: number;
     updatedAt: number;
@@ -148,6 +174,8 @@ export interface LiveReadingRoomSpecialist {
     id: string;
     badgeNumber?: number;
     accessScope?: SpecialistAccessScope;
+    businessLine?: SpecialistBusinessLine;
+    samplePrompt?: string;
     name: string;
     role: string;
     duty: string;
@@ -167,16 +195,41 @@ export interface LiveReadingRoomSpecialist {
 
 export interface SpecialistsResponse {
     canManage: boolean;
+    canCreateSpecialist?: boolean;
+    canReviewPublish?: boolean;
+    /** Members ask the Cyber HR specialist for a new one instead of filling in the form. */
+    hrGateEnforced?: boolean;
+    hrSpecialistId?: string | null;
+    hrSpecialistName?: string | null;
     pendingApprovalsCount: number;
+    pendingPublishReviewCount?: number;
     defaultWebhookTemplate: string;
     specialists: DigitalSpecialist[];
 }
 
-export interface SpecialistAdminOptions {
-    machines: { id: string; name: string; online: boolean; defaultDirectory: string; agents: SpecialistAgent[] }[];
+export interface SpecialistMachineOption {
+    id: string;
+    name: string;
+    online: boolean;
+    defaultDirectory: string;
+    agents: SpecialistAgent[];
+    /** A member's own computer, or one of the team's shared hosts. */
+    ownership?: 'personal' | 'cluster';
+    /** Members work only in the shared host's own folder. */
+    lockDirectory?: boolean;
+}
+
+/** What this person may build a specialist from: only computers, colleagues and capabilities they already have. */
+export interface SpecialistCreatorOptions {
+    isAdmin: boolean;
+    canReviewPublish: boolean;
+    quota: { used: number; max: number };
+    ownDepartment: { id: string; name: string } | null;
+    machines: SpecialistMachineOption[];
     members: { id: string; displayName: string; department: string | null }[];
     departments: { id: string; name: string }[];
     marketplaceItems: { id: string; name: string; kind: string; category?: string }[];
+    defaultWebhookTemplate: string;
 }
 
 export interface SpecialistExecutionInput extends Omit<SpecialistExecution, 'machineName' | 'effort'> {
@@ -189,10 +242,13 @@ export interface SpecialistInput {
     role: string;
     duty: string;
     description: string;
+    businessLine?: SpecialistBusinessLine;
+    samplePrompt?: string;
+    memoryScope?: SpecialistMemoryScope;
     icon: SpecialistIcon;
     avatarFile?: string | null;
-    avatarUrl?: string | null;
     enabled: boolean;
+    isHrSpecialist?: boolean;
     ownerAccountId?: string;
     approverAccountIds: string[];
     accessScope?: SpecialistAccessScope;
@@ -206,6 +262,26 @@ export interface SpecialistInput {
     delivery: DigitalSpecialist['delivery'];
 }
 export type SpecialistPatch = Partial<SpecialistInput> & { rotateWebhookSecret?: boolean };
+/** What an owner without administrator rights may set. The server refuses any other field. */
+export interface SpecialistMemberInput {
+    name: string;
+    role: string;
+    duty: string;
+    description: string;
+    businessLine: SpecialistBusinessLine;
+    samplePrompt: string;
+    memoryScope: SpecialistMemoryScope;
+    shareTier: SpecialistShareTier;
+    icon: SpecialistIcon;
+    avatarFile?: string | null;
+    enabled: boolean;
+    approverAccountIds: string[];
+    execution: Omit<SpecialistExecutionInput, 'directory' | 'allowChildWorkers'> & { directory?: string };
+    triggers: { manualEnabled: boolean; schedule: SpecialistInput['triggers']['schedule'] };
+    delivery: { notifyOwnerOnComplete: boolean };
+}
+export type SpecialistMemberPatch = Partial<Omit<SpecialistMemberInput, 'triggers'>> & { triggers?: Partial<SpecialistMemberInput['triggers']> };
+export interface SpecialistAvatarUploaded { avatarFile: string; avatarUrl: string; bytes: number; mimeType: string }
 /** `webhookSecret` comes once, right after it was made, and never again. */
 export interface SpecialistSaved { specialist: DigitalSpecialist; webhookSecret?: string }
 
@@ -213,7 +289,7 @@ export interface SpecialistSaved { specialist: DigitalSpecialist; webhookSecret?
 export const SPECIALIST_LIMITS = {
     title: 120, prompt: 4_000, context: 600, note: 600,
     name: 48, role: 48, duty: 120, description: 800, directory: 500, model: 120, instructions: 3_000, cron: 120,
-    approvers: 8, items: 40, runs: 150,
+    approvers: 8, items: 40, runs: 150, samplePrompt: 160, reviewNote: 400, avatarBytes: 4 * 1024 * 1024,
 } as const;
 
 const BASE = '/v1/lmc/specialists';
@@ -240,8 +316,18 @@ export const postSpecialistDecision = (runId: string, body: { approvalId: string
 export const postSpecialistCancel = (runId: string, note?: string) =>
     accountRequest<{ ok: boolean; run: SpecialistRun }>(`${BASE}/runs/${id(runId)}/cancel`, json('POST', note ? { note } : {}));
 
+// Every approved member: their own specialists, within what they may already use.
+export const fetchSpecialistCreatorOptions = () => accountRequest<SpecialistCreatorOptions>(`${BASE}/creator-options`);
+/** Only whoever uploaded a picture may put it on a specialist. */
+export const uploadSpecialistAvatar = (dataUrl: string) => accountRequest<SpecialistAvatarUploaded>(`${BASE}/avatar`, slow(json('POST', { dataUrl })));
+export const postMemberSpecialist = (input: SpecialistMemberInput) => accountRequest<SpecialistSaved>(`${BASE}/mine`, json('POST', input));
+export const patchMemberSpecialist = (specialistId: string, patch: SpecialistMemberPatch) => accountRequest<SpecialistSaved>(`${BASE}/mine/${id(specialistId)}`, json('PATCH', patch));
+export const deleteMemberSpecialistRequest = (specialistId: string) => accountRequest<{ ok: boolean }>(`${BASE}/mine/${id(specialistId)}`, { method: 'DELETE' });
+// Administrators and co-administrators.
+export const postSpecialistPublishReview = (specialistId: string, body: { decision: 'approve' | 'reject'; note?: string; expectedUpdatedAt?: number }) =>
+    accountRequest<{ ok: boolean; specialist: DigitalSpecialist }>(`${BASE}/admin/${id(specialistId)}/publish-review`, json('POST', body));
+
 // Full administrators only; the server refuses everyone else.
-export const fetchSpecialistAdminOptions = () => accountRequest<SpecialistAdminOptions>(`${BASE}/admin/options`);
 export const postSpecialist = (input: SpecialistInput) => accountRequest<SpecialistSaved>(`${BASE}/admin`, json('POST', input));
 export const patchSpecialist = (specialistId: string, patch: SpecialistPatch) => accountRequest<SpecialistSaved>(`${BASE}/admin/${id(specialistId)}`, json('PATCH', patch));
 export const deleteSpecialistRequest = (specialistId: string) => accountRequest<{ ok: boolean }>(`${BASE}/admin/${id(specialistId)}`, { method: 'DELETE' });
@@ -256,15 +342,23 @@ export interface SpecialistsState {
     specialists: DigitalSpecialist[];
     runs: SpecialistRun[];
     canManage: boolean;
+    canCreateSpecialist: boolean;
+    canReviewPublish: boolean;
+    hrGateEnforced: boolean;
+    hrSpecialistId: string | null;
+    hrSpecialistName: string | null;
+    pendingPublishReviewCount: number;
     defaultWebhookTemplate: string;
     pendingApprovalsCount: number;
+    /** The roster has arrived from the server at least once for this account. */
+    rosterReady: boolean;
     /** The roster and the ledger have arrived at least once. */
     loaded: boolean;
     loading: boolean;
     error: string | null;
 }
 
-const INITIAL: SpecialistsState = { specialists: [], runs: [], canManage: false, defaultWebhookTemplate: '', pendingApprovalsCount: 0, loaded: false, loading: false, error: null };
+const INITIAL: SpecialistsState = { specialists: [], runs: [], canManage: false, canCreateSpecialist: false, canReviewPublish: false, hrGateEnforced: false, hrSpecialistId: null, hrSpecialistName: null, pendingPublishReviewCount: 0, defaultWebhookTemplate: '', pendingApprovalsCount: 0, rosterReady: false, loaded: false, loading: false, error: null };
 const FRESH_MS = 10_000;
 /** Events reach only the people a run concerns, so an open ledger with work under way also looks for itself. */
 const ACTIVE_POLL_MS = 20_000;
@@ -285,6 +379,7 @@ const Need = { count: 0, roster: 1, all: 2 } as const;
 let inflight: { task: Promise<void>; need: number } | null = null;
 let again = false;
 let fetchedAt = 0;
+let refreshSeq = 0;
 /** Goes up with every local write, so an answer that was already on its way cannot undo it. */
 let writes = 0;
 
@@ -297,6 +392,7 @@ function claim(): string | null {
         inflight = null;
         again = false;
         fetchedAt = 0;
+        refreshSeq += 1;
         rosterLoaded = false;
         writes += 1;
         if (getState() !== INITIAL) useStore.setState(INITIAL, true);
@@ -304,6 +400,7 @@ function claim(): string | null {
     return current;
 }
 const list = <T,>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : []);
+const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null);
 const figure = (value: unknown) => (Number.isFinite(value) ? Math.max(0, Math.floor(value as number)) : 0);
 
 export const isActiveRun = (run: Pick<SpecialistRun, 'status'>) => run.status === 'queued' || run.status === 'running' || run.status === 'needs_approval';
@@ -320,10 +417,17 @@ export function refreshSpecialists(options?: { force?: boolean }): Promise<void>
     }
     if (!options?.force && Date.now() - fetchedAt < FRESH_MS && (getState().loaded || need === Need.count || (need === Need.roster && rosterLoaded))) return Promise.resolve();
     const startedAt = writes;
+    const seq = need !== Need.count ? ++refreshSeq : refreshSeq;
     const current = () => owner === mine && token() === mine;
+    const isLatestRoster = () => need === Need.count || seq === refreshSeq;
     const rosterPart = (roster: SpecialistsResponse) => ({
         specialists: list<DigitalSpecialist>(roster?.specialists), canManage: roster?.canManage === true,
+        // A server from before self-service says nothing, and only its administrators create.
+        canCreateSpecialist: (roster?.canCreateSpecialist ?? roster?.canManage) === true,
+        hrGateEnforced: roster?.hrGateEnforced === true, hrSpecialistId: text(roster?.hrSpecialistId), hrSpecialistName: text(roster?.hrSpecialistName),
+        canReviewPublish: roster?.canReviewPublish === true, pendingPublishReviewCount: figure(roster?.pendingPublishReviewCount),
         defaultWebhookTemplate: typeof roster?.defaultWebhookTemplate === 'string' ? roster.defaultWebhookTemplate : '',
+        rosterReady: true,
     });
     const request: Promise<Partial<SpecialistsState>> = full
         ? Promise.all([fetchSpecialists(), fetchSpecialistRuns({ limit: SPECIALIST_LIMITS.runs })]).then(([roster, ledger]) => ({
@@ -332,19 +436,27 @@ export function refreshSpecialists(options?: { force?: boolean }): Promise<void>
         }))
         : need === Need.roster ? fetchSpecialists().then((roster) => ({ ...rosterPart(roster), pendingApprovalsCount: figure(roster?.pendingApprovalsCount) }))
         : fetchSpecialistRuns({ pendingApproval: true, limit: 1 }).then((ledger) => ({ pendingApprovalsCount: figure(ledger?.pendingApprovalsCount) }));
-    if (full) setState({ loading: true });
+    if (need !== Need.count) {
+        setState(full ? { loading: true, rosterReady: false } : { rosterReady: false });
+    }
     const entry = { need, task: Promise.resolve() };
     entry.task = request.then(
         (patch) => {
-            if (!current()) return;
+            if (!current() || !isLatestRoster()) return;
             if (writes !== startedAt) { again = true; return; }
             fetchedAt = Date.now();
             if (need !== Need.count) rosterLoaded = true;
             setState({ ...patch, error: null });
         },
         (error: unknown) => {
-            // The buttons stay quiet about a failure; only the open pane says so.
-            if (current() && full) setState({ error: error instanceof Error && error.message ? error.message : 'network' });
+            if (!current() || !isLatestRoster()) return;
+            // Fail-closed on roster refresh failure so stale creation permissions cannot persist.
+            if (need !== Need.count) {
+                rosterLoaded = false;
+                setState(full
+                    ? { rosterReady: false, error: error instanceof Error && error.message ? error.message : 'network' }
+                    : { rosterReady: false });
+            }
         },
     ).finally(() => {
         if (inflight !== entry) return;
@@ -425,6 +537,19 @@ export const saveSpecialist = (specialistId: string | null, input: SpecialistPat
 export const removeSpecialist = (specialistId: string) =>
     write(() => deleteSpecialistRequest(specialistId), () => setState({ specialists: getState().specialists.filter((item) => item.id !== specialistId) }));
 
+/** The same for one's own specialist, without administrator rights. */
+export const saveMemberSpecialist = (specialistId: string | null, input: SpecialistMemberPatch | SpecialistMemberInput) =>
+    write(() => (specialistId ? patchMemberSpecialist(specialistId, input) : postMemberSpecialist(input as SpecialistMemberInput)), (result) => putSpecialist(result.specialist));
+export const removeMemberSpecialist = (specialistId: string) =>
+    write(() => deleteMemberSpecialistRequest(specialistId), () => setState({ specialists: getState().specialists.filter((item) => item.id !== specialistId) }));
+/** Opens a specialist to everyone, or leaves it with the people who have it now. */
+export const reviewSpecialistPublish = (specialistId: string, body: { decision: 'approve' | 'reject'; note?: string; expectedUpdatedAt?: number }) =>
+    write(() => postSpecialistPublishReview(specialistId, body), (result) => {
+        const waited = getState().specialists.some((item) => item.id === specialistId && item.canReviewPublish);
+        putSpecialist(result.specialist);
+        if (waited) setState({ pendingPublishReviewCount: Math.max(0, getState().pendingPublishReviewCount - 1) });
+    });
+
 const realtimeListeners = new Set<() => void>();
 /** For whoever shows specialists without holding the whole ledger, such as a chat's collaborators. */
 export function onSpecialistsRealtime(listener: () => void): () => void {
@@ -470,6 +595,38 @@ export function useSpecialistsRoster(): DigitalSpecialist[] {
     return specialists;
 }
 
+/** Whether blank direct specialist creation must be blocked right now (fail-closed until server permissions arrive). */
+export function isSpecialistCreationGated(): boolean {
+    const { rosterReady, canCreateSpecialist } = getState();
+    return !rosterReady || !canCreateSpecialist;
+}
+
+export interface SpecialistHrGate {
+    /** The team has a Cyber HR on duty. */
+    enforced: boolean;
+    /** This person goes through it. */
+    gated: boolean;
+    /** Roster permissions have arrived at least once. */
+    ready: boolean;
+    /** Explicit server permission to open the blank direct creator. */
+    canCreate: boolean;
+    id: string | null;
+    name: string | null;
+    /** Null when it is not on the roster this person sees. */
+    specialist: DigitalSpecialist | null;
+}
+
+/** Who takes requests for new specialists. Asks the server for nothing; whoever shows the roster already did. */
+export function useSpecialistHrGate(): SpecialistHrGate {
+    const enforced = useStore((state) => state.hrGateEnforced);
+    const canCreate = useStore((state) => state.canCreateSpecialist);
+    const ready = useStore((state) => state.rosterReady);
+    const id = useStore((state) => state.hrSpecialistId);
+    const knownName = useStore((state) => state.hrSpecialistName);
+    const specialist = useStore((state) => (state.hrSpecialistId ? state.specialists.find((item) => item.id === state.hrSpecialistId) ?? null : null));
+    return { enforced, gated: enforced && !canCreate, ready, canCreate: ready && canCreate, id, name: knownName ?? specialist?.name ?? null, specialist };
+}
+
 /** Runs waiting for this person's approval; asks the server for nothing while `enabled` is false. */
 export function useSpecialistsPendingCount(enabled = true): number {
     const count = useStore((state) => state.pendingApprovalsCount);
@@ -492,5 +649,6 @@ export function resetSpecialistsStoreForTests(): void {
     inflight = null;
     again = false;
     fetchedAt = 0;
+    refreshSeq = 0;
     writes = 0;
 }

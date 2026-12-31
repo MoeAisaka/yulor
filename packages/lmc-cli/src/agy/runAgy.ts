@@ -51,6 +51,7 @@ import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler'
 import {
   clampSpecialistRuntimePermissionMode,
   createSpecialistTurnOutputTracker,
+  buildSpecialistEnvVars,
   createSpecialistUnreportedTurnGuard,
   readSpecialistBirthFromEnv,
   settleSpecialistTurnOutput,
@@ -682,7 +683,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   const specialistAccess = (bundle: typeof marketplaceBundle) => {
     if (!specialistBirth || !bundle) {
-      return { mode: specialistBirth?.permissionMode ?? null, mcpServers: [] as string[], directSqlServers: [] as string[], readOnlyNmem: false };
+      return { mode: specialistBirth?.permissionMode ?? null, mcpServers: [] as string[], directSqlServers: [] as string[], readOnlyNmem: false, writableNmem: false };
     }
     // Fail-closed intersection: only auto-authorize MCP servers that are BOTH currently present in the
     // live allowlisted Marketplace bundle AND verified as Yulor-managed mounted servers (so revoked servers
@@ -697,7 +698,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     const directSqls = !policyAccountId
       ? extractDirectSqlMcpServers(bundle.mcpServers).map((s) => s.serverName)
       : [];
-    const hasVerifiedNmem = (
+    const writableNmem = Boolean(bundle.specialistServiceOnly && sharedPolicyRuntime?.specialistWritableMemorySpace
+      && bundle.specialistPersonalSpaceId === sharedPolicyRuntime.specialistWritableMemorySpace);
+    const hasVerifiedNmem = writableNmem || (
       sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true
       && (
         (bundle.specialistServiceOnly === true && Boolean(bundle.specialistSharedMemorySpace))
@@ -715,6 +718,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       mcpServers: [...new Set(verifiedMcpServers)],
       directSqlServers: directSqls,
       readOnlyNmem: hasVerifiedNmem,
+      writableNmem,
     };
   };
   const refreshGroupSafeAccess = (bundle: typeof marketplaceBundle) => {
@@ -732,6 +736,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         specAccess.mcpServers,
         specAccess.directSqlServers,
         specAccess.readOnlyNmem,
+        specAccess.writableNmem,
       );
     }
   };
@@ -966,6 +971,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     specialistAllowedMcpServers: initialSpecialistAccess.mcpServers,
     specialistDirectSqlServers: initialSpecialistAccess.directSqlServers,
     specialistReadOnlyNmem: initialSpecialistAccess.readOnlyNmem,
+    specialistWritableNmem: initialSpecialistAccess.writableNmem,
     missionGated: session.getMetadata()?.missionGated === true && Boolean(session.getMetadata()?.missionId),
     isMissionGated: () => Boolean(liveMissionRuntime) || dynamicMission?.isMissionGateActiveForCurrentTurn() === true,
     onMissionPermissionRequest: async (params) => {
@@ -1400,7 +1406,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     onReportDone: (taskId) => agentMail.autoArchive.scheduleAfterReportDone(taskId),
     notifySession: (message) => session.sendSessionEvent({ type: 'message', message }),
   });
-  const specialistUnreportedGuard: SpecialistUnreportedTurnGuard | null = specialistBirth
+  const specialistUnreportedGuard: SpecialistUnreportedTurnGuard | null = specialistBirth && !specialistBirth.specialistChildWorker
     ? createSpecialistUnreportedTurnGuard({
       runId: specialistBirth.runId,
       sessionId: session.sessionId,
@@ -1449,8 +1455,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;
   nativeEnvironment.LMC_MCP_INCLUDE_ADMIN = happyServer.includeAdminTools ? '1' : '0';
   if (specialistBirth) {
-    nativeEnvironment.LMC_SPECIALIST_ID = specialistBirth.specialistId;
-    nativeEnvironment.LMC_SPECIALIST_RUN_ID = specialistBirth.runId;
+    Object.assign(nativeEnvironment, buildSpecialistEnvVars(specialistBirth));
   }
   if (ownerDirectSqlServers.length > 0) {
     nativeEnvironment.LMC_SQL_READONLY_ENABLED = '1';

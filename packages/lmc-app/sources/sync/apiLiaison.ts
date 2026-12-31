@@ -69,6 +69,8 @@ export interface OpenWorkItem {
 }
 export interface LiaisonColleague {
     accountId: string;
+    /** The sign-in name; older chats still carry it where a person's name belongs. */
+    username?: string | null;
     displayName: string;
     department: string | null;
     avatarUrl: string | null;

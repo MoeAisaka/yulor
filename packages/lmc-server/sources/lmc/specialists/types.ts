@@ -48,8 +48,34 @@ export type SpecialistDeliverableKind = (typeof SPECIALIST_DELIVERABLE_KINDS)[nu
 export const SPECIALIST_ACCESS_SCOPES = ['public', 'exclusive'] as const;
 export type SpecialistAccessScope = (typeof SPECIALIST_ACCESS_SCOPES)[number];
 
+/** Optional business line classification used for display pills and matched composer quick-summon exposure. */
+export const SPECIALIST_BUSINESS_LINES = ['general', 'domestic', 'overseas'] as const;
+export type SpecialistBusinessLine = (typeof SPECIALIST_BUSINESS_LINES)[number];
+
+/** Explicit memory & context boundary declared for a Digital Specialist. */
+export const SPECIALIST_MEMORY_SCOPES = ['personal_only', 'department_readonly', 'public_shared_only'] as const;
+export type SpecialistMemoryScope = (typeof SPECIALIST_MEMORY_SCOPES)[number];
+
+/** Three-tier sharing model: personal exclusive, same-department instant share, or all-company public (admin/co-admin reviewed). */
+export const SPECIALIST_SHARE_TIERS = ['exclusive', 'department', 'public'] as const;
+export type SpecialistShareTier = (typeof SPECIALIST_SHARE_TIERS)[number];
+
+export const SPECIALIST_PUBLISH_REVIEW_STATUSES = ['none', 'pending', 'approved', 'rejected'] as const;
+export type SpecialistPublishReviewStatus = (typeof SPECIALIST_PUBLISH_REVIEW_STATUSES)[number];
+
 export function deriveSpecialistAccessScope(audience: Pick<MarketplaceAudience, 'mode'> | null | undefined): SpecialistAccessScope {
     return audience?.mode === 'targeted' ? 'exclusive' : 'public';
+}
+
+export function deriveSpecialistShareTier(audience: Pick<MarketplaceAudience, 'mode' | 'deptIds'> | null | undefined): SpecialistShareTier {
+    if (!audience || audience.mode !== 'targeted') return 'public';
+    return Array.isArray(audience.deptIds) && audience.deptIds.length > 0 ? 'department' : 'exclusive';
+}
+
+export function isOwnerExclusiveSpecialist(spec: Pick<DigitalSpecialist, 'ownerAccountId' | 'audience'>): boolean {
+    if (spec.audience.mode !== 'targeted') return false;
+    if (spec.audience.deptIds.length > 0) return false;
+    return spec.audience.accountIds.every((id) => id === spec.ownerAccountId);
 }
 
 export const SPECIALIST_ID_RE = /^sp_[a-z0-9]{8,24}$/;
@@ -59,7 +85,9 @@ export const SPECIALIST_ITEM_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const SAFE_ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,191}$/;
 export const SAFE_MACHINE_ID_RE = /^[A-Za-z0-9._-]{1,191}$/;
 
-export const MAX_SPECIALISTS = 40;
+export const MAX_SPECIALISTS = 120;
+export const MAX_MEMBER_OWNED_SPECIALISTS = 6;
+export const MAX_SPECIALIST_AVATAR_BYTES = 4 * 1024 * 1024;
 export const MAX_SPECIALIST_RUNS = 300;
 export const MAX_ACTIVE_RUNS_PER_SPECIALIST = 3;
 export const MAX_DELIVERABLES_PER_RUN = 10;
@@ -136,6 +164,7 @@ export interface SpecialistWebhookConfig {
 }
 
 export interface SpecialistExecutionConfig {
+    allowChildWorkers?: boolean;
     machineId: string;
     directory: string;
     agent: SpecialistAgent;
@@ -153,7 +182,19 @@ export interface SpecialistDeliveryConfig {
     notifyOwnerOnComplete: boolean;
 }
 
+export interface SpecialistPublishReviewRecord {
+    status: SpecialistPublishReviewStatus;
+    requestedAt: number | null;
+    requestedByAccountId: string | null;
+    reviewedAt: number | null;
+    reviewedByAccountId: string | null;
+    reviewedByName: string | null;
+    note: string | null;
+}
+
 export interface DigitalSpecialist {
+    isHrSpecialist?: boolean;
+    accentColor?: string;
     id: string;
     /** Persistent sequential employee badge number (1 -> NO.0001, 2 -> NO.0002, ...). */
     badgeNumber: number;
@@ -162,6 +203,14 @@ export interface DigitalSpecialist {
     role: string;
     duty: string;
     description: string;
+    /** Business line tag for display and matched composer exposure (`general` | `domestic` | `overseas`). */
+    businessLine?: SpecialistBusinessLine;
+    /** Concrete one-line summon example shown on quick-summon hover cards and rosters. */
+    samplePrompt?: string;
+    /** Declared memory & context isolation scope (`personal_only` | `department_readonly` | `public_shared_only`). */
+    memoryScope?: SpecialistMemoryScope;
+    /** Pending/resolved review state when a non-admin member applies to open a specialist to all members. */
+    publishReview?: SpecialistPublishReviewRecord | null;
     icon: SpecialistIcon;
     avatarFile?: string | null;
     enabled: boolean;
@@ -197,6 +246,14 @@ export interface SpecialistApprovalRecord {
 }
 
 export interface SpecialistRunExecutionSnapshot {
+    hrAtDispatch?: true;
+    memoryOwnerId?: string;
+    memoryScope?: SpecialistMemoryScope;
+    leadOwnerId?: string;
+    /** Internal execution boundary, never exposed in the run DTO. */
+    leadDirectory?: string;
+    leadWorktree?: boolean;
+    allowChildWorkers?: boolean;
     machineId: string;
     permissionMode: SpecialistPermissionMode;
     allowedMarketplaceItemIds: string[];
@@ -265,9 +322,19 @@ export interface ClientSpecialistWebhook {
 }
 
 export interface ClientDigitalSpecialist {
+    isHrSpecialist?: boolean;
+    accentColor?: string;
     id: string;
     badgeNumber: number;
     accessScope: SpecialistAccessScope;
+    shareTier: SpecialistShareTier;
+    businessLine: SpecialistBusinessLine;
+    samplePrompt: string;
+    memoryScope: SpecialistMemoryScope;
+    publishReviewStatus: SpecialistPublishReviewStatus;
+    publishReviewNote: string | null;
+    publishReviewedByName: string | null;
+    publishReviewedAt: number | null;
     slug: string;
     name: string;
     role: string;
@@ -284,6 +351,7 @@ export interface ClientDigitalSpecialist {
     approverAccountIds: string[];
     audience: MarketplaceAudience;
     execution: {
+        allowChildWorkers?: boolean;
         machineId: string;
         machineName: string;
         directory: string;
@@ -306,6 +374,9 @@ export interface ClientDigitalSpecialist {
     canDispatch: boolean;
     canApprove: boolean;
     canManage: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    canReviewPublish: boolean;
     recentRuns: ClientSpecialistRun[];
     createdAt: number;
     updatedAt: number;
@@ -346,6 +417,8 @@ export interface LiveReadingRoomSpecialist {
     id: string;
     badgeNumber: number;
     accessScope: SpecialistAccessScope;
+    businessLine: SpecialistBusinessLine;
+    samplePrompt: string;
     name: string;
     role: string;
     duty: string;
@@ -382,6 +455,7 @@ export const SpecialistWebhookInputSchema = z.object({
 });
 
 export const SpecialistExecutionInputSchema = z.object({
+    allowChildWorkers: z.boolean().optional(),
     machineId: z.string().trim().regex(SAFE_MACHINE_ID_RE),
     directory: z.string().trim().min(1).max(500),
     agent: z.enum(SPECIALIST_AGENTS).default('agy'),
@@ -393,12 +467,34 @@ export const SpecialistExecutionInputSchema = z.object({
     systemInstructions: z.string().trim().max(3000).default(''),
 });
 
+export const SpecialistHrIntakeSchema = z.object({
+    name: z.string().trim().min(2).max(48),
+    roleTitle: z.string().trim().min(2).max(48),
+    description: z.string().trim().min(2).max(800),
+    businessLine: z.enum(SPECIALIST_BUSINESS_LINES).optional(),
+    shareTier: z.enum(SPECIALIST_SHARE_TIERS).default('exclusive'),
+    memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
+    systemInstructions: z.string().trim().min(1).max(3000),
+    samplePrompt: z.string().trim().max(160).optional(),
+    icon: z.enum(SPECIALIST_ICONS).optional(),
+    accentColor: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
+    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('read-only'),
+    allowedMarketplaceItemIds: z.array(z.string().trim().regex(SPECIALIST_ITEM_ID_RE)).max(MAX_ALLOWED_ITEMS_PER_SPECIALIST).default([]),
+    departmentIds: z.array(z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(40).default([]),
+    duplicateCheckSummary: z.string().trim().min(10).max(500),
+}).strict();
+
 export const SpecialistCreateInputSchema = z.object({
+    isHrSpecialist: z.boolean().optional(),
+    accentColor: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
     slug: z.string().trim().regex(SPECIALIST_SLUG_RE).optional(),
     name: z.string().trim().min(2).max(48),
     role: z.string().trim().min(2).max(48),
     duty: z.string().trim().min(2).max(120),
     description: z.string().trim().max(800).default(''),
+    businessLine: z.enum(SPECIALIST_BUSINESS_LINES).default('general'),
+    samplePrompt: z.string().trim().max(160).default(''),
+    memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
     icon: z.enum(SPECIALIST_ICONS).default('sparkles'),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
     enabled: z.boolean().default(true),
@@ -435,10 +531,14 @@ export const SpecialistCreateInputSchema = z.object({
 });
 
 export const SpecialistUpdateInputSchema = z.object({
+    isHrSpecialist: z.boolean().optional(),
     name: z.string().trim().min(2).max(48).optional(),
     role: z.string().trim().min(2).max(48).optional(),
     duty: z.string().trim().min(2).max(120).optional(),
     description: z.string().trim().max(800).optional(),
+    businessLine: z.enum(SPECIALIST_BUSINESS_LINES).optional(),
+    samplePrompt: z.string().trim().max(160).optional(),
+    memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
     icon: z.enum(SPECIALIST_ICONS).optional(),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
     enabled: z.boolean().optional(),
@@ -498,6 +598,74 @@ export const SpecialistDecisionInputSchema = z.object({
     decision: z.enum(['approve', 'reject']),
     note: z.string().trim().max(600).optional(),
 });
+
+export const SpecialistMemberExecutionInputSchema = z.object({
+    machineId: z.string().trim().regex(SAFE_MACHINE_ID_RE),
+    directory: z.string().trim().max(500).optional(),
+    agent: z.enum(SPECIALIST_AGENTS).default('agy'),
+    model: z.string().trim().max(120).nullable().optional(),
+    effort: z.enum(SPECIALIST_EFFORTS).nullable().optional(),
+    useWorktree: z.boolean().default(false),
+    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('read-only'),
+    allowedMarketplaceItemIds: z.array(z.string().trim().regex(SPECIALIST_ITEM_ID_RE)).max(MAX_ALLOWED_ITEMS_PER_SPECIALIST).default([]),
+    systemInstructions: z.string().trim().max(3000).default(''),
+}).strict();
+
+export const SpecialistMemberCreateInputSchema = z.object({
+    name: z.string().trim().min(2).max(48),
+    role: z.string().trim().min(2).max(48),
+    duty: z.string().trim().min(2).max(120),
+    description: z.string().trim().max(800).default(''),
+    businessLine: z.enum(SPECIALIST_BUSINESS_LINES).default('general'),
+    samplePrompt: z.string().trim().max(160).default(''),
+    memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).default('personal_only'),
+    shareTier: z.enum(SPECIALIST_SHARE_TIERS).default('exclusive'),
+    icon: z.enum(SPECIALIST_ICONS).default('sparkles'),
+    avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    enabled: z.boolean().default(true),
+    approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).default([]),
+    execution: SpecialistMemberExecutionInputSchema,
+    triggers: z.object({
+        manualEnabled: z.boolean().default(true),
+        schedule: SpecialistScheduleInputSchema.nullable().optional(),
+    }).default({ manualEnabled: true }),
+    delivery: z.object({
+        notifyOwnerOnComplete: z.boolean().default(true),
+    }).default({ notifyOwnerOnComplete: true }),
+}).strict();
+
+export const SpecialistMemberUpdateInputSchema = z.object({
+    name: z.string().trim().min(2).max(48).optional(),
+    role: z.string().trim().min(2).max(48).optional(),
+    duty: z.string().trim().min(2).max(120).optional(),
+    description: z.string().trim().max(800).optional(),
+    businessLine: z.enum(SPECIALIST_BUSINESS_LINES).optional(),
+    samplePrompt: z.string().trim().max(160).optional(),
+    memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
+    shareTier: z.enum(SPECIALIST_SHARE_TIERS).optional(),
+    icon: z.enum(SPECIALIST_ICONS).optional(),
+    avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    enabled: z.boolean().optional(),
+    approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).optional(),
+    execution: SpecialistMemberExecutionInputSchema.partial().optional(),
+    triggers: z.object({
+        manualEnabled: z.boolean().optional(),
+        schedule: SpecialistScheduleInputSchema.nullable().optional(),
+    }).optional(),
+    delivery: z.object({
+        notifyOwnerOnComplete: z.boolean().optional(),
+    }).optional(),
+}).strict();
+
+export const SpecialistPublishReviewInputSchema = z.object({
+    expectedUpdatedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().trim().max(400).optional(),
+}).strict();
+
+export const SpecialistAvatarUploadInputSchema = z.object({
+    dataUrl: z.string().trim().min(16).max(6 * 1024 * 1024),
+}).strict();
 
 export const SpecialistExternalRunInputSchema = z.object({
     status: z.enum(['completed', 'failed']).default('completed'),

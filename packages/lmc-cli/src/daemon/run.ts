@@ -56,7 +56,8 @@ import type { PersistedSession } from '@/persistence';
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledLmcVersion, stopDaemon } from './controlClient';
 import { SUPERVISED_FLAG } from './supervision';
 import { startDaemonControlServer } from './controlServer';
-import { SharedRuntimeSchema, type SharedRuntime } from 'lmc-wire';
+import { SharedRuntimeSchema } from 'lmc-wire';
+import { z } from 'zod';
 import { statSync, mkdirSync, writeFileSync, existsSync } from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'path';
@@ -704,6 +705,9 @@ export async function startDaemon(): Promise<void> {
         }
         if (options.specialistContext?.specialistId && options.specialistContext?.runId) {
           Object.assign(extraEnv, buildSpecialistEnvVars({
+            isHrSpecialist: options.specialistContext.isHrSpecialist,
+            allowChildWorkers: options.specialistContext.allowChildWorkers,
+            specialistChildWorker: options.specialistContext.specialistChildWorker,
             specialistId: options.specialistContext.specialistId,
             runId: options.specialistContext.runId,
             permissionMode: normalizeSpecialistPermissionMode(options.specialistContext.permissionMode ?? options.permissionMode),
@@ -1787,7 +1791,13 @@ export async function startDaemon(): Promise<void> {
       return { ok: true, sessionId, directory: targetDir };
     });
 
-    apiMachine.registerDeviceHandler('specialist-dispatch', async (params: unknown) => {
+    const specialistRuntimeSchema = SharedRuntimeSchema.extend({
+      isHrSpecialist: z.literal(true).optional(),
+      allowChildWorkers: z.literal(true).optional(),
+      specialistChildWorker: z.literal(true).optional(),
+      parentSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
+    });
+    const dispatchSpecialist = async (params: unknown, child: boolean) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
         directory?: string;
         agent?: 'claude' | 'codex' | 'agy';
@@ -1810,9 +1820,9 @@ export async function startDaemon(): Promise<void> {
       if (!/^sp_[a-z0-9]{8,24}$/.test(specialistId) || !/^sr_[a-z0-9]{10,32}$/.test(runId)) {
         return { ok: false, error: 'Invalid specialist dispatch metadata.' };
       }
-      let parsedRuntime: SharedRuntime | null = null;
+      let parsedRuntime: z.infer<typeof specialistRuntimeSchema> | null = null;
       if (req.specialistRuntime !== undefined && req.specialistRuntime !== null) {
-        const parsed = SharedRuntimeSchema.safeParse(req.specialistRuntime);
+        const parsed = specialistRuntimeSchema.safeParse(req.specialistRuntime);
         if (
           !parsed.success
           || parsed.data.specialistService !== true
@@ -1823,6 +1833,10 @@ export async function startDaemon(): Promise<void> {
           return { ok: false, error: 'Invalid specialist service-account runtime payload.' };
         }
         parsedRuntime = parsed.data;
+      }
+      if (child !== Boolean(parsedRuntime?.specialistChildWorker)
+          || (child && (!parsedRuntime?.parentSessionId || parsedRuntime.isHrSpecialist || parsedRuntime.allowChildWorkers || req.prompt))) {
+        return { ok: false, error: 'Invalid specialist worker delegation.' };
       }
       const agent = req.agent === 'claude' || req.agent === 'codex' || req.agent === 'agy' ? req.agent : 'agy';
       // Hard-clamp autonomous specialist permissions: never yolo / bypassPermissions.
@@ -1864,6 +1878,9 @@ export async function startDaemon(): Promise<void> {
           forceExplicitPermissionMode: true,
           title: typeof req.title === 'string' && req.title.trim() ? req.title.trim().slice(0, 80) : `【${req.specialistName || '专员'}】任务`,
           specialistContext: {
+            isHrSpecialist: parsedRuntime?.isHrSpecialist,
+            allowChildWorkers: parsedRuntime?.allowChildWorkers,
+            specialistChildWorker: parsedRuntime?.specialistChildWorker,
             specialistId,
             runId,
             permissionMode: safePermissionMode,
@@ -1902,7 +1919,9 @@ export async function startDaemon(): Promise<void> {
           await fs.unlink(runtimeFile).catch(() => {});
         }
       }
-    });
+    };
+    apiMachine.registerDeviceHandler('specialist-dispatch', params => dispatchSpecialist(params, false));
+    apiMachine.registerDeviceHandler('specialist-worker-dispatch', params => dispatchSpecialist(params, true));
 
     apiMachine.registerDeviceHandler('specialist-continue', async (params: unknown) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
@@ -1922,12 +1941,13 @@ export async function startDaemon(): Promise<void> {
       }
       const specialistId = typeof req.specialistId === 'string' ? req.specialistId.trim() : '';
       const runId = typeof req.runId === 'string' ? req.runId.trim() : '';
-      let parsedRuntime: SharedRuntime | null = null;
+      let parsedRuntime: z.infer<typeof specialistRuntimeSchema> | null = null;
       if (req.specialistRuntime !== undefined && req.specialistRuntime !== null) {
-        const parsed = SharedRuntimeSchema.safeParse(req.specialistRuntime);
+        const parsed = specialistRuntimeSchema.safeParse(req.specialistRuntime);
         if (
           !parsed.success
           || parsed.data.specialistService !== true
+          || parsed.data.specialistChildWorker
           || parsed.data.sessionId !== sessionId
           || parsed.data.machineId !== machineId
           || !specialistId
@@ -1978,6 +1998,8 @@ export async function startDaemon(): Promise<void> {
               ...(specialistId && runId
                 ? {
                   specialistContext: {
+                    isHrSpecialist: parsedRuntime.isHrSpecialist,
+                    allowChildWorkers: parsedRuntime.allowChildWorkers,
                     specialistId,
                     runId,
                     permissionMode: safePermissionMode,

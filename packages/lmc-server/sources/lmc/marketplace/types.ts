@@ -1178,6 +1178,7 @@ export interface MarketplaceCatalogDigestItem {
 }
 
 export interface MarketplaceActiveSpecialistDigestItem {
+    isHrSpecialist?: boolean;
     id: string;
     name: string;
     role: string;
@@ -1251,6 +1252,10 @@ export interface MarketplaceRuntimeBundle {
      * (double-locked by host policy's `nmemAutoProvision.sharedAllSpaceId` and read-only firewall).
      */
     specialistSharedMemorySpace?: string;
+    specialistDeptMemorySpace?: string;
+    /** The only writable space, dedicated to this specialist. Never a human member space. */
+    specialistPersonalSpaceId?: string;
+    specialistOwnerReadOnlySpaceId?: string;
     /**
      * Server-attested top-level organization department ID for active human members (sanitized,
      * omitted on restricted/confidential/specialist/offboarded bundles) so shared hosts with an

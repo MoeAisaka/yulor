@@ -255,6 +255,7 @@ const {
     };
 });
 
+const openEditorMock = vi.hoisted(() => vi.fn());
 const commentsFlag = vi.hoisted(() => ({ current: true }));
 const mockPlatform = vi.hoisted(() => ({ OS: 'ios' }));
 vi.mock('../honors/MemberIdentityChip', () => ({ MemberIdentityChip: (props: { name: string }) => props.name }));
@@ -353,6 +354,9 @@ vi.mock('../SegmentedTabs', () => ({
 }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '3m' }));
 vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => ({ marketplaceCommentsEnabled: commentsFlag.current }) }));
+vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsRoster: () => [], useSpecialistHrGate: () => ({ gated: false, ready: true, canCreate: true }) }));
+vi.mock('../specialists/SpecialistEditorDialog', () => ({ openSpecialistEditor: openEditorMock }));
+vi.mock('./MarketplaceSpecialistsTab', () => ({ MarketplaceSpecialistsTab: 'MarketplaceSpecialistsTab' }));
 vi.mock('./MarketplaceCommentsPanel', () => ({ MarketplaceCommentsPanel: 'MarketplaceCommentsPanel' }));
 vi.mock('@/sync/apiMarketplace', () => ({
     fetchMarketplaceComments: vi.fn(async (itemId: string) => ({ itemId, comments: [], total: 0, canComment: true })),
@@ -477,6 +481,13 @@ describe('MarketplacePane', () => {
         expect(tree.root.findAllByType('View').filter((n: any) => n.props.testID === 'marketplace-managed-secrets-overlay')).toHaveLength(1);
         expect(allText()).toContain('PROD_SSH');
         expect(allText()).toContain('ssh prod-jump');
+
+        // Digital staff bring their own list, and adding there means creating one of them
+        await act(async () => { tree.root.findByProps({ testID: 'marketplace-tab-specialists' }).props.onPress(); });
+        expect(tree.root.findAllByType('MarketplaceSpecialistsTab')).toHaveLength(1);
+        expect(tree.root.findAllByProps({ testID: 'marketplace-kind-summary-strip' })).toHaveLength(1);
+        await act(async () => { tree.root.findAllByProps({ testID: 'marketplace-add-custom-button' })[0].props.onPress(); });
+        expect(openEditorMock).toHaveBeenCalledWith(null);
 
         // Switch to Skills tab and verify unified Skills summary strip renders cleanly
         await act(async () => {

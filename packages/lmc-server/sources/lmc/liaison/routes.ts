@@ -648,6 +648,7 @@ export function registerLiaisonAndExecutiveRoutes(
 
                 colleagues.push({
                     accountId: member.accountId,
+                    username: member.username,
                     displayName: member.displayName,
                     department: member.department,
                     avatarUrl: member.avatarUrl,

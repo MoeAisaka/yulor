@@ -36,6 +36,7 @@ import {
     type LeaderboardEntryView,
     type LeaderboardPeriod,
     type LeaderboardResponse,
+    type ParallelWorkRules,
     type RankedLeaderboardEntry,
 } from '@/sync/apiLeaderboard';
 import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
@@ -193,12 +194,18 @@ function Legend() {
     );
 }
 
-function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']; onClose?: () => void }) {
+function FormulaDialog({ tiers, parallelWork, onClose }: { tiers: LeaderboardResponse['tiers']; parallelWork?: ParallelWorkRules; onClose?: () => void }) {
     const { theme } = useUnistyles();
     const dims = useDimensionColors();
     const axisColors = leaderboardAxisColors(theme);
-    const sections: Array<[string, string, string]> = [
-        [dims.usage, t('lmc.leaderboard.boardUsage'), t('lmc.leaderboard.formulaUsage')],
+    const sections: Array<[string, string, string, string?]> = [
+        [
+            dims.usage, t('lmc.leaderboard.boardUsage'), t('lmc.leaderboard.formulaUsage'),
+            parallelWork ? t('lmc.leaderboard.formulaParallel', {
+                minutes: parallelWork.windowMinutes, points: parallelWork.pointsPerSlot, daily: parallelWork.dailyCap, period: parallelWork.periodCap,
+                max: parallelWork.periodCap * parallelWork.pointsPerSlot,
+            }) : undefined,
+        ],
         [dims.knowledge, t('lmc.leaderboard.boardKnowledge'), t('lmc.leaderboard.formulaKnowledge')],
         [axisColors.purity.fill, t('lmc.leaderboard.axisPurity'), t('lmc.leaderboard.formulaPurity')],
         [dims.ecosystem, t('lmc.leaderboard.boardEcosystem'), t('lmc.leaderboard.formulaEcosystem')],
@@ -207,13 +214,14 @@ function FormulaDialog({ tiers, onClose }: { tiers: LeaderboardResponse['tiers']
         <UtilityDialog title={t('lmc.leaderboard.formulaTitle')} onClose={onClose} maxWidth={560} fitContent testID="leaderboard-formula-dialog">
             <ScrollView style={{ flexShrink: 1, minHeight: 0 }} contentContainerStyle={styles.formulaBody}>
                 <Text style={[styles.formulaText, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.formulaIntro')}</Text>
-                {sections.map(([color, title, body]) => (
+                {sections.map(([color, title, body, more]) => (
                     <View key={title} style={{ gap: 4 }}>
                         <View style={styles.legendItem}>
                             <View style={[styles.legendDot, { backgroundColor: color }]} />
                             <Text style={[styles.formulaHeading, { color: theme.colors.text }]}>{title}</Text>
                         </View>
                         <Text style={[styles.formulaText, { color: theme.colors.text }]}>{body}</Text>
+                        {more ? <Text testID="leaderboard-formula-parallel" style={[styles.formulaText, { color: theme.colors.text }]}>{more}</Text> : null}
                     </View>
                 ))}
                 <Text style={[styles.formulaText, { color: theme.colors.textSecondary }]}>{t('lmc.leaderboard.formulaGuard')}</Text>
@@ -448,7 +456,7 @@ export const LeaderboardPanel = React.memo(function LeaderboardPanel({ layout = 
         return axes ? leaderboardArchetypeLabel(deriveArchetype(axes)) : null;
     }, [axesById]);
     const openFormula = React.useCallback(() => {
-        Modal.show({ component: FormulaDialog, props: { tiers: data?.tiers ?? [] }, blurBackdrop: true, animateExit: true });
+        Modal.show({ component: FormulaDialog, props: { tiers: data?.tiers ?? [], parallelWork: data?.rules?.parallelWork }, blurBackdrop: true, animateExit: true });
     }, [data]);
 
     const onCheer = React.useCallback((accountId: string) => {

@@ -10,6 +10,8 @@ import { allocateUserSeq } from "@/storage/seq";
 import { sessionDelete } from "@/app/session/sessionDelete";
 import { loadSharedSessionGrants, readableSession, sessionResponse, visibleSessionRows } from '@/lmc/access/sessions';
 import { isConfidentialSessionTag } from '@/lmc/access/confidentialSession';
+import { retireChildWorker } from '@/lmc/specialists/workerCleanup';
+import type { RuntimeScope } from '@/lmc/access/runtimeScope';
 import { activityCache } from "@/app/presence/sessionCache";
 
 const OWN_SESSIONS_DEFAULT_LIMIT = 250;
@@ -482,10 +484,15 @@ export function sessionRoutes(app: Fastify) {
         const userId = request.userId;
         const { sessionId } = request.params;
 
-        const result = await db.session.updateMany({
-            where: { id: sessionId, accountId: userId },
-            data: { active: false, lastActiveAt: new Date() }
-        });
+        const runtime = (request as { runtimeScope?: RuntimeScope }).runtimeScope;
+        const parent = runtime?.specialistChildWorker ? runtime.parentSessionId : undefined;
+        if (parent && runtime?.sessionId !== sessionId) return reply.code(403).send({ error: 'Worker scope mismatch' });
+        const result = parent
+            ? await retireChildWorker(userId, parent, sessionId)
+            : await db.session.updateMany({
+                where: { id: sessionId, accountId: userId },
+                data: { active: false, lastActiveAt: new Date() },
+            });
 
         if (result.count === 0) {
             return reply.code(404).send({ error: 'Session not found' });

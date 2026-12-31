@@ -270,7 +270,7 @@ export const settingsDefaults: Settings = {
     agentDefaultOverrides: {},
     personalization: personalizationDefaults,
     themePreference: 'adaptive',
-    chatWideMode: false,
+    chatWideMode: true,
     zenMode: false,
     commandPaletteEnabled: false,
     sessionCompletionNotifications: true,

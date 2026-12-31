@@ -779,6 +779,8 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             listLiveSpecialists: (viewer) => [
                 {
                     id: 'sp1',
+                    businessLine: 'general' as const,
+                    samplePrompt: '',
                     badgeNumber: 1,
                     accessScope: 'public' as const,
                     name: '质检员',
@@ -798,6 +800,8 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
                 ...(viewer.role === 'admin'
                     ? [{
                         id: 'sp-exc',
+                        businessLine: 'general' as const,
+                        samplePrompt: '',
                         badgeNumber: 2,
                         accessScope: 'exclusive' as const,
                         name: '专属机密专员',

@@ -2,6 +2,7 @@ import { Fastify } from "../types";
 import { debug } from "@/utils/log";
 import { auth } from "@/app/auth/auth";
 import { GLOBAL_BODY_LIMIT } from "@/app/api/bodyLimits";
+import { requireLeadRun } from '@/lmc/specialists/leadWorkers';
 import { parseRuntimeScope, allowsRuntimeHttp } from '@/lmc/access/runtimeScope';
 import { db } from '@/storage/db';
 import { PENDING_APPROVAL_BODY, extractAuthorizationToken, parseBearerAuthorization, shouldRefusePendingRequest, type PendingGuardDeps } from '@/lmc/access/pendingApproval';
@@ -62,7 +63,30 @@ export function enableAuthentication(app: Fastify) {
         if (verified?.kind !== 'session') return;
         const scope = parseRuntimeScope(verified.extras);
         const parsedUrl = new URL(request.url, 'http://localhost');
+        if (request.method === 'POST' && parsedUrl.pathname === '/v1/lmc/specialists/hr-intake'
+            && (!scope?.specialistService || scope.specialistChildWorker || !scope.specialistId || !scope.specialistRunId)) {
+            return reply.code(403).send({ code: 'hr_specialist_required', error: 'An active Cyber HR session is required' });
+        }
+        if (scope?.specialistService && request.method === 'POST') {
+            if (/^\/v1\/lmc\/specialists\/[^/]+\/dispatch$/.test(parsedUrl.pathname)) {
+                return reply.code(403).send({ code: 'specialist_cannot_dispatch', error: 'Specialists cannot dispatch specialists' });
+            }
+            if (scope.specialistChildWorker && /^\/v1\/lmc\/(?:orchestration\/spawn-worker|cluster\/runs|machines\/[^/]+\/runs)$/.test(parsedUrl.pathname)) {
+                return reply.code(403).send({ code: 'worker_recursion_forbidden', error: 'Workers cannot spawn workers' });
+            }
+        }
         if (!scope || !(await allowsRuntimeHttp(scope, request.method, parsedUrl.pathname, request.body, parsedUrl.searchParams, verified.userId))) return reply.code(403).send({ error: 'Session credential cannot access this resource' });
+        if (scope.specialistChildWorker && parsedUrl.pathname.startsWith('/v1/lmc/marketplace/')
+            && !await requireLeadRun(scope, verified.userId).catch(() => null)) {
+            return reply.code(403).send({ code: 'specialist_session_revoked', error: 'Worker access revoked' });
+        }
+        if (scope.allowChildWorkers && request.method === 'GET') {
+            const target = parsedUrl.pathname.match(/^\/v1\/lmc\/sessions\/([^/]+)\/transcript$/)?.[1]
+                ?? parsedUrl.pathname.match(/^\/v3\/sessions\/([^/]+)\/messages$/)?.[1];
+            if (target && target !== scope.sessionId && !await requireLeadRun(scope, verified.userId).catch(() => null)) {
+                return reply.code(403).send({ code: 'specialist_session_revoked', error: 'Worker access revoked' });
+            }
+        }
         request.runtimeScope = scope;
     });
     app.decorate('authenticate', async function (request: any, reply: any) {

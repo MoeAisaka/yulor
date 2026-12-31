@@ -30,6 +30,9 @@ export interface RawUsageBucketRow {
     endMs: unknown;
     requests: unknown;
     tokens: unknown;
+    workerActive?: unknown;
+    firstActiveSession?: string | null;
+    lastActiveSession?: string | null;
 }
 
 export interface UsageBucketQueryClient {
@@ -49,6 +52,8 @@ const BUCKET_SELECT_PROJECTION = `
                 THEN NULLIF(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(data, '$.attribution.speakerAccountId')), 'null'), '')
             ELSE accountId
         END AS effectiveAccountId,
+        sessionId,
+        JSON_UNQUOTE(JSON_EXTRACT(data, '$.detail.isWorker')) = 'true' AS isWorker,
         CASE
             WHEN JSON_UNQUOTE(JSON_EXTRACT(data, '$.channel')) IN ('yulor_web', 'dingtalk_dm', 'dingtalk_group')
                 THEN JSON_UNQUOTE(JSON_EXTRACT(data, '$.channel'))
@@ -78,6 +83,9 @@ function buildBucketSql(hasSince: boolean): string {
             MIN(tsMs) AS startMs,
             MAX(tsMs) AS endMs,
             COUNT(*) AS requests,
+            MAX(CASE WHEN tokens > 0 AND isWorker AND NULLIF(sessionId, '') IS NOT NULL THEN 1 ELSE 0 END) AS workerActive,
+            MIN(CASE WHEN tokens > 0 THEN NULLIF(sessionId, '') END) AS firstActiveSession,
+            MAX(CASE WHEN tokens > 0 THEN NULLIF(sessionId, '') END) AS lastActiveSession,
             COALESCE(SUM(tokens), 0) AS tokens
         FROM (
             ${BUCKET_SELECT_PROJECTION}
@@ -120,7 +128,12 @@ function normalizeRow(row: RawUsageBucketRow): { key: string; bucket: StoredUsag
     const requests = Math.max(1, Math.floor(toSafeNumber(row.requests)));
     const tokens = Math.max(0, Math.floor(toSafeNumber(row.tokens)));
     if (startMs <= 0) return null;
+    // Two distinct witnesses suffice, without multiplying bucket cardinality or changing activity totals.
+    const sessionIds = [...new Set([row.firstActiveSession, row.lastActiveSession]
+        .filter((id): id is string => typeof id === 'string' && !!id.trim()))];
     const event: LeaderboardUsageEvent = {
+        ...(sessionIds.length ? { sessionIds } : {}),
+        ...(sessionIds.length === 1 && toSafeNumber(row.workerActive) === 1 ? { workerActive: true } : {}),
         accountId,
         timestampMs: startMs,
         ...(endMs > startMs ? { endTimestampMs: endMs } : {}),

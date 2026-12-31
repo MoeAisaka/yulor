@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GROUP_BOT_EXCLUDED_TOOL_NAMES, startHappyServer } from '@/claude/utils/startHappyServer';
 import { resolveCodexApprovalDecision, resolveCodexExecutionPolicy } from '@/codex/executionPolicy';
@@ -25,8 +26,9 @@ import {
     readSpecialistBirthFromEnv,
     settleSpecialistTurnOutput,
     SPECIALIST_EXCLUDED_TOOL_NAMES,
+    specialistToolAllowed,
 } from './specialistRuntime';
-import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES } from './toolSchemas';
+import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES, YULOR_PLATFORM_TOOL_DEFS } from './toolSchemas';
 import { runTeamSpecialist, type YulorToolPort } from './tools';
 
 function sampleBundle(): MarketplaceRuntimeBundle {
@@ -85,6 +87,46 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         delete process.env.LMC_SPECIALIST_RUN_ID;
     });
 
+    it.each(['ordinary', 'lead', 'child'])('exposes only the authorized %s specialist MCP tools', async role => {
+        const env = buildSpecialistEnvVars({
+            specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only',
+            ...(role === 'lead' ? { allowChildWorkers: true } : {}),
+            ...(role === 'child' ? { specialistChildWorker: true, allowChildWorkers: true } : {}),
+        });
+        const leadTools = ['spawn_worker', 'assign_task', 'await_report', 'review_report', 'configure_worker',
+            'list_machines', 'get_quota_status', 'list_sessions', 'read_session_transcript', 'send_to_session'];
+        expect(env.LMC_SPECIALIST_ALLOW_CHILD_WORKERS).toBe(role === 'lead' ? '1' : undefined);
+        for (const name of ['LMC_SPECIALIST_ALLOW_CHILD_WORKERS', 'LMC_SPECIALIST_CHILD_WORKER']) {
+            expect(PROTECTED_MANAGED_ENV_KEYS.has(name)).toBe(true);
+            expect(sanitizeSessionEnvironment({ [name]: '1' })[name]).toBeUndefined();
+        }
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        if (role === 'child') vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', '1');
+        const server = await startHappyServer({ sessionId: 'self', getMetadata: () => ({}) } as any, {} as any, null,
+            { cwd: '/workspace', machineId: 'm1' } as any);
+        try {
+            expect(server.includeAdminTools).toBe(false);
+            const permitted = (name: string) => isSpecialistAuthorizedPermissionRequest({
+                toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: name, Arguments: {} } },
+            }, { mode: 'read-only', allowedServers: new Set() });
+            expect(permitted('team_specialist')).toBe(role !== 'child');
+            expect(permitted('report_task')).toBe(role === 'child');
+            for (const name of leadTools) {
+                expect(permitted(name), name).toBe(role === 'lead');
+                expect(specialistToolAllowed(name)).toBe(role === 'lead');
+                expect(server.toolNames.includes(name as any), name).toBe(role === 'lead');
+            }
+            expect(server.toolNames.includes('report_task')).toBe(role === 'child');
+            expect(server.toolNames.includes('team_specialist')).toBe(role !== 'child');
+            for (const name of ['manage_lan_ssh', 'manage_extensions', 'admin_manage_members', 'manage_routines']) {
+                expect(server.toolNames).not.toContain(name);
+            }
+        } finally {
+            server.stop();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('registers team_specialist properly and excludes it from group-bot sandboxes and ambient env leaks', () => {
         expect((YULOR_COMMON_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
         expect((YULOR_ACCOUNT_TOKEN_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
@@ -122,6 +164,44 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         expect(filtered.summary.skillCount).toBe(1);
         expect(filtered.summary.workflowCount).toBe(0);
         expect(filtered.summary.contextCount).toBe(1);
+    });
+
+    it('sends a typed intake only from a Cyber HR session and rejects forged grants and ownership', async () => {
+        const request = vi.fn().mockResolvedValue({ specialist: { id: 'sp_newstaff01' } });
+        const port = { sessionId: 'session', marketplaceRequest: request } as unknown as YulorToolPort;
+        const args = { action: 'hr_create_specialist' as const, name: 'Support', role_title: 'Support specialist',
+            description: 'Help users with setup', share_tier: 'department' as const, memory_scope: 'department_readonly' as const,
+            system_instructions: 'Answer setup questions', department_ids: ['north'], allowed_marketplace_item_ids: ['wiki'],
+            duplicate_check_summary: 'No existing role handles setup.' };
+        const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only' as const };
+        try {
+            for (const [key, value] of Object.entries(buildSpecialistEnvVars(birth))) vi.stubEnv(key, value);
+            vi.stubEnv('LMC_SPECIALIST_HR', '0');
+            expect((await runTeamSpecialist(port, args)).isError).toBe(true);
+            expect(buildSpecialistEnvVars({ ...birth, isHrSpecialist: true, specialistChildWorker: true }).LMC_SPECIALIST_HR).toBeUndefined();
+            expect(PROTECTED_MANAGED_ENV_KEYS.has('LMC_SPECIALIST_HR')).toBe(true);
+            expect(sanitizeSessionEnvironment({ LMC_SPECIALIST_HR: '1' }).LMC_SPECIALIST_HR).toBeUndefined();
+            vi.stubEnv('LMC_SPECIALIST_HR', '1');
+            vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', '1');
+            expect((await runTeamSpecialist(port, args)).isError).toBe(true);
+            vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', '0');
+            expect((await runTeamSpecialist({ ...port, sessionId: '' }, args)).isError).toBe(true);
+            expect(z.object(YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema).parse(args)).toEqual(args);
+            for (const bad of [{ duplicate_check_summary: 'short' }, { duplicate_check_summary: 'x'.repeat(501) },
+                { ownerAccountId: 'admin' }, { isHrSpecialist: true }, { machineId: 'private' }, { allowChildWorkers: true },
+                { department_ids: ['../dept'] }, { permission_mode: 'yolo' }]) {
+                expect((await runTeamSpecialist(port, { ...args, ...bad } as any)).isError).toBe(true);
+            }
+            expect(request).not.toHaveBeenCalled();
+            expect((await runTeamSpecialist(port, args)).isError).toBe(false);
+            expect(request).toHaveBeenCalledWith('POST', '/v1/lmc/specialists/hr-intake', expect.objectContaining({
+                name: args.name, roleTitle: args.role_title, description: args.description, shareTier: 'department',
+                memoryScope: 'department_readonly', systemInstructions: args.system_instructions,
+                duplicateCheckSummary: args.duplicate_check_summary, departmentIds: ['north'], allowedMarketplaceItemIds: ['wiki'],
+            }));
+            request.mockRejectedValueOnce(new Error('hr_specialist_required'));
+            expect((await runTeamSpecialist(port, args)).isError).toBe(true);
+        } finally { vi.unstubAllEnvs(); }
     });
 
     it('dispatches tasks and submits bound specialist progress, deliverables, and approval escalations', async () => {

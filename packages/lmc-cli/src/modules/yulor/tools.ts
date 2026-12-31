@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { hrCreationArgs, type HrCreationArgs } from './toolSchemas';
+import { readSpecialistBirthFromEnv } from './specialistRuntime';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, relative, resolve as resolvePath } from 'node:path';
@@ -284,6 +286,7 @@ export function createHttpYulorPort(opts: {
     deliverSelf?: (prompt: string, title: string, routineId?: string) => Promise<boolean> | boolean;
     actorRole?: 'admin' | 'member';
     isSharedRuntime?: boolean;
+    isSpecialistSession?: boolean;
     serverUrl?: string;
     webappUrl?: string;
 }): YulorToolPort {
@@ -321,6 +324,7 @@ export function createHttpYulorPort(opts: {
             }
         },
         async readLocalCapabilities() {
+            if (opts.isSpecialistSession) return null;
             try {
                 const machineId = opts.machineId() || os.hostname();
                 return buildLocalMachineCapabilities({
@@ -440,6 +444,7 @@ export function createHttpYulorPort(opts: {
             return latestSelfOpaqueMachineName;
         },
         async queryUsage(params) {
+            if (opts.isSpecialistSession) return null;
             const res = await axios.post(
                 `${base}/v1/usage/query`,
                 params,
@@ -4006,8 +4011,8 @@ export async function runResourceHubSync(
 
 export async function runTeamSpecialist(
     port: YulorToolPort,
-    args: {
-        action: 'list' | 'runs' | 'status' | 'dispatch' | 'report_progress' | 'report_complete' | 'report_fail' | 'request_approval';
+    args: Partial<HrCreationArgs> & {
+        action: 'hr_create_specialist' | 'list' | 'runs' | 'status' | 'dispatch' | 'report_progress' | 'report_complete' | 'report_fail' | 'request_approval';
         specialist_id?: string;
         run_id?: string;
         status?: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'cancelled';
@@ -4074,6 +4079,28 @@ export async function runTeamSpecialist(
                     prompt: args.prompt.trim(),
                     ...(args.context_summary?.trim() ? { contextSummary: args.context_summary.trim() } : {}),
                     ...(port.sessionId ? { sourceSessionId: port.sessionId } : {}),
+                });
+                return { isError: false, text: compactJson(res) };
+            }
+            case 'hr_create_specialist': {
+                const birth = readSpecialistBirthFromEnv();
+                if (!port.sessionId?.trim() || !birth?.isHrSpecialist || birth.specialistChildWorker) {
+                    return { isError: true, text: 'hr_create_specialist requires an active Cyber HR specialist session.' };
+                }
+                const { action: _action, ...fields } = args;
+                const parsed = hrCreationArgs.safeParse(fields);
+                if (!parsed.success) {
+                    const issue = parsed.error.issues[0];
+                    return { isError: true, text: 'Invalid HR intake field ' + (issue?.path.join('.') || 'arguments') };
+                }
+                const data = parsed.data;
+                const res = await port.marketplaceRequest('POST', '/v1/lmc/specialists/hr-intake', {
+                    name: data.name, roleTitle: data.role_title, description: data.description,
+                    businessLine: data.business_line, shareTier: data.share_tier, memoryScope: data.memory_scope,
+                    systemInstructions: data.system_instructions, samplePrompt: data.sample_prompt,
+                    icon: data.icon, accentColor: data.accent_color, permissionMode: data.permission_mode,
+                    allowedMarketplaceItemIds: data.allowed_marketplace_item_ids, departmentIds: data.department_ids,
+                    duplicateCheckSummary: data.duplicate_check_summary,
                 });
                 return { isError: false, text: compactJson(res) };
             }

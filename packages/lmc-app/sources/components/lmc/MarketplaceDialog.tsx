@@ -6,7 +6,7 @@ import { LazyMarketplacePane } from './settings/lazySettingsPanes';
 import { StandalonePage, useLeaveStandalone, useStandaloneRequest } from './StandalonePage';
 import { openStandalonePage } from './standaloneNavigation';
 
-const TABS = ['discover', 'mcp', 'skill', 'workflow', 'context'] as const;
+const TABS = ['discover', 'specialists', 'mcp', 'skill', 'workflow', 'context'] as const;
 
 export interface OpenMarketplaceOptions {
     initialTab?: (typeof TABS)[number];

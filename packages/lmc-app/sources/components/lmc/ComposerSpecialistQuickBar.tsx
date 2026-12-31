@@ -7,6 +7,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
+import { useBriefingAssetUrl } from '@/sync/apiBriefings';
 import {
     buildMentionTokenMaps,
     getCachedMentionColleagues,
@@ -16,147 +17,24 @@ import {
     subscribeCollaborationMentions,
     type MentionableSpecialist,
 } from '@/sync/collaborationMentionStore';
-import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
+import { useAllSessions } from '@/sync/storage';
+import { t } from '@/text';
+import { getSessionName } from '@/utils/sessionUtils';
 import { lmcColors } from './lmcColors';
+import { QuickSpecialistHoverCard, type HoverAnchor } from './QuickSpecialistHoverCard';
+import {
+    arrangeQuickSpecialists,
+    inferMemberBusinessLine,
+    recordQuickSpecialistUsage,
+    shouldShowQuickSpecialistBar,
+    useQuickSpecialistBarHidden,
+    useQuickSpecialistPrefs,
+    useQuickSpecialistUsage,
+} from './quickSpecialists';
 
-const USAGE_STORAGE_PREFIX = 'yulor:quick-specialist-usage:v1:';
-const COLLAPSED_STORAGE_PREFIX = 'yulor:quick-specialist-bar-collapsed:v1:';
-const DEFAULT_MAX_ITEMS = 5;
-
-const usageMemory = new Map<string, Record<string, number>>();
-const collapsedMemory = new Map<string, boolean>();
-
-export function readQuickSpecialistUsage(accountId: string | null | undefined): Record<string, number> {
-    if (!accountId) return {};
-    try {
-        if (typeof localStorage !== 'undefined') {
-            const raw = JSON.parse(localStorage.getItem(USAGE_STORAGE_PREFIX + accountId) ?? 'null');
-            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-                const clean: Record<string, number> = {};
-                for (const [k, v] of Object.entries(raw)) {
-                    if (typeof v === 'number' && Number.isFinite(v) && v > 0) clean[k] = Math.floor(v);
-                }
-                usageMemory.set(accountId, clean);
-                return clean;
-            }
-        }
-    } catch {
-        // Fall through to memory cache.
-    }
-    return { ...(usageMemory.get(accountId) ?? {}) };
-}
-
-export function recordQuickSpecialistUsage(accountId: string | null | undefined, specialistId: string): Record<string, number> {
-    if (!accountId || !specialistId) return {};
-    const cur = readQuickSpecialistUsage(accountId);
-    const next = { ...cur, [specialistId]: (cur[specialistId] ?? 0) + 1 };
-    usageMemory.set(accountId, next);
-    try {
-        if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(USAGE_STORAGE_PREFIX + accountId, JSON.stringify(next));
-        }
-    } catch {
-        // Ignore storage quota / private mode failures.
-    }
-    return next;
-}
-
-export function readQuickSpecialistBarCollapsed(accountId: string | null | undefined): boolean {
-    if (!accountId) return false;
-    try {
-        if (typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem(COLLAPSED_STORAGE_PREFIX + accountId);
-            if (raw === '1') return true;
-            if (raw === '0') return false;
-        }
-    } catch {
-        // Ignore storage failures.
-    }
-    return collapsedMemory.get(accountId) ?? false;
-}
-
-export function writeQuickSpecialistBarCollapsed(accountId: string | null | undefined, collapsed: boolean): void {
-    if (!accountId) return;
-    collapsedMemory.set(accountId, collapsed);
-    try {
-        if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(COLLAPSED_STORAGE_PREFIX + accountId, collapsed ? '1' : '0');
-        }
-    } catch {
-        // Ignore storage failures.
-    }
-}
-
-function tokenizeContext(text: string): string[] {
-    const clean = text.trim().toLowerCase();
-    if (!clean) return [];
-    const tokens = new Set<string>();
-    const re = /[a-z0-9]{2,20}|[\u4e00-\u9fff]{2,6}/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(clean)) !== null) {
-        tokens.add(m[0]);
-        if (tokens.size >= 24) break;
-    }
-    return [...tokens];
-}
-
-/**
- * Ranks authorized Digital Specialists by:
- *   1. Relevance to the current session title / context keywords,
- *   2. Per-account usage frequency,
- *   3. Live active runs, then deterministic original order.
- */
-export function rankQuickSummonSpecialists(
-    specialists: readonly MentionableSpecialist[],
-    options: {
-        usageCounts?: Readonly<Record<string, number>>;
-        contextText?: string | null;
-        maxItems?: number;
-    } = {},
-): MentionableSpecialist[] {
-    if (specialists.length === 0) return [];
-    const maxItems = Math.max(1, options.maxItems ?? DEFAULT_MAX_ITEMS);
-    const usage = options.usageCounts ?? {};
-    const ctxTokens = tokenizeContext(options.contextText ?? '');
-
-    const scored = specialists.map((spec, index) => {
-        const haystack = [spec.name, spec.slug, spec.role, spec.duty].filter(Boolean).join(' ').toLowerCase();
-        let contextScore = 0;
-        if (ctxTokens.length > 0 && haystack) {
-            for (const tok of ctxTokens) {
-                if (haystack.includes(tok)) contextScore += 1;
-            }
-        }
-        const freq = usage[spec.id] ?? 0;
-        return { spec, index, contextScore, freq };
-    });
-
-    scored.sort((a, b) => (
-        b.contextScore - a.contextScore
-        || b.freq - a.freq
-        || b.spec.activeRuns - a.spec.activeRuns
-        || a.index - b.index
-    ));
-
-    return scored.slice(0, maxItems).map((item) => item.spec);
-}
-
-/** Pure visibility predicate: yields cleanly whenever queue/attachment/quote strips or autocomplete are active. */
-export function shouldShowQuickSpecialistBar(input: {
-    enabled: boolean;
-    specialistCount: number;
-    hasQueue: boolean;
-    hasAttachments: boolean;
-    hasQuotes: boolean;
-    autocompleteOpen: boolean;
-}): boolean {
-    return input.enabled
-        && input.specialistCount > 0
-        && !input.hasQueue
-        && !input.hasAttachments
-        && !input.hasQuotes
-        && !input.autocompleteOpen;
-}
+const RECENT_TITLES = 20;
+/** Long enough that passing over the bar on the way to the input shows nothing. */
+const HOVER_DELAY_MS = 220;
 
 /** Boundary-aware check so `@Alpha` never falsely matches `@AlphaBot`. */
 export function hasComposerMentionToken(text: string, mentionToken: string): boolean {
@@ -173,7 +51,42 @@ export function appendComposerMentionToken(current: string, mentionToken: string
     return `${current.trimEnd()} ${mentionToken} `;
 }
 
-export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialistQuickBar(props: {
+/** The roster behind `@`, kept current while something shows it. */
+export function useMentionSpecialists(accountId: string | null | undefined): MentionableSpecialist[] {
+    const [specialists, setSpecialists] = React.useState<MentionableSpecialist[]>(() => getCachedMentionSpecialists());
+    React.useEffect(() => {
+        prefetchCollaborationMentions();
+        setSpecialists(getCachedMentionSpecialists());
+        return subscribeCollaborationMentions(() => setSpecialists(getCachedMentionSpecialists()));
+    }, [accountId]);
+    return specialists;
+}
+
+/** The business line of this chat and the ones before it. */
+function useMemberBusinessLine(contextText: string | null | undefined) {
+    const sessions = useAllSessions();
+    const titles = sessions.slice(0, RECENT_TITLES).map(getSessionName).join('\n');
+    return React.useMemo(() => inferMemberBusinessLine([contextText, ...titles.split('\n')]), [contextText, titles]);
+}
+
+export function QuickSpecialistAvatar({ specialist, size }: { specialist: Pick<MentionableSpecialist, 'name' | 'avatarUrl'>; size: number }) {
+    const { theme } = useUnistyles();
+    const colors = lmcColors(theme);
+    const src = useBriefingAssetUrl(specialist.avatarUrl);
+    const [failed, setFailed] = React.useState<string | null>(null);
+    if (src && failed !== src) {
+        return <Image source={{ uri: src }} onError={() => setFailed(src)} accessibilityIgnoresInvertColors style={{ width: size, height: size, borderRadius: size / 2, flexShrink: 0, backgroundColor: colors.subtle }} />;
+    }
+    return (
+        <View style={{ width: size, height: size, borderRadius: size / 2, flexShrink: 0, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ fontSize: Math.round(size * 0.55), lineHeight: Math.round(size * 0.7), color: colors.brandInk, ...Typography.default('semiBold') }}>
+                {Array.from(specialist.name.trim())[0]?.toUpperCase() ?? '@'}
+            </Text>
+        </View>
+    );
+}
+
+type Props = {
     sessionId?: string | null;
     contextText?: string | null;
     hasQueue: boolean;
@@ -181,89 +94,78 @@ export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialist
     hasQuotes: boolean;
     autocompleteOpen: boolean;
     onSummon: (specialist: MentionableSpecialist, mentionToken: string) => void;
-}) {
+};
+
+/** Reads every chat's title only where a bar can be shown at all. */
+export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialistQuickBar(props: Props) {
+    const { accountId } = useCurrentLmcAccount();
+    const barHidden = useQuickSpecialistBarHidden(accountId);
+    const specialists = useMentionSpecialists(accountId);
+    const allowed = shouldShowQuickSpecialistBar({
+        enabled: Platform.OS === 'web' && Boolean(props.sessionId),
+        barHidden,
+        specialistCount: specialists.length,
+        hasQueue: props.hasQueue,
+        hasAttachments: props.hasAttachments,
+        hasQuotes: props.hasQuotes,
+        autocompleteOpen: props.autocompleteOpen,
+    });
+    return allowed ? <Bar {...props} accountId={accountId} specialists={specialists} /> : null;
+});
+
+function Bar({ accountId, specialists, sessionId, contextText, onSummon }: Props & { accountId: string | null; specialists: MentionableSpecialist[] }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const { accountId } = useCurrentLmcAccount();
-    const zh = isChineseLanguage(getCurrentLanguage());
-    const [specialists, setSpecialists] = React.useState<MentionableSpecialist[]>(() => getCachedMentionSpecialists());
-    const [usageCounts, setUsageCounts] = React.useState<Record<string, number>>(() => readQuickSpecialistUsage(accountId));
-    const [collapsed, setCollapsed] = React.useState<boolean>(() => readQuickSpecialistBarCollapsed(accountId));
+    const prefs = useQuickSpecialistPrefs(accountId);
+    const usageCounts = useQuickSpecialistUsage(accountId);
+    const line = useMemberBusinessLine(contextText);
+    const [hover, setHover] = React.useState<{ specialist: MentionableSpecialist; anchor: HoverAnchor } | null>(null);
+    const hoverTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pills = React.useRef(new Map<string, View>());
 
-    React.useEffect(() => {
-        setUsageCounts(readQuickSpecialistUsage(accountId));
-        setCollapsed(readQuickSpecialistBarCollapsed(accountId));
-    }, [accountId]);
-
-    React.useEffect(() => {
-        prefetchCollaborationMentions();
-        setSpecialists(getCachedMentionSpecialists());
-        return subscribeCollaborationMentions(() => {
-            setSpecialists(getCachedMentionSpecialists());
-        });
-    }, [accountId]);
-
-    const ranked = React.useMemo(
-        () => rankQuickSummonSpecialists(specialists, { usageCounts, contextText: props.contextText, maxItems: DEFAULT_MAX_ITEMS }),
-        [specialists, usageCounts, props.contextText],
+    const shown = React.useMemo(
+        () => arrangeQuickSpecialists(specialists, { prefs, line, usageCounts, contextText }).filter((row) => row.visible).map((row) => row.specialist),
+        [specialists, prefs, line, usageCounts, contextText],
     );
     const mentionTokens = React.useMemo(
         () => buildMentionTokenMaps(specialists, getCachedMentionColleagues()).specialistTokenById,
         [specialists],
     );
 
-    const allowed = shouldShowQuickSpecialistBar({
-        enabled: Platform.OS === 'web' && Boolean(props.sessionId),
-        specialistCount: ranked.length,
-        hasQueue: props.hasQueue,
-        hasAttachments: props.hasAttachments,
-        hasQuotes: props.hasQuotes,
-        autocompleteOpen: props.autocompleteOpen,
-    });
-    if (!allowed) return null;
-
-    const handleToggleCollapse = (next: boolean) => {
-        setCollapsed(next);
-        writeQuickSpecialistBarCollapsed(accountId, next);
+    const leave = React.useCallback(() => {
+        if (hoverTimer.current) clearTimeout(hoverTimer.current);
+        hoverTimer.current = null;
+        setHover(null);
+    }, []);
+    React.useEffect(() => leave, [leave]);
+    React.useEffect(() => {
+        if (!hover || typeof window === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') leave();
+        };
+        window.addEventListener('keydown', onKeyDown);
+        window.addEventListener('resize', leave);
+        window.addEventListener('scroll', leave, true);
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            window.removeEventListener('resize', leave);
+            window.removeEventListener('scroll', leave, true);
+        };
+    }, [hover, leave]);
+    const enter = (specialist: MentionableSpecialist) => {
+        if (hoverTimer.current) clearTimeout(hoverTimer.current);
+        hoverTimer.current = setTimeout(() => {
+            const rect = (pills.current.get(specialist.id) as unknown as HTMLElement | undefined)?.getBoundingClientRect?.();
+            if (rect) setHover({ specialist, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width } });
+        }, HOVER_DELAY_MS);
     };
 
-    if (collapsed) {
-        return (
-            <View testID="composer-specialist-bar-collapsed" style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingBottom: 4 }}>
-                <Pressable
-                    testID="composer-specialist-bar-expand"
-                    interaction="control"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('lmc.composer.quickSummonExpand')}
-                    onPress={() => handleToggleCollapse(false)}
-                    style={({ pressed }) => ({
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        height: 24,
-                        paddingHorizontal: 8,
-                        borderRadius: 12,
-                        borderWidth: 1,
-                        borderColor: colors.border,
-                        backgroundColor: theme.colors.surface,
-                        opacity: pressed ? 0.72 : 0.86,
-                    })}
-                >
-                    <Ionicons name="sparkles-outline" size={12} color={theme.colors.textSecondary} />
-                    <Text style={{ fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary, ...Typography.default() }}>
-                        {t('lmc.composer.quickSummonLabel')}
-                    </Text>
-                </Pressable>
-            </View>
-        );
-    }
-
-    const handlePick = (spec: MentionableSpecialist) => {
+    const pick = (spec: MentionableSpecialist) => {
+        leave();
         const mentionToken = mentionTokens.get(spec.id) ?? `@${spec.name}`;
-        const nextCounts = recordQuickSpecialistUsage(accountId, spec.id);
-        setUsageCounts(nextCounts);
-        if (props.sessionId) {
-            recordCollaborationMentionSelection(props.sessionId, {
+        recordQuickSpecialistUsage(accountId, spec.id);
+        if (sessionId) {
+            recordCollaborationMentionSelection(sessionId, {
                 kind: 'specialist',
                 key: `specialist:${spec.id}`,
                 mentionText: mentionToken,
@@ -271,40 +173,34 @@ export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialist
                 score: 1,
             });
         }
-        props.onSummon(spec, mentionToken);
+        onSummon(spec, mentionToken);
+    };
+    const manage = () => {
+        leave();
+        void import('./QuickSpecialistManagerDialog').then((dialog) => dialog.openQuickSpecialistManager({ contextText, line }));
     };
 
     return (
-        <View
-            testID="composer-specialist-bar"
-            style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 6,
-                paddingBottom: 6,
-                paddingHorizontal: 2,
-            }}
-        >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                <Ionicons name="sparkles-outline" size={12} color={theme.colors.textSecondary} />
-                <Text style={{ fontSize: 11, lineHeight: 15, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>
-                    {zh ? '召唤' : 'Summon'}
-                </Text>
-            </View>
+        <View testID="composer-specialist-bar" style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingBottom: 6, paddingHorizontal: 2 }}>
             <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                onScroll={hover ? leave : undefined}
+                scrollEventThrottle={64}
                 contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 }}
-                style={{ flex: 1, minWidth: 0 }}
+                style={{ flexGrow: 0, flexShrink: 1, minWidth: 0 }}
             >
-                {ranked.map((spec) => (
+                {shown.map((spec) => (
                     <Pressable
                         key={spec.id}
+                        ref={(node: View | null) => { if (node) pills.current.set(spec.id, node); else pills.current.delete(spec.id); }}
                         testID={`composer-specialist-pill-${spec.id}`}
                         interaction="control"
                         accessibilityRole="button"
                         accessibilityLabel={t('lmc.composer.quickSummonPillA11y', { name: spec.name })}
-                        onPress={() => handlePick(spec)}
+                        onHoverIn={() => enter(spec)}
+                        onHoverOut={leave}
+                        onPress={() => pick(spec)}
                         style={({ pressed }) => ({
                             flexDirection: 'row',
                             alignItems: 'center',
@@ -319,19 +215,7 @@ export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialist
                             opacity: pressed ? 0.7 : 1,
                         })}
                     >
-                        {spec.avatarUrl ? (
-                            <Image
-                                source={{ uri: spec.avatarUrl }}
-                                accessibilityIgnoresInvertColors
-                                style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: colors.subtle }}
-                            />
-                        ) : (
-                            <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' }}>
-                                <Text style={{ fontSize: 10, lineHeight: 12, color: colors.brandInk, ...Typography.default('semiBold') }}>
-                                    {Array.from(spec.name.trim())[0]?.toUpperCase() ?? '@'}
-                                </Text>
-                            </View>
-                        )}
+                        <QuickSpecialistAvatar specialist={spec} size={18} />
                         <Text numberOfLines={1} style={{ maxWidth: 104, fontSize: 12, lineHeight: 16, color: theme.colors.text, ...Typography.default('semiBold') }}>
                             {spec.name}
                         </Text>
@@ -339,24 +223,19 @@ export const ComposerSpecialistQuickBar = React.memo(function ComposerSpecialist
                 ))}
             </ScrollView>
             <Pressable
-                testID="composer-specialist-bar-collapse"
+                testID="composer-specialist-bar-manage"
                 interaction="control"
                 accessibilityRole="button"
-                accessibilityLabel={t('lmc.composer.quickSummonCollapse')}
+                accessibilityLabel={t('lmc.composer.quickSummonManage')}
+                tooltip={t('lmc.composer.quickSummonManage')}
+                tooltipPlacement="top"
                 hitSlop={6}
-                onPress={() => handleToggleCollapse(true)}
-                style={({ pressed }) => ({
-                    width: 24,
-                    height: 24,
-                    borderRadius: 12,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                    opacity: pressed ? 0.6 : 0.75,
-                })}
+                onPress={manage}
+                style={({ pressed }) => ({ width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexShrink: 0, opacity: pressed ? 0.6 : 0.8 })}
             >
-                <Ionicons name="close" size={13} color={theme.colors.textSecondary} />
+                <Ionicons name="ellipsis-horizontal" size={15} color={theme.colors.textSecondary} />
             </Pressable>
+            {hover ? <QuickSpecialistHoverCard specialist={hover.specialist} anchor={hover.anchor} avatar={<QuickSpecialistAvatar specialist={hover.specialist} size={34} />} /> : null}
         </View>
     );
-});
+}

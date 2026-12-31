@@ -4,6 +4,7 @@
  *
  * usagePoints     = activeDays*12
  *                 + round(netActiveHours*10)
+ *                 + 4 per effective parallel 15-minute slot (max 3/day and 15/period)
  *                 + round(min(requests, activeDays*200)*0.15)
  *                 + (totalTokens > 0 ? round(log10(1 + totalTokens/100_000)*18) : 0)
  *                 + max(0, activeChannels - 1)*15
@@ -128,7 +129,11 @@ export function computeActivity(
     return { activeDays: byDay.size, netActiveHours: totalMs / 3_600_000 };
 }
 
+export const PARALLEL_WORK_RULES = { windowMinutes: 15, pointsPerSlot: 4, dailyCap: 3, periodCap: 15 } as const;
+
 export interface UsageScoreInput {
+    parallelWorkDays?: number;
+    parallelSlots?: number;
     activeDays: number;
     netActiveHours: number;
     requests: number;
@@ -138,6 +143,7 @@ export interface UsageScoreInput {
 }
 
 export interface UsageScoreParts {
+    parallelPoints: number;
     activeDays: number;
     activeHours: number;
     requests: number;
@@ -149,14 +155,17 @@ export function computeUsagePoints(input: UsageScoreInput): { points: number; pa
     const activeDays = nonNegativeInt(input.activeDays);
     const requests = nonNegativeInt(input.requests);
     const totalTokens = nonNegative(input.totalTokens);
+    const { pointsPerSlot, dailyCap, periodCap } = PARALLEL_WORK_RULES;
     const parts: UsageScoreParts = {
+        parallelPoints: Math.min(nonNegativeInt(input.parallelSlots ?? 0), periodCap,
+            Math.min(activeDays, nonNegativeInt(input.parallelWorkDays ?? 0)) * dailyCap) * pointsPerSlot,
         activeDays: activeDays * 12,
         activeHours: Math.round(nonNegative(input.netActiveHours) * 10),
         requests: Math.round(Math.min(requests, activeDays * REQUESTS_CAP_PER_ACTIVE_DAY) * 0.15),
         tokens: totalTokens > 0 ? Math.round(Math.log10(1 + totalTokens / 100_000) * 18) : 0,
         channels: Math.max(0, nonNegativeInt(input.activeChannels) - 1) * 15,
     };
-    return { points: parts.activeDays + parts.activeHours + parts.requests + parts.tokens + parts.channels, parts };
+    return { points: parts.activeDays + parts.activeHours + parts.requests + parts.tokens + parts.channels + parts.parallelPoints, parts };
 }
 
 export interface KnowledgeScoreInput {

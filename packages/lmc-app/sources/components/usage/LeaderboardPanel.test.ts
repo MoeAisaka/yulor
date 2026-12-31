@@ -201,6 +201,35 @@ describe('LeaderboardPanel', () => {
         await act(async () => tree.root.findByProps({ testID: 'leaderboard-formula-button' }).props.onPress());
         expect(mocks.modalShow).toHaveBeenCalledTimes(1);
         expect(mocks.modalShow.mock.calls[0][0].props.tiers).toHaveLength(3);
+        expect(mocks.modalShow.mock.calls[0][0].props.parallelWork).toBeUndefined();
+    });
+
+    it('explains and itemizes parallel work, and says nothing of it for an older server', async () => {
+        const rules = { windowMinutes: 15, pointsPerSlot: 4, dailyCap: 3, periodCap: 15 };
+        const data = board() as any;
+        data.rules = { parallelWork: rules };
+        data.entries[0].inputs.usage = { ...data.entries[0].inputs.usage, parallelWorkDays: 2, parallelSlots: 5 };
+        data.entries[0].parts.usage = { ...data.entries[0].parts.usage, parallelPoints: 20 };
+        mocks.accountRequest.mockImplementation(async () => data);
+        const tree = await render();
+        const inputsOf = async (id: string) => {
+            await act(async () => tree.root.findAllByProps({ testID: `leaderboard-row-${id}` })[0].props.onPress());
+            return textOf(tree.root.findAllByProps({ testID: `leaderboard-inputs-${id}` })[0]);
+        };
+        const counted = await inputsOf('a');
+        expect(counted).toContain('lmc.leaderboard.inParallelValue');
+        expect(counted).toContain('+20');
+        expect(await inputsOf('b')).not.toContain('inParallel');
+        await act(async () => tree.root.findByProps({ testID: 'leaderboard-formula-button' }).props.onPress());
+        const { component, props } = mocks.modalShow.mock.calls[0][0];
+        expect(props.parallelWork).toEqual(rules);
+        const dialog = async (change = {}) => {
+            let view: any;
+            await act(async () => { view = TestRenderer.create(React.createElement(component, { ...props, ...change })); });
+            return view.root.findAllByProps({ testID: 'leaderboard-formula-parallel' }).length;
+        };
+        expect(await dialog()).toBeGreaterThan(0);
+        expect(await dialog({ parallelWork: undefined })).toBe(0);
     });
 
     it('makes the self anchor dimension-aware on axis boards and scopes board tab leaders to the active department filter', async () => {

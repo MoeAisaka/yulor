@@ -260,11 +260,11 @@ export const lmcAuth = {
      * secret rather than being the secret itself: a stolen agent credential
      * then reaches this channel alone, not every session's contents.
      */
-    async agentChannelKey(accountId: string): Promise<string | null> {
+    async agentChannelKey(accountId: string, parentSessionId?: string): Promise<string | null> {
         const account = await db.account.findUnique({ where: { id: accountId } });
         if (!account?.lmcSecret) return null;
         const secret = Buffer.from(open(account.lmcSecret, account.id), 'base64url');
-        return Buffer.from(hkdfSync('sha256', secret, Buffer.from(accountId), 'lmc-agent-mail', 32)).toString('base64');
+        return Buffer.from(hkdfSync('sha256', secret, Buffer.from(accountId), parentSessionId ? `lmc-specialist-mail:${parentSessionId}` : 'lmc-agent-mail', 32)).toString('base64');
     },
     async browserCredentials(token: string) {
         const verified = await this.verifyToken(token);
