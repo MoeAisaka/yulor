@@ -44,6 +44,8 @@ export interface MentionableSpecialist {
     duty: string;
     icon: SpecialistIcon;
     avatarUrl: string | null;
+    /** The 3:4 picture for the full badge only. */
+    posterUrl?: string | null;
     activeRuns: number;
 }
 

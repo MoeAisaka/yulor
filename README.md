@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/yulor-hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="brand/yulor-hero-light.svg" />
-  <img src="brand/yulor-hero-light.svg" alt="Yulor · 悠络 — Self-hosted workspace for Claude Code, OpenAI Codex, and Antigravity" width="100%" />
+  <img src="brand/yulor-hero-light.svg" alt="Yulor — Self-hosted workspace for Claude Code, OpenAI Codex, and Antigravity" width="100%" />
 </picture>
 
 <h3>Command Claude Code, Codex &amp; Antigravity across every machine — from one self-hosted control plane.</h3>
@@ -31,12 +31,12 @@
 
 <p id="languages">
   <strong>English</strong> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
-  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
-  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
-  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
-  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">Simplified Chinese</a> ·
+  <a href="README.zh-TW.md">Traditional Chinese – Taiwan</a> ·
+  <a href="README.zh-HK.md">Traditional Chinese – Hong Kong</a> ·
+  <a href="README.zh-MO.md">Traditional Chinese – Macao</a> ·
+  <a href="README.zh-SG.md">Simplified Chinese – Singapore</a><br />
+  <a href="README.ja.md">Japanese</a> ·
   <a href="README.fr.md">Français</a> ·
   <a href="README.de.md">Deutsch</a> ·
   <a href="README.es.md">Español</a> ·
@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.229` · `Agent 1.2.369`** — Create a personal digital specialist with Cyber HR, share it with your department, or request approval for team-wide access. Find specialists in the Marketplace and pin favorites above the composer.
+> **`v2.10.230` · `Agent 1.2.370`** — Digital specialists now have two-sided 3:4 badges and can report results back to the hub. Shared hosts isolate autonomous runs. Usage reports show members and digital specialists separately.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -450,7 +450,7 @@ Local interactive diagrams: [architecture](docs/diagrams/architecture.html), [se
 
 | Topic | Guide |
 |---|---|
-| **Install, deploy &amp; update** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Install, deploy &amp; update** | [English](deploy/lmc/README.md) · [Simplified Chinese](deploy/lmc/README.zh-CN.md) |
 | **Protocol &amp; sessions** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
 | **Encryption &amp; keys** | [Encryption](docs/encryption.md) |
 | **Architecture &amp; scaling** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |

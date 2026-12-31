@@ -5,11 +5,39 @@ import { join } from 'node:path';
 
 const mock = vi.hoisted(() => ({ home: '', post: vi.fn() }));
 vi.mock('@/configuration', () => ({ configuration: { get lmcHomeDir() { return mock.home; }, serverUrl: 'http://127.0.0.1:44999' } }));
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('axios', () => ({ default: { post: mock.post } }));
 const payload = () => ({ sessionId: 'session-own', accountId: 'member-own', machineId: 'device-shared', engine: 'codex', token: 't'.repeat(43), key: Buffer.alloc(32, 1).toString('base64'), publicKey: Buffer.alloc(32, 2).toString('base64'), resume: false, seq: 0, metadata: {} });
 beforeEach(() => { vi.resetModules(); mock.post.mockReset(); mock.home = mkdtempSync(join(tmpdir(), 'lmc-runtime-unit-')); });
 afterEach(() => { delete process.env.LMC_SESSION_RUNTIME_FILE; rmSync(mock.home, { recursive: true, force: true }); });
 describe('device-bound session bootstrap', () => {
+    it.each([true, false])('requires a matching isolated service workspace before provider startup (%s)', async match => {
+        const context = { ...payload(), specialistService: true, specialistId: 'sp_12345678',
+            specialistRunId: 'sr_1234567890', accountUsername: '__specialist__sp_12345678',
+            permissionMode: 'yolo', project: 'sp_12345678' };
+        const workspace = vi.fn(() => ({ projectDir: match ? process.cwd() : mock.home }));
+        vi.doMock('./specialistWorkspace', () => ({ specialistWorkspace: workspace }));
+        vi.stubEnv('LMC_SPECIALIST_ISOLATED', undefined);
+        try {
+            const file = join(mock.home, 'context.json');
+            writeFileSync(file, JSON.stringify(context), { mode: 0o600 });
+            process.env.LMC_SESSION_RUNTIME_FILE = file;
+            const { getSharedRuntime } = await import('./sharedRuntime');
+            if (match) {
+                expect(getSharedRuntime()?.accountId).toBe(context.accountId);
+                expect(process.env.LMC_SPECIALIST_ISOLATED).toBe('1');
+            } else {
+                expect(getSharedRuntime).toThrow('身份无效');
+                expect(getSharedRuntime).toThrow('身份无效');
+            }
+            expect(workspace).toHaveBeenCalledTimes(1);
+            expect(existsSync(file)).toBe(false);
+        } finally {
+            vi.doUnmock('./specialistWorkspace');
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('rechecks device authority for RPC and prevents identity-losing relaunches', async () => {
         const file = join(mock.home, 'context.json'); writeFileSync(file, JSON.stringify(payload()), { mode: 0o600 }); process.env.LMC_SESSION_RUNTIME_FILE = file;
         const { authorizeSharedRuntimeRpc } = await import('./sharedRuntime');

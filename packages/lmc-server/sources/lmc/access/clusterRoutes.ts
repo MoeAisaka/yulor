@@ -379,7 +379,7 @@ export async function enrichClusterPoolOverviews(
 
 const PullQuerySchema = z.object({ sinceSeq: z.coerce.number().int().nonnegative().max(1_000_000).optional() }).strict();
 
-export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string }) {
+export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string; onHealth?: (key: string, recovered: boolean) => void }) {
     const vaultCleanupTimer = setInterval(() => {
         try {
             cleanupStaleClusterVaults();
@@ -943,6 +943,10 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 ...(body.poolId ? { poolId: body.poolId } : {}),
                 ...(body.scope ? { scope: body.scope } : {}),
             }, actor.kind === 'session' ? { kind: 'session', accountId: actor.userId, admin: actor.role === 'admin' } : { kind: 'device' });
+            if (deps.onHealth && (actor.kind === 'device' || actor.role === 'admin')) {
+                const target = breakerKeyForSignal({ ...body, kind: body.kind as (typeof CLUSTER_HEALTH_SIGNAL_KINDS)[number] });
+                if (target && (entry || body.kind === 'recovered')) deps.onHealth(target.key, body.kind === 'recovered');
+            }
             return { ok: true, breaker: entry };
         });
 

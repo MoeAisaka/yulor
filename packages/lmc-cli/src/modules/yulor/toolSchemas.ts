@@ -12,7 +12,9 @@ export const hrCreationArgs = z.object({
     sample_prompt: z.string().trim().max(160).optional(),
     icon: z.enum(['analytics', 'shield', 'code', 'document', 'radar', 'sparkles', 'rocket', 'megaphone', 'layers', 'pulse']).optional(),
     accent_color: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
-    permission_mode: z.enum(['default', 'read-only']).optional(),
+    permission_mode: z.enum(['yolo', 'default', 'read-only']).optional(),
+    poster_file: z.string().regex(/^[a-f0-9]{24,64}\.(png|jpg|webp)$/).nullable().optional(),
+    machine_id: z.string().regex(/^[A-Za-z0-9._-]{1,191}$/).optional(),
     allowed_marketplace_item_ids: z.array(z.string().trim().regex(/^[A-Za-z0-9._-]{1,64}$/)).max(40).optional(),
     department_ids: z.array(z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(40).optional(),
     duplicate_check_summary: z.string().trim().min(10).max(500).describe('Existing roles checked and why reuse or upgrade is insufficient.'),
@@ -599,6 +601,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             query: z.string().max(160).optional().describe('Optional search keywords (matches across all selected sources). Omit for a latest cross-team snapshot.'),
             department: z.string().max(64).optional().describe('Optional department filter.'),
             member: z.string().max(64).optional().describe('Optional member name, username, or accountId filter (great for listing one person\'s recent sessions).'),
+            identity_filter: z.enum(['all', 'human', 'specialist']).optional(),
             sources: z.array(z.enum(['knowledge', 'briefings_routines', 'community_feedback', 'shared_sessions', 'open_work_digests', 'specialists', 'resources', 'member_sessions'])).max(8).optional()
                 .describe('Optional subset of sources to query (defaults to all 8).'),
             session_id: z.string().regex(/^[\w-]{1,191}$/).optional()

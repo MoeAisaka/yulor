@@ -166,6 +166,7 @@ export interface AgyBackendOptions {
   /** Optional dynamic per-turn mission gate predicate (for In-Chat Autopilot on normal Hub sessions). */
   isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true. */
+  onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
   groupSafeMcpServers?: Iterable<string>;
@@ -175,7 +176,7 @@ export interface AgyBackendOptions {
   groupSafeReadOnlyNmem?: boolean;
   /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
   confirmReadOnlyNmemRoute?: () => boolean;
-  /** Digital Specialist permission mode (`read-only` or `default`) when running a bound specialist session. */
+  /** Digital Specialist permission mode when running a bound specialist session. */
   specialistPermissionMode?: SpecialistPermissionMode | null;
   /** Allowlisted team MCP server names mounted for a Digital Specialist session. */
   specialistAllowedMcpServers?: Iterable<string>;
@@ -333,7 +334,7 @@ export class AgyBackend implements AgentBackend {
     this.missionGated = opts.missionGated === true;
     this.isMissionGatedFn = opts.isMissionGated;
     this.model = opts.model;
-    this.transport = resolveAgyTransport(opts.transport);
+    this.transport = opts.specialistPermissionMode || opts.groupSafeOnly ? 'acp' : resolveAgyTransport(opts.transport);
     this.hasExplicitPrintTimeout =
       opts.printTimeout !== undefined || Boolean(process.env.LMC_AGY_PRINT_TIMEOUT?.trim());
     this.printTimeout = resolveAgyPrintTimeout(opts.printTimeout);
@@ -391,6 +392,7 @@ export class AgyBackend implements AgentBackend {
             confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
             missionGated: opts.missionGated,
             isMissionGated: opts.isMissionGated,
+            onSpecialistPermissionRequest: opts.onSpecialistPermissionRequest,
             onMissionPermissionRequest: opts.onMissionPermissionRequest,
             specialistPermissionMode: opts.specialistPermissionMode,
             specialistAllowedMcpServers: opts.specialistAllowedMcpServers,

@@ -1,14 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 
-/** Muted crimson stop fill aligned with the quota card's restrained red palette. */
-export const STOP_BUTTON_RED = '#C84448';
-/** Darker muted crimson for dark surfaces so the stop circle stays calm and glare-free. */
-export const STOP_BUTTON_RED_DARK = '#B84448';
-
-export function resolveStopButtonRed(dark: boolean): string {
-    return dark ? STOP_BUTTON_RED_DARK : STOP_BUTTON_RED;
-}
+export { STOP_BUTTON_RED, STOP_BUTTON_RED_DARK, resolveStopButtonRed } from './stopButtonRed';
 
 /**
  * Crisp solid rounded-square stop glyph placed directly inside a circular stop

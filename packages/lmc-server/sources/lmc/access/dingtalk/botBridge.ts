@@ -520,7 +520,7 @@ export function buildBotUserRecord(input: {
 
 /** `/sessions`, `/switch`, `/use ...`, `/model ...`, `/effort ...` and `/mission ...`: commands that exist in single chat only. */
 export function isDmOnlyCommand(command: string): boolean {
-    return command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use|mission)(?:\s|$)/.test(command);
+    return command === '/staff' || command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use|mission)(?:\s|$)/.test(command);
 }
 
 /** `0`-`8` when that is the whole message (full-width digits included), otherwise null. */
@@ -967,7 +967,7 @@ export interface DingtalkBotBackend {
      * Single chat only: checks that the account may continue this session of its own from a single
      * chat, wakes it when it has ended, and returns once it can take a message. Throws AccessError.
      */
-    attachOrResumeSession?(input: { accountId: string; sessionId: string }): Promise<{ sessionId: string; engine: DingtalkBotEngine; native?: { model: string | null; effort: string | null } }>;
+    attachOrResumeSession?(input: { accountId: string; sessionId: string; enqueueWhileBusy?: boolean }): Promise<{ sessionId: string; engine: DingtalkBotEngine; native?: { model: string | null; effort: string | null } }>;
     /**
      * Group chat only: wakes the ended session of exactly this group. False when it cannot be used
      * any more; throws AccessError when waking it failed.
@@ -979,6 +979,7 @@ export interface DingtalkBotBackend {
      */
     listAllowedModels?(accountId: string, role: AccountRole, engine: DingtalkBotEngine, sessionId?: string): Promise<BotAllowedModel[]>;
     /** The account's own most recent sessions that can be continued from a single chat, running or ended, newest first. */
+    listStaff?(accountId: string, role: AccountRole): Promise<string>;
     listRecentSessions?(accountId: string, limit: number): Promise<BotRecentSession[]>;
     /** Encrypts, runs message governance, then stores and announces the message. Throws AccessError when refused. */
     postUserMessage(input: {
@@ -2198,6 +2199,7 @@ export function createDingtalkBotBridge(deps: {
                 '- 也可以单独发送「切换模型」「切到 模型名」「切换思考层级为 高」',
                 '- `/status` 查看当前会话、引擎、模型和思考深度',
             ]),
+            '- `/staff` 查看可召唤的数字员工',
             '- `/help` 查看本说明',
         ].join('\n');
     }
@@ -2809,6 +2811,12 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
         let command = inbound.typed.toLowerCase();
+        if (command === '/staff') {
+            if (!inbound.isGroup && once('staff:' + sender.accountId, 1000)) {
+                await say(inbound, await deps.backend.listStaff?.(sender.accountId, sender.role) || '暂无可召唤的数字员工');
+            }
+            return;
+        }
         if (!inbound.isGroup && (command === '菜单' || command === '控制台')) command = '/menu';
         // Single chat: menus answer with the control panel (a card when one is configured, else
         // clickable Markdown). What the command would have said becomes the panel's summary.

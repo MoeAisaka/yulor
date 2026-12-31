@@ -217,14 +217,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const sandboxConfig = options.noSandbox ? undefined : settings?.sandboxConfig;
     const sandboxEnabled = Boolean(sandboxConfig?.enabled) && !specialistBirth;
     const specialistClampedMode = specialistBirth
-        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const : 'default' as const)
+        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const
+            : specialistBirth.permissionMode === 'yolo' ? 'bypassPermissions' as const : 'default' as const)
         : undefined;
     const initialPermissionMode = specialistClampedMode ?? applySandboxPermissionPolicy(
         resolveInitialClaudePermissionMode(options.permissionMode, options.claudeArgs),
         sandboxEnabled,
     );
     const dangerouslySkipPermissions = specialistBirth
-        ? false
+        ? specialistClampedMode === 'bypassPermissions'
         : (
             initialPermissionMode === 'bypassPermissions' ||
             initialPermissionMode === 'yolo' ||

@@ -3297,6 +3297,7 @@ export async function runExecutiveIntelSearch(
         query?: string;
         department?: string;
         member?: string;
+        identity_filter?: 'all' | 'human' | 'specialist';
         sources?: Array<'knowledge' | 'briefings_routines' | 'community_feedback' | 'shared_sessions' | 'open_work_digests' | 'specialists' | 'resources' | 'member_sessions'>;
         session_id?: string;
         before_seq?: number;
@@ -3327,6 +3328,7 @@ export async function runExecutiveIntelSearch(
         if (args.query?.trim()) params.set('q', args.query.trim());
         if (args.department?.trim()) params.set('department', args.department.trim());
         if (args.member?.trim()) params.set('member', args.member.trim());
+        if (args.identity_filter) params.set('identityFilter', args.identity_filter);
         if (Array.isArray(args.sources) && args.sources.length > 0) params.set('sources', args.sources.join(','));
         if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
             params.set('limit', String(Math.max(1, Math.min(100, Math.floor(args.limit)))));
@@ -4100,7 +4102,7 @@ export async function runTeamSpecialist(
                     systemInstructions: data.system_instructions, samplePrompt: data.sample_prompt,
                     icon: data.icon, accentColor: data.accent_color, permissionMode: data.permission_mode,
                     allowedMarketplaceItemIds: data.allowed_marketplace_item_ids, departmentIds: data.department_ids,
-                    duplicateCheckSummary: data.duplicate_check_summary,
+                    duplicateCheckSummary: data.duplicate_check_summary, posterFile: data.poster_file, machineId: data.machine_id,
                 });
                 return { isError: false, text: compactJson(res) };
             }

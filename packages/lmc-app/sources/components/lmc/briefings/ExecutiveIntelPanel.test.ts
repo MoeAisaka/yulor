@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    can: true, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), crystal: vi.fn(), ask: vi.fn(async (_question: string, _key: string, _options?: { displayQuestion?: string }) => true),
+    can: true, isAdmin: false, isExecutive: false, fetch: vi.fn(), push: vi.fn(), feedback: vi.fn(), crystal: vi.fn(), ask: vi.fn(async (_question: string, _key: string, _options?: { displayQuestion?: string }) => true),
     sessions: { s1: { name: 'Shared plan' }, s2: { name: 'Private title' } } as Record<string, any>,
 }));
 const el = vi.hoisted(() => (tag: string) => ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled }: any) => {
@@ -21,8 +21,8 @@ vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: el('button') }));
 vi.mock('@/components/StyledText', () => ({ Text: el('span') }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
-vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.can }) }));
-vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests', 'specialists', 'resources'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
+vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ canViewBriefings: state.can, isAdmin: state.isAdmin, isExecutive: state.isExecutive }) }));
+vi.mock('@/sync/apiLiaison', () => ({ INTEL_SOURCES: ['knowledge', 'briefingsRoutines', 'communityFeedback', 'sharedSessions', 'openWorkDigests', 'specialists', 'resources', 'memberSessions'], LIAISON_LIMITS: { intelQuery: 160 }, fetchExecutiveIntelligence: state.fetch }));
 vi.mock('@/sync/storage', () => ({ storage: { getState: () => ({ sessions: state.sessions, settings: { lockedSessionIds: ['s2'] } }) } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('@/utils/lmc/briefingsViewModel', () => ({ formatIssueNumber: (number: string) => `No.${number}` }));
@@ -69,6 +69,8 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     state.can = true;
+    state.isAdmin = false;
+    state.isExecutive = false;
     state.fetch.mockReset().mockResolvedValue(response);
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -182,5 +184,70 @@ describe('ExecutiveIntelPanel', () => {
         const text = composeIntelAsk('', groups);
         expect(text.startsWith('askLatest\n')).toBe(true);
         expect(text.length).toBeLessThan(6_200);
+    });
+});
+
+describe('member sessions of people and digital staff', () => {
+    const base = { ownerName: 'Bo', department: 'Ops', project: null, summary: '', active: true, updatedAt: 1 };
+    const members = { ...response, sources: { ...response.sources, memberSessions: { label: '', items: [
+        { ...base, sessionId: 's1', accountId: 'a', title: 'Plan the week', identityKind: 'human' },
+        { ...base, sessionId: 'far', accountId: 'b', title: 'Nightly checks', identityKind: 'specialist', specialistId: 'sp_1', badgeNumber: 7, ownerDisplayName: 'Ada' },
+    ] } } };
+
+    it('is offered only to those the server answers', async () => {
+        await render();
+        expect($('intel-source-memberSessions')).toBeNull();
+        state.isExecutive = true;
+        await act(async () => root.unmount());
+        root = createRoot(host);
+        await render();
+        expect($('intel-source-memberSessions')).toBeTruthy();
+    });
+
+    it('asks again for people or staff alone, and tags the staff with who answers for them', async () => {
+        state.isAdmin = true;
+        state.fetch.mockResolvedValue(members);
+        await render();
+        expect($('intel-identity')).toBeNull();
+        await press('intel-source-memberSessions');
+        await vi.waitFor(() => expect($('intel-row-far')).toBeTruthy());
+        expect($('intel-row-far')!.textContent).toContain('AI · NO.0007');
+        expect($('intel-row-far')!.textContent).toContain('owner:Ada');
+        expect($('intel-row-s1')!.textContent).not.toContain('AI ·');
+        await press('intel-identity-specialist');
+        expect(state.fetch.mock.lastCall![0]).toEqual({ q: '', sources: ['memberSessions'], limit: 20, identityFilter: 'specialist' });
+        await press('intel-identity-human');
+        expect(state.fetch.mock.lastCall![0].identityFilter).toBe('human');
+    });
+
+    it('takes an answer without that source as it is', () => {
+        expect(intelGroups(response, () => null, 1).some((group) => group.source === 'memberSessions')).toBe(false);
+    });
+
+    it('forgets the choice and every answer the moment the role is lost', async () => {
+        state.isExecutive = true;
+        state.fetch.mockResolvedValue(members);
+        await render();
+        await press('intel-source-memberSessions');
+        await vi.waitFor(() => expect($('intel-row-far')).toBeTruthy());
+        await press('intel-identity-specialist');
+        state.isExecutive = false;
+        state.fetch.mockClear();
+        await act(async () => { root.render(React.createElement(ExecutiveIntelPanel, { width: 1201, ask: state.ask, pending: null })); });
+        for (const id of ['intel-source-memberSessions', 'intel-identity', 'intel-row-far', 'intel-results']) expect($(id)).toBeNull();
+        expect($('intel-source-all')!.dataset.checked).toBe('true');
+        // Should a server still send them with everything else, they are not shown either.
+        await type('plan');
+        await wait(1000);
+        expect(state.fetch.mock.calls.every(([options]) => !options.sources && !options.identityFilter)).toBe(true);
+        expect([$('intel-group-knowledge') !== null, $('intel-group-memberSessions')]).toEqual([true, null]);
+        // Given the role again, it is asked afresh rather than taken from memory.
+        state.isExecutive = true;
+        await act(async () => { root.render(React.createElement(ExecutiveIntelPanel, { width: 1200, ask: state.ask, pending: null })); });
+        expect($('intel-source-all')!.dataset.checked).toBe('true');
+        state.fetch.mockClear();
+        await press('intel-source-memberSessions');
+        expect(state.fetch).toHaveBeenCalledTimes(1);
+        expect($('intel-identity-all')!.dataset.checked).toBe('true');
     });
 });

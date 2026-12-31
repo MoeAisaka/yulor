@@ -1,7 +1,7 @@
 import { vi, describe, expect, it } from 'vitest';
 vi.mock('@/sync/persistence', () => ({ loadSettings: () => ({ settings: {} }) }));
 import type { Session } from '@/sync/storageTypes';
-import { partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups } from './accountSessionGroups';
+import { filterAccountGroupsByIdentity, partitionSessionsByAccount, shouldUseMemberSessionsFolder, summarizeAccountSessionGroups } from './accountSessionGroups';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
     return {
@@ -27,6 +27,7 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
         ownerAccountId: overrides.ownerAccountId,
         shared: overrides.shared,
         accessActions: overrides.accessActions,
+        ...(overrides.identityKind ? { identityKind: overrides.identityKind, specialistId: overrides.specialistId, badgeNumber: overrides.badgeNumber, specialistAvatarUrl: overrides.specialistAvatarUrl, ownerDisplayName: overrides.ownerDisplayName } : {}),
     };
 }
 
@@ -322,6 +323,8 @@ describe('partitionSessionsByAccount', () => {
 
         expect(summarizeAccountSessionGroups(res.accountGroups)).toEqual({
             memberCount: 2,
+            humanCount: 2,
+            specialistCount: 0,
             activeCount: 2,
             archivedCount: 1,
             attentionCount: 1,
@@ -355,5 +358,33 @@ describe('partitionSessionsByAccount', () => {
             isArchived: () => false,
         });
         expect(res.ownRest.map((s) => s.id)).toEqual(['qa-used']);
+    });
+
+    describe('digital staff', () => {
+        const run = { path: '/w', host: 'h', specialist: { specialistId: 'sp_1', runId: 'r1' } } as any;
+        const staff = (id: string, extra: Partial<Session> = {}) => makeSession({ id, shared: true, ownerAccountId: 'svc', accessActions: ['read'], metadata: run, identityKind: 'specialist', specialistId: 'sp_1', badgeNumber: 7, specialistAvatarUrl: '/a.png', ownerDisplayName: 'Alice', ...extra });
+        const human = makeSession({ id: 'h1', shared: true, ownerAccountId: 'm1', accessActions: ['read'], identityKind: 'human' });
+        const split = (sessions: Session[], extra = {}) => partitionSessionsByAccount({ sessions, isAdmin: true, groupByAccount: true, currentAccountId: 'admin', outboundGrantsBySessionId: {}, memberNameById, unknownAccountLabel: 'Other account', splitHubs: false, showSpecialists: true, ...extra });
+
+        it('stands in its own group after the people, with its badge, owner and name', () => {
+            const { accountGroups, ownRest } = split([staff('s1'), staff('s2'), human], { specialistNameById: { sp_1: 'Ada' } });
+            expect(ownRest).toEqual([]);
+            expect(accountGroups.map(({ accountName, identityKind, sessions }) => [accountName, identityKind, sessions.length])).toEqual([['alice', undefined, 1], ['Ada', 'specialist', 2]]);
+            expect(accountGroups[1]).toMatchObject({ specialistId: 'sp_1', badgeNumber: 7, specialistAvatarUrl: '/a.png', ownerDisplayName: 'Alice' });
+            expect(split([staff('s1')]).accountGroups[0].accountName).toBe('AI · NO.0007');
+            expect(summarizeAccountSessionGroups(accountGroups)).toMatchObject({ memberCount: 2, humanCount: 1, specialistCount: 1 });
+            expect(['all', 'human', 'specialist'].map((filter) => filterAccountGroupsByIdentity(accountGroups, filter as any).map((group) => group.accountName))).toEqual([['alice', 'Ada'], ['alice'], ['Ada']]);
+            expect(shouldUseMemberSessionsFolder(false, accountGroups)).toBe(true);
+        });
+
+        it('never lands among a person’s own chats, even where it runs under their account', () => {
+            const hosted = split([staff('s1', { shared: false, ownerAccountId: 'admin' })]);
+            expect([hosted.ownRest.length, hosted.accountGroups[0].identityKind]).toEqual([0, 'specialist']);
+        });
+
+        it('stays out of sight for everyone else, and on a server that does not say whose it is', () => {
+            expect(split([staff('s1'), human], { showSpecialists: false }).accountGroups.map((group) => group.accountName)).toEqual(['alice']);
+            expect(split([makeSession({ id: 'old', shared: true, ownerAccountId: 'svc', metadata: run })]).accountGroups).toEqual([]);
+        });
     });
 });

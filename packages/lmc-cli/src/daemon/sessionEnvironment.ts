@@ -48,6 +48,7 @@ export const SESSION_SCOPED_ENV_KEYS = [
     'LMC_SPECIALIST_CHILD_WORKER',
     'LMC_SPECIALIST_RUN_ID',
     'LMC_SPECIALIST_PERMISSION_MODE',
+    'LMC_SPECIALIST_ISOLATED',
     'LMC_SPECIALIST_ALLOWED_ITEMS',
     'CODEX_THREAD_ID',
     // launchd exports this to the job it starts and every descendant inherits

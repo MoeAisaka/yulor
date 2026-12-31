@@ -1,4 +1,4 @@
-import type { DigitalSpecialist, SpecialistBusinessLine, SpecialistMemoryScope, SpecialistShareTier } from '@/sync/apiSpecialists';
+import type { DigitalSpecialist, SpecialistBusinessLine, SpecialistMemoryScope, SpecialistPermissionMode, SpecialistShareTier } from '@/sync/apiSpecialists';
 import { t } from '@/text';
 
 export function businessLineLabel(line: SpecialistBusinessLine): string {
@@ -22,6 +22,14 @@ export function memoryScopeLabel(scope: SpecialistMemoryScope): string {
         case 'public_shared_only': return t('lmc.specialists.memoryPublic');
         case 'department_readonly': return t('lmc.specialists.memoryDepartment');
         default: return t('lmc.specialists.memoryPersonal');
+    }
+}
+
+export function permissionLabel(mode: SpecialistPermissionMode): string {
+    switch (mode) {
+        case 'yolo': return t('lmc.specialists.permissionYolo');
+        case 'read-only': return t('lmc.specialists.permissionReadOnly');
+        default: return t('lmc.specialists.permissionDefault');
     }
 }
 

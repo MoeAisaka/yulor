@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { existsSync, readFileSync, lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { mkdir, writeFile, unlink } from 'node:fs/promises';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { SharedRuntimeSchema, type SharedRuntime } from 'lmc-wire';
 import { configuration } from '@/configuration';
 import type { Credentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
+import { specialistWorkspace } from './specialistWorkspace';
 import { isInsideRoot, listSharedAccountProjects, resolveSharedAccountWorkspacePaths } from './sharedAccountWorkspace';
 import {
     formatConcurrencyLimitError,
@@ -53,7 +55,12 @@ export function getSharedRuntime(): SharedRuntime | null {
     try {
         const stat = lstatSync(path);
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
-        runtime = SharedRuntimeSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+        runtime = SharedRuntimeSchema.extend({ managedDirectory: z.string().min(1).max(2048).optional() }).parse(JSON.parse(readFileSync(path, 'utf8')));
+        if (runtime.specialistService && runtime.project) {
+            const workspace = specialistWorkspace(runtime, configuration.lmcHomeDir);
+            if (realpathSync(workspace.projectDir) !== realpathSync(process.cwd())) throw new Error();
+            process.env.LMC_SPECIALIST_ISOLATED = '1';
+        }
     } catch { invalidRuntime = true; throw new Error('共享会话启动身份无效，未使用设备拥有者的 LMC 登录'); }
     finally { try { unlinkSync(path); } catch { /* Parent also cleans up. */ } }
     return runtime;

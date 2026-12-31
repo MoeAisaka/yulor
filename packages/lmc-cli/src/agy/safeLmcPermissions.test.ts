@@ -162,6 +162,27 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         }
     });
 
+    it('autonomous mode allows local work and delivery but cannot bypass MCP governance', () => {
+        const opts = { mode: 'yolo' as const, allowedServers: new Set(['docs']), readOnlyNmem: true };
+        const ask = (server: string, name: string) => isSpecialistAuthorizedPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: server, ToolName: name, Arguments: {} } },
+        }, opts);
+        for (const name of ['read_file', 'write_file', 'edit_file', 'run_command', 'update_steps']) {
+            expect(isSpecialistAuthorizedPermissionRequest({ toolCall: { name } }, opts)).toBe(true);
+        }
+        expect(ask('lmc', 'publish_file')).toBe(true);
+        expect(ask('lmc', 'resource_hub_sync')).toBe(true);
+        expect(ask('lmc', 'admin_manage_members')).toBe(false);
+        expect(ask('lmc', 'submit_plan')).toBe(false);
+        expect(ask('unlisted', 'read_docs')).toBe(false);
+        expect(ask('docs', 'read_docs')).toBe(true);
+        expect(ask('nowledge-mem', 'memory_search')).toBe(true);
+        expect(ask('nowledge-mem', 'memory_add')).toBe(false);
+        expect(ask('nowledge-mem', 'memory_delete')).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({ toolCall: { name: 'call_mcp_tool' } }, opts)).toBe(false);
+        expect(isSpecialistAuthorizedPermissionRequest({ toolCall: { name: 'mcp__lmc__admin_manage_members' } }, opts)).toBe(false);
+    });
+
     it('only authorizes specialist memory_add when the managed route and writable grant both match', () => {
         const ask = (tool: string, readOnlyNmem: boolean, writableNmem: boolean) => isSpecialistAuthorizedPermissionRequest({
             toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'nowledge-mem', ToolName: tool, Arguments: {} } },

@@ -7,7 +7,8 @@ import { sync } from './sync';
 export const SPECIALIST_ICONS = ['analytics', 'shield', 'code', 'document', 'radar', 'sparkles', 'rocket', 'megaphone', 'layers', 'pulse'] as const;
 export type SpecialistIcon = (typeof SPECIALIST_ICONS)[number];
 /** Specialists run unattended, so the wider permission modes are not on offer. */
-export const SPECIALIST_PERMISSION_MODES = ['default', 'read-only'] as const;
+/** `yolo` works without asking; only an administrator gives it, and only to an exclusive specialist. */
+export const SPECIALIST_PERMISSION_MODES = ['default', 'read-only', 'yolo'] as const;
 export type SpecialistPermissionMode = (typeof SPECIALIST_PERMISSION_MODES)[number];
 export const SPECIALIST_AGENTS = ['agy', 'claude', 'codex'] as const;
 export type SpecialistAgent = (typeof SPECIALIST_AGENTS)[number];
@@ -143,6 +144,9 @@ export interface DigitalSpecialist {
     icon: SpecialistIcon;
     avatarFile?: string | null;
     avatarUrl?: string | null;
+    /** The 3:4 picture on the front of its full badge. Small portraits stay with the avatar. */
+    posterFile?: string | null;
+    posterUrl?: string | null;
     /** The dedicated account its work runs under, apart from every person's. */
     serviceAccountId?: string | null;
     enabled: boolean;
@@ -182,6 +186,9 @@ export interface LiveReadingRoomSpecialist {
     icon: SpecialistIcon;
     avatarFile?: string | null;
     avatarUrl?: string | null;
+    /** The 3:4 picture on the front of its full badge. Small portraits stay with the avatar. */
+    posterFile?: string | null;
+    posterUrl?: string | null;
     status: 'active' | 'scheduled' | 'needs_approval' | 'standby';
     runs7d: number;
     completed7d: number;
@@ -247,6 +254,7 @@ export interface SpecialistInput {
     memoryScope?: SpecialistMemoryScope;
     icon: SpecialistIcon;
     avatarFile?: string | null;
+    posterFile?: string | null;
     enabled: boolean;
     isHrSpecialist?: boolean;
     ownerAccountId?: string;
@@ -274,6 +282,7 @@ export interface SpecialistMemberInput {
     shareTier: SpecialistShareTier;
     icon: SpecialistIcon;
     avatarFile?: string | null;
+    posterFile?: string | null;
     enabled: boolean;
     approverAccountIds: string[];
     execution: Omit<SpecialistExecutionInput, 'directory' | 'allowChildWorkers'> & { directory?: string };

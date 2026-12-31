@@ -1,4 +1,5 @@
 import { isPlatformRestarting, resetPlatformConnection } from './platformNotice';
+import { isPlainToolDecision } from './plainToolDecision';
 import { getV21036Copy } from '@/utils/lmc/v21036Copy';
 import {
     isLongGitWorkflowRpc,
@@ -376,7 +377,9 @@ class ApiSocket {
             const action = requestedResourceAction === 'open-host'
                 ? 'send'
                 : (SHARED_METHOD_ACTION[method] ?? null);
-            if (!action || !sharedSession.accessActions?.includes(action)) throw new Error(t('lmc.sharing.sharedActionUnauthorized'));
+            // One yes or no on a tool may be allowed on its own; the server checks it again.
+            const mayDecideTool = method === 'permission' && sharedSession.canApproveTools === true && isPlainToolDecision(params);
+            if (!action || (!mayDecideTool && !sharedSession.accessActions?.includes(action))) throw new Error(t('lmc.sharing.sharedActionUnauthorized'));
             const response = await this.request(`/v1/lmc/sessions/${encodeURIComponent(sessionId)}/action`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(40000),
                 body: JSON.stringify({ method, params: await sessionEncryption.encryptRaw(params) }),

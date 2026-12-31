@@ -1309,6 +1309,15 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         expect(free.posted[0].record.meta.effort).toBe('high');
     });
 
+    it('/staff is a DM-only roster and never dispatches a task', async () => {
+        const w = world();
+        const sender = w.member('staff001');
+        w.backend.listStaff = async accountId => accountId === sender.accountId ? '#7 Guide · Support' : '';
+        await w.turn(dm('/staff'));
+        expect(w.replies().pop()).toContain('#7 Guide');
+        expect(isDmOnlyCommand('/staff')).toBe(true);
+    });
+
     it('/sessions lists the sender\'s own recent sessions, running and ended', async () => {
         const w = world();
         const sender = w.member('staff001');
@@ -1349,7 +1358,7 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         await w.turn(group('/effort high'));
         expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
         w.advance(31_000);
-        for (const command of ['/sessions', '/switch', '/use 1', '/model', '/model neon']) {
+        for (const command of ['/staff', '/sessions', '/switch', '/use 1', '/model', '/model neon']) {
             await w.turn(group(command));
             expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
             w.advance(31_000);

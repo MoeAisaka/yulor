@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     buildMissionOwnerLinuxSandboxArgs,
     buildSharedLinuxSandboxArgs,
@@ -85,6 +85,26 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         expect(resolveSharedLinuxSandboxMode({ LMC_SHARED_LINUX_SANDBOX: 'off' })).toBe('off');
         expect(resolveSharedLinuxSandboxMode({ LMC_SHARED_LINUX_SANDBOX: 'bwrap' })).toBe('bwrap');
         expect(resolveSharedLinuxSandboxMode({})).toBe('auto');
+    });
+
+    it('keeps an admin-managed public yolo specialist inside its directory and masks home and siblings', () => {
+        const home = '/home/host';
+        const parent = '/data/specialists';
+        const cwd = parent + '/designer';
+        const root = '/data/shared-users/service';
+        const fsProbe = createVirtualFs([home, home + '/.ssh', parent, cwd, '/data/shared-users', root]);
+        vi.stubEnv('LMC_SPECIALIST_ISOLATED', '1');
+        try {
+            const args = buildSharedLinuxSandboxArgs('/usr/bin/agent', [], {
+                platform: 'linux', cwd, hostHomeDir: home, lmcHomeDir: home + '/.lmc', fsProbe,
+                env: { LMC_SHARED_USER_ROOT: root, LMC_SHARED_WORKSPACE_ROOT: cwd },
+            })?.join(' ');
+            expect(args).toContain('--unshare-pid');
+            expect(args).toContain('--tmpfs ' + home);
+            expect(args).toContain('--tmpfs ' + parent);
+            expect(args).toContain('--bind ' + cwd + ' ' + cwd);
+            expect(args).not.toContain(home + '/.ssh');
+        } finally { vi.unstubAllEnvs(); }
     });
 
     it('masks hostHome and sibling shared-users, enables --unshare-pid, and exposes member workspace, profile, skills, and toolchains', () => {

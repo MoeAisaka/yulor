@@ -16,6 +16,7 @@ import { badgeCode, badgeLook, barcodePath, staffNumber } from '@/utils/lmc/cybe
 import { isWeb, print, useBriefingImage } from '../briefings/loungeTheme';
 import { MissionButton } from '../missionUi';
 import { YulorLogo } from '../YulorLogo';
+import { CyberBadgePoster, posterBadgeWidth } from './CyberBadgePoster';
 import type { BadgeTone, CyberBadge } from './cyberBadgeModel';
 
 const RADIUS = 22;
@@ -30,7 +31,7 @@ const LOOKS = Object.values(accentColors).map(({ light, dark }) => [mixHex(light
 const STAR = 'M12 0C12.8 7.5 16.5 11.2 24 12C16.5 12.8 12.8 16.5 12 24C11.2 16.5 7.5 12.8 0 12C7.5 11.2 11.2 7.5 12 0Z';
 
 /** The badge is an object of its own: the same card on any background, one for each colour mode. */
-function useBadgePalette() {
+export function useBadgePalette() {
     const { theme } = useUnistyles();
     const dark = Boolean(theme?.dark);
     const card = dark ? '#27272A' : '#FFFFFF';
@@ -229,6 +230,21 @@ export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDi
     const compact = height < 860;
     const availHeight = Math.max(0, height - 28);
     const maxModalHeight = availHeight > 0 ? availHeight : height;
+    const palette = useBadgePalette();
+    const poster = useBriefingImage(badge.posterUrl);
+    // A poster that cannot be shown leaves the classic print, never an empty card.
+    if (poster.state === 'loading' || poster.state === 'ready') {
+        const posterWidth = posterBadgeWidth(cardWidth, maxModalHeight);
+        return (
+            <View
+                testID="cyber-badge-dialog"
+                {...(isWeb ? { role: 'dialog', 'aria-label': t('lmc.staffBadge.title'), dataSet: { lmcDialog: 'true' } } : {})}
+                style={{ width: posterWidth, alignItems: 'center' }}
+            >
+                <CyberBadgePoster badge={badge} src={poster.src} width={posterWidth} palette={palette} action={action} onClose={onClose} />
+            </View>
+        );
+    }
     return (
         <View
             testID="cyber-badge-dialog"

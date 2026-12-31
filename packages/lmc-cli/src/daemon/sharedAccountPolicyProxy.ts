@@ -2564,6 +2564,11 @@ export async function startSharedAccountPolicyRuntime(
             mkdirSync(effectiveUserRoot, { recursive: true, mode: 0o700 });
         }
         userRoot = effectiveUserRoot;
+        if (process.env.LMC_SPECIALIST_ISOLATED === '1'
+            && (!specialistServiceOnly || !opts.workspaceDir || (!isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
+                && resolve(opts.workspaceDir) !== process.cwd()))) {
+            throw new Error('Invalid isolated specialist workspace');
+        }
         if (opts.workspaceDir) {
             env.LMC_SHARED_WORKSPACE_ROOT = isInsideRoot(opts.workspaceDir, wsPaths.userRoot)
                 ? wsPaths.userRoot
@@ -2583,6 +2588,7 @@ export async function startSharedAccountPolicyRuntime(
             portRange = toolchain.portRange;
             Object.assign(env, toolchain.env);
         } catch (toolchainErr) {
+            if (process.env.LMC_SPECIALIST_ISOLATED === '1') throw toolchainErr;
             logger.debug('[sharedAccountPolicyProxy] Failed to prepare isolated toolchain environment:', toolchainErr);
         }
 
@@ -2645,7 +2651,7 @@ export async function startSharedAccountPolicyRuntime(
 
         // Sync clean all-member global rules + AI personalization + LAN devices + Pinned Contexts + Marketplace catalog digest to `<effectiveUserRoot>/AGENTS.md` and `CLAUDE.md`.
         const extraWorkspaceAgents =
-            !quickAskOnly
+            !quickAskOnly && !specialistServiceOnly
             && opts.workspaceDir
             && resolve(opts.workspaceDir) !== hostHomeDir
             && !isInsideRoot(opts.workspaceDir, wsPaths.userRoot)

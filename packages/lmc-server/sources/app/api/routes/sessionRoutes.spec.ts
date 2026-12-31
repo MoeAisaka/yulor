@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Fastify } from "../types";
 
 type MockSessionRow = {
+    tag?: string;
     id: string;
     accountId: string;
     seq: number;
@@ -79,6 +80,10 @@ const { state, dbMock, resetState } = vi.hoisted(() => {
     };
 
     const dbMock = {
+        account: {
+            findUnique: vi.fn(async () => ({ enabled: true, role: 'executive' })),
+            findMany: vi.fn(async () => [{ id: 'boss', role: 'admin' }, { id: 'owner', role: 'member' }, { id: 'sender', role: 'member' }]),
+        },
         lmcResourcePolicy: {
             findMany: vi.fn(async ({ where }: any) => {
                 const targetAccount = where?.grants?.some?.accountId;
@@ -119,6 +124,7 @@ vi.mock("@/app/session/sessionDelete", () => ({
 }));
 
 import { sessionRoutes } from "./sessionRoutes";
+import { specialistStore } from "@/lmc/specialists/store";
 
 function makeSession(id: string, accountId: string, updatedAtMs: number, active = false): MockSessionRow {
     const t = new Date(updatedAtMs);
@@ -175,6 +181,26 @@ describe("GET /v1/sessions split-pool & delta sync", () => {
 
     afterEach(async () => {
         await app.close();
+    });
+
+    it('filters service session grants before returning IDs or keys to executives and co-admins', async () => {
+        const snapshot = vi.spyOn(specialistStore, 'readSnapshot').mockReturnValue({
+            specialists: [{ id: 'spec', serviceAccountId: 'svc', ownerAccountId: 'owner', approverAccountIds: [], audience: { mode: 'all' } }],
+            runs: ['boss', 'sender'].map(id => ({ id, specialistId: 'spec', sessionId: id, triggeredByAccountId: id })),
+        } as any);
+        try {
+            for (const id of ['boss', 'sender', 'missing', 'mismatch']) {
+                state.sessions.push({ ...makeSession(id, 'svc', 123), tag: 'specialist:' + (id === 'mismatch' ? 'sender' : id) });
+                state.policies.push(makeGrant(id, 'svc', state.userId, 123));
+            }
+            for (const role of ['executive', 'co_admin', 'admin']) {
+                dbMock.account.findUnique.mockResolvedValue({ enabled: true, role });
+                const body = (await app.inject({ method: 'GET', url: '/v1/sessions' })).json();
+                const expected = role === 'admin' ? ['boss', 'mismatch', 'missing', 'sender'] : role === 'executive' ? ['sender'] : [];
+                expect(body.sharedSessionIds.sort()).toEqual(expected);
+                expect(body.sessions.map((r: MockSessionRow) => r.id).sort()).toEqual(expected);
+            }
+        } finally { snapshot.mockRestore(); }
     });
 
     it("keeps shared member sessions isolated from own session volume and loads grants once", async () => {

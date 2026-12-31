@@ -1,4 +1,8 @@
 import { DashboardCard, DashboardChevron, useSlidingPill } from '@/components/usage/DashboardCard';
+import { IdentityBreakdownCard } from './IdentityBreakdownCard';
+import { IdentityFilterPills } from '@/components/lmc/IdentityControls';
+import type { IdentityFilter } from '@/utils/lmc/accountIdentity';
+import type { IdentityBreakdown } from '@/utils/lmc/identityBreakdown';
 import { SmoothCollapsible } from '@/components/lmc/SmoothCollapsible';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
@@ -442,6 +446,10 @@ export type UsageDashboardProps = UsageAnalyticsState & {
     dispatchRange?: { start: number; end: number };
     dispatchState?: MachineDispatchState;
     refreshTick?: number;
+    /** Everyone, people or digital staff. The switch is there only when the server tells them apart. */
+    identityFilter?: IdentityFilter;
+    onIdentityFilter?: (next: IdentityFilter) => void;
+    identityBreakdown?: IdentityBreakdown | null;
 };
 
 export function UsageDashboard(props: UsageDashboardProps) {
@@ -755,6 +763,9 @@ export function UsageDashboard(props: UsageDashboardProps) {
                         ))}
                     </SmoothCollapsible>
                 )}
+
+                {props.onIdentityFilter && <IdentityFilterPills testID="usage-identity-filter" value={props.identityFilter ?? 'all'} onChange={props.onIdentityFilter} />}
+                {props.identityBreakdown && (activeTab === 'overview' || activeTab === 'members') && <IdentityBreakdownCard breakdown={props.identityBreakdown} />}
 
                 {sessionId && (
                     <View style={styles.row}>

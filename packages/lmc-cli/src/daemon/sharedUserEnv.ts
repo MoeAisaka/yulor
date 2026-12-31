@@ -1833,6 +1833,16 @@ export function syncSharedUserRulesFiles(opts: {
         ? opts.marketplaceCatalogBlock.trim()
         : '';
 
+    const isInsideGitWorktree = (filePath: string): boolean => {
+        let dir = resolve(dirname(filePath));
+        while (true) {
+            if (existsSync(join(dir, '.git'))) return true;
+            const parent = dirname(dir);
+            if (parent === dir) return false;
+            dir = parent;
+        }
+    };
+
     const updateUserOwnedDoc = (
         filePath: string,
         title: string,
@@ -1840,6 +1850,9 @@ export function syncSharedUserRulesFiles(opts: {
         includePinned = includePersonalBlocks,
         includeCatalog = includePersonalBlocks,
     ) => {
+        // A personal specialist may run directly at a repo root, subdirectory, or linked worktree.
+        // Provider rules still sync below, but repository instructions belong to Git.
+        if (isInsideGitWorktree(filePath)) return;
         mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
         const existingContent = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
         let content = existingContent ?? '';
@@ -1906,6 +1919,7 @@ export function syncSharedUserRulesFiles(opts: {
 
     if (opts.extraManagedTargets && opts.extraManagedTargets.length > 0) {
         for (const target of opts.extraManagedTargets) {
+            if (isInsideGitWorktree(target)) continue;
             const hasAgyPinnedPlugin =
                 dirname(target).endsWith('.gemini')
                 && existsSync(join(dirname(target), 'config', 'plugins', 'yulor-pinned-contexts', 'plugin.json'));

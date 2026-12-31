@@ -776,6 +776,10 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
             querySharedKnowledge: async () => new Promise(() => {
                 // Intentionally hangs to prove timeout guard never stalls Quick Ask!
             }),
+            specialistMetrics: async visible => ({
+                activeSpecialists: visible.length, runs7d: visible.reduce((sum, item) => sum + item.runs7d, 0),
+                completed7d: 10, failed7d: 0, tokens7d: 100, cost7d: 1,
+            }),
             listLiveSpecialists: (viewer) => [
                 {
                     id: 'sp1',
@@ -887,9 +891,13 @@ describe('lmc briefings executive lounge & magazine shelf API', () => {
         // Reading Room overview ALSO filters exclusive specialists per viewer ACL
         const execOverview = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer exec1' } });
         expect(execOverview.statusCode).toBe(200);
+        expect(execOverview.json().specialistMetrics).toEqual({
+            activeSpecialists: 1, runs7d: 10, completed7d: 10, failed7d: 0, tokens7d: 100, cost7d: 1,
+        });
         expect((execOverview.json().liveSpecialists as Array<{ id: string }>).map((s) => s.id)).toEqual(['sp1']);
         const adminOverview = await app.inject({ method: 'GET', url: '/v1/lmc/briefings/overview', headers: { authorization: 'Bearer admin1' } });
         expect(adminOverview.statusCode).toBe(200);
+        expect(adminOverview.json().specialistMetrics.activeSpecialists).toBe(2);
         expect((adminOverview.json().liveSpecialists as Array<{ id: string }>).map((s) => s.id)).toEqual(['sp1', 'sp-exc']);
         // Prompt-injection closing tag inside untrusted text must be stripped (only 1 real closing tag exists).
         expect((execJson.prompt.match(/<\/lounge-evidence>/g) || []).length).toBe(1);

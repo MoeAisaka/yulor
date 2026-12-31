@@ -344,3 +344,37 @@ describe('TeamUserAnalyticsSection compute pools', () => {
         vi.unstubAllGlobals();
     });
 });
+
+describe('TeamUserAnalyticsSection people and digital staff', () => {
+    const draw = async (users: unknown[]) => {
+        fetchTeamUsageBreakdownMock.mockResolvedValueOnce({ users, range: { start: 1, end: 2 }, generatedAt: 2 });
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(TeamUserAnalyticsSection, { range: { start: 1, end: 2 } as any, refreshTick: 1 }));
+            await Promise.resolve();
+        });
+        return tree;
+    };
+
+    it('tags the staff, names who answers for them, and counts them apart from people', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const tree = await draw([
+            makeUserRow({ accountId: 'ada', username: 'ada', identityKind: 'human' }),
+            makeUserRow({ accountId: 'bot', username: 'bot', identityKind: 'specialist', specialistId: 'sp_1', badgeNumber: 7, ownerDisplayName: 'Ada' }),
+        ]);
+        expect(tree.root.findByProps({ testID: 'team-member-specialist-bot' }).findByType('Text').children).toEqual(['AI · NO.0007']);
+        expect(tree.root.findAllByProps({ testID: 'team-member-specialist-ada' })).toHaveLength(0);
+        expect(tree.root.findAllByType('Text').some((node: any) => node.children.join('') === 'lmc.identity.owner')).toBe(true);
+        expect(tree.root.findByProps({ testID: 'team-usage-active-specialists' }).children.join('')).toBe('lmc.identity.specialists 1 · lmc.identity.humansOnly');
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('looks as before without identity fields', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const tree = await draw([makeUserRow({ accountId: 'ada', username: 'ada' })]);
+        for (const id of ['team-usage-active-specialists', 'team-member-specialist-ada']) expect(tree.root.findAllByProps({ testID: id })).toHaveLength(0);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});

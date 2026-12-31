@@ -1,4 +1,4 @@
-/** One search across the seven team sources an executive may read, with the results handed on to a chat. */
+/** One search across the eight team sources an executive may read, with the results handed on to a chat. */
 import * as React from 'react';
 import { ActivityIndicator, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -17,6 +17,8 @@ import { liveStatusLabel } from './liveSpecialists';
 import { LoungeButton, SectionHeading } from './loungeControls';
 import { isWeb, serif, useLoungePalette, webData, webStyle } from './loungeTheme';
 import type { ExecutiveAsk } from './useExecutiveAsk';
+import { IDENTITY_FILTERS, isSpecialistIdentity, specialistTag, type IdentityFilter } from '@/utils/lmc/accountIdentity';
+import { identityFilterLabel, specialistOwnerLine } from '@/utils/lmc/accountIdentityLabels';
 import { hubEntryUrl, openHubPathInNewTab } from '../resourceHub/native/hubNewTab';
 
 export type IntelFilter = 'all' | IntelSource;
@@ -38,14 +40,15 @@ export function intelSourceLabel(source: IntelSource): string {
         case 'openWorkDigests': return t('lmc.intel.openWorkDigests');
         case 'specialists': return t('lmc.specialists.tab');
         case 'resources': return t('lmc.hub.title');
+        case 'memberSessions': return t('lmc.identity.memberSessions');
     }
 }
 
 const line = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
 
-/** The seven differently shaped answers as one kind of row. Sources with nothing to show are left out. */
+/** The eight differently shaped answers as one kind of row. Sources with nothing to show are left out. */
 export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id: string) => string | null, now: number): IntelGroup[] {
-    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists, resources } = response.sources;
+    const { knowledge, briefingsRoutines, communityFeedback, sharedSessions, openWorkDigests, specialists, resources, memberSessions } = response.sources;
     const ago = (at: number | null) => (at ? formatRelativeShort(at, now) : null);
     const rows: Record<IntelSource, IntelRow[]> = {
         knowledge: (knowledge?.items ?? []).map((item): IntelRow => (item.kind === 'crystal' ? {
@@ -84,6 +87,15 @@ export function intelGroups(response: ExecutiveIntelResponse, sessionTitle: (id:
             key: item.id, title: item.name, detail: item.conclusion || item.description || null,
             meta: line(item.project, item.type, item.ownerName, ago(item.updatedAt)), open: { kind: 'resource', id: item.id },
         })),
+        memberSessions: (memberSessions?.items ?? []).map((item): IntelRow => {
+            const staff = isSpecialistIdentity(item);
+            return {
+                key: item.sessionId, tag: staff ? specialistTag(item, item.accountId) : undefined, title: item.title, detail: item.summary || null,
+                meta: line(item.ownerName, staff && specialistOwnerLine(item), item.department, item.project, item.active && t('lmc.liaison.online'), ago(item.updatedAt)),
+                // Reading about a session is not being let into it; only one this device already holds can be opened.
+                open: sessionTitle(item.sessionId) ? { kind: 'session', id: item.sessionId } : null,
+            };
+        }),
     };
     return INTEL_SOURCES.map((source) => ({ source, rows: rows[source] })).filter((group) => group.rows.length > 0);
 }
@@ -130,7 +142,13 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
     const router = useRouter();
     const wide = width >= 860;
     const [query, setQuery] = React.useState('');
-    const [filter, setFilter] = React.useState<IntelFilter>('all');
+    const [picked, setFilter] = React.useState<IntelFilter>('all');
+    const account = useCurrentLmcAccount();
+    const [identity, setIdentity] = React.useState<IdentityFilter>('all');
+    /** The server refuses this source to everyone else, so it is not offered to them. */
+    const mayReadMembers = account.isAdmin || account.isExecutive;
+    const filter = picked === 'memberSessions' && !mayReadMembers ? 'all' : picked;
+    const sources = mayReadMembers ? INTEL_SOURCES : INTEL_SOURCES.filter((source) => source !== 'memberSessions');
     const [focused, setFocused] = React.useState(false);
     /** Set by Enter, a chip or a retry: that search does not wait for the pause. */
     const hurry = React.useRef(false);
@@ -142,7 +160,16 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
     const topic = query.trim();
     // With no words, one source still shows its latest; all of them at once wait for a question.
     const idle = topic === '' && filter === 'all';
-    const key = `${filter}\n${topic}`;
+    const identityFilter = filter === 'memberSessions' ? identity : 'all';
+    // Answers belong to the rights they were given under, so a change of role asks again.
+    const key = `${mayReadMembers ? 'members' : 'team'}:${filter}${identityFilter === 'all' ? '' : `:${identityFilter}`}\n${topic}`;
+    React.useEffect(() => {
+        if (mayReadMembers) return;
+        answers.current.clear();
+        setResult(null);
+        setIdentity('all');
+        setFilter((current) => (current === 'memberSessions' ? 'all' : current));
+    }, [mayReadMembers]);
     React.useEffect(() => {
         const delay = hurry.current ? 0 : SEARCH_DELAY_MS;
         hurry.current = false;
@@ -151,7 +178,7 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
         if (known) { setResult({ key, query: topic, response: known }); setFailure(null); return; }
         const request = new AbortController();
         const timer = setTimeout(() => {
-            fetchExecutiveIntelligence({ q: topic, ...(filter === 'all' ? { limit: PER_SOURCE } : { sources: [filter], limit: PER_SINGLE_SOURCE }) }, request.signal).then(
+            fetchExecutiveIntelligence({ q: topic, ...(filter === 'all' ? { limit: PER_SOURCE } : { sources: [filter], limit: PER_SINGLE_SOURCE, ...(identityFilter !== 'all' ? { identityFilter } : {}) }) }, request.signal).then(
                 (response) => {
                     if (request.signal.aborted) return;
                     if (answers.current.size > 30) answers.current.clear();
@@ -163,11 +190,11 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
             );
         }, delay);
         return () => { clearTimeout(timer); request.abort(); };
-    }, [key, idle, attempt, filter, topic]);
+    }, [key, idle, attempt, filter, identityFilter, topic]);
 
     const failed = failure?.key === key ? failure : null;
     const searching = !idle && result?.key !== key && !failed;
-    const groups = React.useMemo(() => (result ? intelGroups(result.response, titleOf, Date.now()) : []), [result]);
+    const groups = React.useMemo(() => (result ? intelGroups(result.response, titleOf, Date.now()).filter((group) => mayReadMembers || group.source !== 'memberSessions') : []), [result, mayReadMembers]);
     const shown = idle || failed ? [] : groups;
     const total = shown.reduce((sum, group) => sum + group.rows.length, 0);
 
@@ -214,25 +241,13 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
                     </View>
                 </View>
                 <View accessibilityRole="radiogroup" accessibilityLabel={t('lmc.intel.title')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    {(['all', ...INTEL_SOURCES] as const).map((source) => {
-                        const active = filter === source;
-                        const label = source === 'all' ? t('lmc.intel.all') : intelSourceLabel(source);
-                        return (
-                            <Pressable
-                                key={source}
-                                testID={`intel-source-${source}`}
-                                accessibilityRole="radio"
-                                accessibilityLabel={label}
-                                accessibilityState={{ checked: active }}
-                                aria-checked={active}
-                                onPress={() => { hurry.current = true; setFilter(source); }}
-                                style={({ pressed }) => ({ minHeight: 34, borderRadius: 17, paddingHorizontal: 14, justifyContent: 'center', borderWidth: 1, borderColor: active ? c.ink : c.line, backgroundColor: active ? c.ink : 'transparent', opacity: pressed ? 0.75 : 1 })}
-                            >
-                                <Text style={{ fontSize: 13, lineHeight: 18, color: active ? c.canvas : c.sub }}>{label}</Text>
-                            </Pressable>
-                        );
-                    })}
+                    {(['all', ...sources] as const).map((source) => <Choice key={source} testID={`intel-source-${source}`} label={source === 'all' ? t('lmc.intel.all') : intelSourceLabel(source)} active={filter === source} onPress={() => { hurry.current = true; setFilter(source); }} />)}
                 </View>
+                {filter === 'memberSessions' ? (
+                    <View testID="intel-identity" accessibilityRole="radiogroup" accessibilityLabel={t('lmc.identity.filter')} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        {IDENTITY_FILTERS.map((kind) => <Choice key={kind} testID={`intel-identity-${kind}`} label={identityFilterLabel(kind)} active={identity === kind} onPress={() => { hurry.current = true; setIdentity(kind); }} />)}
+                    </View>
+                ) : null}
             </View>
             {failed ? (
                 <View testID="intel-failed" style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
@@ -258,6 +273,23 @@ function IntelSearch({ width, ask, pending }: PanelProps) {
                 </View>
             ) : null}
         </View>
+    );
+}
+
+function Choice({ label, active, onPress, testID }: { label: string; active: boolean; onPress: () => void; testID: string }) {
+    const c = useLoungePalette();
+    return (
+        <Pressable
+            testID={testID}
+            accessibilityRole="radio"
+            accessibilityLabel={label}
+            accessibilityState={{ checked: active }}
+            aria-checked={active}
+            onPress={onPress}
+            style={({ pressed }) => ({ minHeight: 34, borderRadius: 17, paddingHorizontal: 14, justifyContent: 'center', borderWidth: 1, borderColor: active ? c.ink : c.line, backgroundColor: active ? c.ink : 'transparent', opacity: pressed ? 0.75 : 1 })}
+        >
+            <Text style={{ fontSize: 13, lineHeight: 18, color: active ? c.canvas : c.sub }}>{label}</Text>
+        </Pressable>
     );
 }
 

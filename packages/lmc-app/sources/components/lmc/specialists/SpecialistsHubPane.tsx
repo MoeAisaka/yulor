@@ -29,7 +29,7 @@ import { staffNumber } from '@/utils/lmc/cyberBadge';
 import { activeTriggers, arrangeRuns, exclusiveScopeSummary, matchesRunFilter, runStatusView, specialistErrorText, triggerIcon, triggerLabel, type RunFilter } from './specialistsModel';
 import { PublishReviewActions } from './PublishReviewActions';
 import { RosterFilters, useRosterFilters } from './RosterFilters';
-import { specialistShareTier } from './specialistLabels';
+import { permissionLabel, specialistShareTier } from './specialistLabels';
 import { SpecialistGovernanceCard } from './SpecialistGovernanceCard';
 import { BusinessLinePill, HrPill, ReviewPill, SamplePrompt, ShareTierPill, useDutyState } from './specialistPills';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -159,7 +159,7 @@ function RosterCard({ specialist, half, defaultTemplate, onRun, onLedger }: { sp
                 <Fact icon="person-circle-outline">{t('lmc.specialists.ownedBy', { name: specialist.ownerName })}</Fact>
                 {tier !== 'public' ? <Fact icon="lock-closed-outline">{exclusiveScopeSummary(specialist)}</Fact> : null}
                 <Fact icon="desktop-outline">{`${execution.machineName} · ${execution.agent}`}</Fact>
-                <Fact icon={execution.permissionMode === 'read-only' ? 'eye-outline' : 'create-outline'}>{execution.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnly') : `${t('lmc.specialists.permission')} · ${t('lmc.specialists.permissionDefault')}`}</Fact>
+                <Fact icon={execution.permissionMode === 'read-only' ? 'eye-outline' : execution.permissionMode === 'yolo' ? 'flash-outline' : 'create-outline'}>{execution.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnly') : `${t('lmc.specialists.permission')} · ${permissionLabel(execution.permissionMode)}`}</Fact>
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {triggers.map((kind) => (

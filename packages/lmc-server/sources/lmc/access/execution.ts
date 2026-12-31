@@ -1,3 +1,4 @@
+import { specialistToolApprover } from '../specialists/store';
 import type { Server } from 'socket.io';
 import type { Prisma } from '@/generated/client';
 import { multiAccountEnabled } from './features';
@@ -93,16 +94,20 @@ export async function requireCollaborationAgent(ownerId: string, sessionId: stri
         throw new AccessError(409, 'agent_upgrade_required', '请先连接支持多人协作的新版 Agent');
     }
 }
-export async function requireSessionAction(tx: Prisma.TransactionClient, actorId: string, sessionId: string, action: string) {
+export async function requireSessionAction(tx: Prisma.TransactionClient, actorId: string, sessionId: string, action: string, method?: string) {
     if (!multiAccountEnabled()) throw new AccessError(404, 'not_enabled', '多账号功能尚未启用');
     const [actor, session, policy] = await Promise.all([
-        tx.account.findUnique({ where: { id: actorId }, select: { enabled: true, username: true } }),
+        tx.account.findUnique({ where: { id: actorId }, select: { enabled: true, username: true, role: true } }),
         tx.session.findUnique({ where: { id: sessionId } }),
         tx.lmcResourcePolicy.findUnique({ where: { kind_resourceId: { kind: 'session', resourceId: sessionId } }, include: { grants: { where: { accountId: actorId } } } }),
     ]);
     if (!actor?.enabled || !session) throw new AccessError(404, 'not_found', '会话不存在或无权限');
     const grant = policy?.grants[0];
-    if (session.accountId !== actorId && (!policy || policy.ownerAccountId !== session.accountId || !grant?.keyEnvelope || !Array.isArray(grant.actions) || !grant.actions.includes('read') || !grant.actions.includes(action))) {
+    const toolApproval = action === 'approve' && method === 'permission' && session.tag?.startsWith('specialist:');
+    if (toolApproval && !specialistToolApprover(session, actorId, actor.role)) {
+        throw new AccessError(403, 'action_forbidden', '当前账号无权审批该数字员工的工具调用');
+    }
+    if (session.accountId !== actorId && (!policy || policy.ownerAccountId !== session.accountId || !grant?.keyEnvelope || !Array.isArray(grant.actions) || !grant.actions.includes('read') || (!toolApproval && !grant.actions.includes(action)))) {
         throw new AccessError(403, 'action_forbidden', '此操作未获授权或授权已撤销');
     }
     return { session, version: policy?.version ?? 0, actorName: actor.username ?? actorId };

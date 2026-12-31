@@ -352,7 +352,7 @@ export function InlineWorkerRunCard({
     const cardBorderColor = (() => {
         if (isWorking) return identity.accentBorder;
         if (statusMeta.kind === 'blocked') return theme.dark ? 'rgba(232,89,12,0.38)' : 'rgba(232,89,12,0.28)';
-        if (statusMeta.kind === 'failed' || statusMeta.kind === 'rework') return theme.dark ? 'rgba(248,113,113,0.38)' : 'rgba(220,38,38,0.26)';
+        if (statusMeta.kind === 'failed' || statusMeta.kind === 'rework') return `${resolveStopButtonRed(theme.dark)}${theme.dark ? '80' : '4D'}`;
         return theme.colors.divider;
     })();
 

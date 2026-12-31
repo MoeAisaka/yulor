@@ -131,7 +131,7 @@ export function sessionRoutes(app: Fastify) {
                 dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
                 projectId: v.projectId,
                 ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
                 lastMessage: null,
             })),
         });
@@ -178,7 +178,7 @@ export function sessionRoutes(app: Fastify) {
                 dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
                 projectId: v.projectId,
                 ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
             }))
         });
     });
@@ -234,6 +234,7 @@ export function sessionRoutes(app: Fastify) {
             select: {
                 accountId: true,
                 id: true,
+                tag: true,
                 seq: true,
                 createdAt: true,
                 updatedAt: true,
@@ -275,7 +276,7 @@ export function sessionRoutes(app: Fastify) {
                 dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
                 projectId: v.projectId,
                 ownerAccountId: v.ownerAccountId,
-                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions,
+                shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools,
             })),
             nextCursor,
             hasNext

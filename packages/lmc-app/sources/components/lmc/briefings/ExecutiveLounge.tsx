@@ -45,6 +45,7 @@ import { ExecutiveInsightsModal } from './ExecutiveInsightsModal';
 import { mergeFocusKpis } from './focusKpis';
 import { usageDepartmentOf } from './topologyModel';
 import { MemberUsageSummaryPanel } from './MemberUsageSummaryPanel';
+import { SpecialistMetricsCard, readSpecialistMetrics } from './SpecialistMetricsCard';
 import { EVERYONE, usageLink, type UsageFilter } from './usageSummaryModel';
 import { WeeklyTopicsStrip } from './WeeklyTopicsStrip';
 import { topicAsk } from './weeklyTopics';
@@ -249,6 +250,10 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
     const column = split ? Math.floor((width - COLUMN_GAP) / 2) : width;
     const asked = (question: string, about?: string, issue: BriefingIssue | null = latest) => composeBriefingAsk(question, issue, zh, about, knowledge !== null);
     const home = overview.executiveHome;
+    // Wherever this server puts them; none of the three means it does not know digital staff.
+    const staffMetrics = account.isAdmin || account.isExecutive
+        ? readSpecialistMetrics(overview.specialistMetrics) ?? readSpecialistMetrics(home?.specialistMetrics) ?? readSpecialistMetrics(home?.infraLedger?.topologySummary?.specialistMetrics)
+        : null;
     const insights = home && (home.efficiencySummary || home.leverageSummary) ? home : null;
     const focusKpis = mergeFocusKpis(latest?.kpis ?? [], home?.efficiencySummary, home?.leverageSummary, zh);
     const openInsights = insights ? () => { Modal.show({ component: ExecutiveInsightsModal, props: { config: insights }, blurBackdrop: true }); } : null;
@@ -460,6 +465,8 @@ export const ExecutiveLounge = React.memo(function ExecutiveLounge() {
                             void ask(asked(question, about), `topic-${topic.id}`, { displayQuestion: question, issueId: latest.id, focusKind: 'issue' });
                         }} />
                 ) : null}
+
+                {staffMetrics ? <SpecialistMetricsCard metrics={staffMetrics} width={width} /> : null}
 
                 {home && hasInfra(home) ? (
                     <ExecutiveInsightsBand

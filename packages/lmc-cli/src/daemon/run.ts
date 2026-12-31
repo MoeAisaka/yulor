@@ -10,6 +10,8 @@ import { startAiTraffic } from './aiTraffic';
 import { startEgressHealth } from './egressHealth';
 import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
+import { specialistWorkspace, supportsSpecialistIsolation } from './specialistWorkspace';
+import { retireUnconfirmedSpecialist, SpecialistIsolationJournal } from './specialistIsolationJournal';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { killProcessTreeAsync, reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
 import { getActiveSharedAccountIds, getInFlightSharedSessionCount, unregisterActiveSharedSession } from './sharedRuntime';
@@ -369,6 +371,13 @@ export async function startDaemon(): Promise<void> {
 
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
+    const isolationJournal = new SpecialistIsolationJournal(configuration.lmcHomeDir);
+    const adoptWrapper = (session: TrackedSession, pid: number) => {
+      const adopted = { ...session, pid, startedBy: 'adopted' };
+      isolationJournal.restore(adopted, machineId);
+      pidToTrackedSession.set(pid, adopted);
+      return adopted;
+    };
 
     // Retain session data after process exits so resume can still find it.
     // Pre-populate from disk so sessions survive daemon restarts.
@@ -418,6 +427,7 @@ export async function startDaemon(): Promise<void> {
       for (const [pid, tracked] of Array.from(pidToTrackedSession.entries())) {
         if (!isProcessAlive(pid)) {
           pidToTrackedSession.delete(pid);
+          if (tracked.isSharedRuntime) isolationJournal.forget(pid);
           continue;
         }
         totalLive += 1;
@@ -710,7 +720,7 @@ export async function startDaemon(): Promise<void> {
             specialistChildWorker: options.specialistContext.specialistChildWorker,
             specialistId: options.specialistContext.specialistId,
             runId: options.specialistContext.runId,
-            permissionMode: normalizeSpecialistPermissionMode(options.specialistContext.permissionMode ?? options.permissionMode),
+            permissionMode: normalizeSpecialistPermissionMode(options.specialistContext.permissionMode, !options.specialistContext.specialistChildWorker),
             allowedMarketplaceItemIds: options.specialistContext.allowedMarketplaceItemIds,
           }));
           delete extraEnv.HAPPY_FORK_CLAUDE_SESSION_ID;
@@ -1034,7 +1044,7 @@ export async function startDaemon(): Promise<void> {
       happySessionId: string,
       options?: SessionRefreshOptions & {
         bypassConcurrencyLimit?: boolean;
-        specialistContext?: { specialistId: string; runId: string; permissionMode?: 'default' | 'read-only'; allowedMarketplaceItemIds?: string[] };
+        specialistContext?: { specialistId: string; runId: string; permissionMode?: 'default' | 'read-only' | 'yolo'; allowedMarketplaceItemIds?: string[] };
       },
       canStart: () => boolean = () => true,
     ): Promise<SpawnSessionResult> => {
@@ -1096,7 +1106,7 @@ export async function startDaemon(): Promise<void> {
       happySessionId: string,
       options?: SessionRefreshOptions & {
         bypassConcurrencyLimit?: boolean;
-        specialistContext?: { specialistId: string; runId: string; permissionMode?: 'default' | 'read-only'; allowedMarketplaceItemIds?: string[] };
+        specialistContext?: { specialistId: string; runId: string; permissionMode?: 'default' | 'read-only' | 'yolo'; allowedMarketplaceItemIds?: string[] };
       },
       canStart: () => boolean = () => true,
     ): Promise<SpawnSessionResult> => {
@@ -1380,6 +1390,7 @@ export async function startDaemon(): Promise<void> {
     // Handle child process exit — preserve session data for resume
     const onChildExited = (pid: number) => {
       registration.exited(pid);
+      if (pidToTrackedSession.get(pid)?.isSharedRuntime) isolationJournal.forget(pid);
       const session = pidToTrackedSession.get(pid);
       if (session?.happySessionId && session.encryption) {
         if (!shuttingDown) forgetActiveSession(session.happySessionId, pid);
@@ -1792,12 +1803,26 @@ export async function startDaemon(): Promise<void> {
     });
 
     const specialistRuntimeSchema = SharedRuntimeSchema.extend({
+      managedDirectory: z.string().min(1).max(2048).optional(),
       isHrSpecialist: z.literal(true).optional(),
       allowChildWorkers: z.literal(true).optional(),
       specialistChildWorker: z.literal(true).optional(),
       parentSessionId: z.string().regex(/^[\w-]{1,191}$/).optional(),
     });
-    const dispatchSpecialist = async (params: unknown, child: boolean) => {
+    const isolationAvailable = supportsSpecialistIsolation();
+    const recordIsolatedLaunch = (runtime: z.infer<typeof specialistRuntimeSchema>, cwd: string) => {
+      const tracked = findLiveSession(runtime.sessionId);
+      if (!tracked) return false;
+      try {
+        isolationJournal.record(tracked, runtime, cwd);
+        return true;
+      } catch {
+        logger.warn('[DAEMON] Could not persist specialist isolation confirmation');
+        if (tracked.startedBy === 'daemon' && tracked.isSharedRuntime) stopSession(runtime.sessionId);
+        return false;
+      }
+    };
+    const dispatchSpecialist = async (params: unknown, child: boolean, isolated = false) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
         directory?: string;
         agent?: 'claude' | 'codex' | 'agy';
@@ -1839,9 +1864,13 @@ export async function startDaemon(): Promise<void> {
         return { ok: false, error: 'Invalid specialist worker delegation.' };
       }
       const agent = req.agent === 'claude' || req.agent === 'codex' || req.agent === 'agy' ? req.agent : 'agy';
-      // Hard-clamp autonomous specialist permissions: never yolo / bypassPermissions.
-      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode);
-      let targetDir = baseDir;
+      // Only the matching server-issued runtime may authorize autonomous execution.
+      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode, parsedRuntime?.permissionMode === 'yolo' && !parsedRuntime.specialistChildWorker);
+      if (isolated !== Boolean(parsedRuntime?.project) || (isolated && (req.useWorktree || agent !== parsedRuntime?.engine))) {
+        return { ok: false, error: 'Invalid isolated specialist dispatch.' };
+      }
+      let targetDir = isolated ? specialistWorkspace(parsedRuntime, configuration.lmcHomeDir).projectDir : baseDir;
+      if (isolated && parsedRuntime) parsedRuntime.metadata.path = targetDir;
       if (req.useWorktree) {
         try {
           const wt = await createManagedWorktree({
@@ -1899,6 +1928,9 @@ export async function startDaemon(): Promise<void> {
           stopSession(sessionId);
           return { ok: false, error: 'Specialist session ID mismatch with pre-created service-account session.' };
         }
+        if (isolated && (!parsedRuntime || !recordIsolatedLaunch(parsedRuntime, targetDir))) {
+          return { ok: false, error: 'Unable to confirm isolated specialist launch.' };
+        }
         if (typeof req.prompt === 'string' && req.prompt.trim()) {
           const delivered = await deliverLocalPromptWithRetry(
             sessionId,
@@ -1923,7 +1955,8 @@ export async function startDaemon(): Promise<void> {
     apiMachine.registerDeviceHandler('specialist-dispatch', params => dispatchSpecialist(params, false));
     apiMachine.registerDeviceHandler('specialist-worker-dispatch', params => dispatchSpecialist(params, true));
 
-    apiMachine.registerDeviceHandler('specialist-continue', async (params: unknown) => {
+    if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-isolated-dispatch', params => dispatchSpecialist(params, false, true));
+    const continueSpecialist = async (params: unknown, isolated: boolean) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
         sessionId?: string;
         prompt?: string;
@@ -1959,11 +1992,41 @@ export async function startDaemon(): Promise<void> {
         }
         parsedRuntime = parsed.data;
       }
-      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode);
+      const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode, parsedRuntime?.permissionMode === 'yolo' && !parsedRuntime.specialistChildWorker);
       const allowedItems = Array.isArray(req.allowedMarketplaceItemIds)
         ? req.allowedMarketplaceItemIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(id.trim()))
         : [];
-      const live = findLiveSession(sessionId);
+      if (isolated !== Boolean(parsedRuntime?.project)) {
+        return { ok: false, error: 'Invalid specialist isolation context.' };
+      }
+      let live = findLiveSession(sessionId);
+      if (isolated && parsedRuntime) {
+        const cwd = specialistWorkspace(parsedRuntime, configuration.lmcHomeDir).projectDir;
+        parsedRuntime.metadata.path = cwd;
+        // A continue RPC can race the startup adoption scan. Check persisted wrapper identity first.
+        if (!live) {
+          const old = sessionIdToFinishedSession.get(sessionId);
+          const pid = await findOrphanedSessionPid(old, listSessionProcesses, sessionBoot(sessionId));
+          live = findLiveSession(sessionId);
+          if (!live && old && pid) {
+            if (pidToTrackedSession.has(pid)) return { ok: false, error: 'Specialist process ownership changed.' };
+            live = adoptWrapper(old, pid);
+          }
+        }
+        if (live && !isolationJournal.confirms(live, parsedRuntime, cwd)) {
+          const previous = live;
+          const retired = await retireUnconfirmedSpecialist(previous,
+            async () => await findOrphanedSessionPid(previous, listSessionProcesses) === previous.pid,
+            () => findLiveSession(sessionId) === previous && !engineConcurrency.isBusy(previous.pid));
+          if (!retired || findLiveSession(sessionId)) {
+            return { ok: false, error: 'Cannot safely replace the previous specialist wrapper. Retry after it exits.' };
+          }
+          isolationJournal.forget(previous.pid);
+          forgetActiveSession(sessionId, previous.pid);
+          unregisterActiveSharedSession(sessionId);
+          live = undefined; // Fall through to a new runtime file and a fresh sandbox.
+        }
+      }
       let runtimeFile: string | null = null;
       try {
         if (!live) {
@@ -2014,6 +2077,13 @@ export async function startDaemon(): Promise<void> {
                 error: woken.type === 'error' ? woken.errorMessage : 'Unable to wake dormant specialist service session',
               };
             }
+            if (woken.sessionId !== sessionId) {
+              stopSession(woken.sessionId);
+              return { ok: false, error: 'Specialist resume identity mismatch.' };
+            }
+            if (isolated && !recordIsolatedLaunch(parsedRuntime, resumeDir)) {
+              return { ok: false, error: 'Unable to confirm isolated specialist relaunch.' };
+            }
           } else {
             const resumed = await resumeSession(sessionId, {
               ...(specialistId && runId
@@ -2051,6 +2121,15 @@ export async function startDaemon(): Promise<void> {
           await fs.unlink(runtimeFile).catch(() => {});
         }
       }
+    };
+    apiMachine.registerDeviceHandler('specialist-continue', params => continueSpecialist(params, false));
+    const isolatedContinuations = new Set<string>();
+    if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-isolated-continue', async params => {
+      const id = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
+      if (!id || isolatedContinuations.has(id)) return { ok: false, error: 'Missing or busy specialist session.' };
+      isolatedContinuations.add(id);
+      try { return await continueSpecialist(params, true); }
+      finally { isolatedContinuations.delete(id); }
     });
 
     apiMachine.registerDeviceHandler('specialist-stop', async (params: unknown) => {
@@ -2512,7 +2591,7 @@ export async function startDaemon(): Promise<void> {
         });
         rememberActiveSession(sessionId, hostPid);
         sessionIdToFinishedSession.set(sessionId, candidate);
-        pidToTrackedSession.set(hostPid, { ...candidate, pid: hostPid, startedBy: 'adopted' });
+        adoptWrapper(candidate, hostPid);
         notifyCapabilitiesChanged();
         logger.debug(`[DAEMON RUN] Rehydrated live session identity for ${sessionId} (PID ${hostPid})`);
         return { ok: true, hostPid };
@@ -2548,7 +2627,8 @@ export async function startDaemon(): Promise<void> {
           continue;
         }
         if (!pid) continue;
-        pidToTrackedSession.set(pid, { ...tracked, pid, startedBy: 'adopted' });
+        if (findLiveSession(id) || pidToTrackedSession.has(pid) || !isProcessAlive(pid)) continue;
+        adoptWrapper(tracked, pid);
         rememberActiveSession(id, pid);
         touchPersistedSession(id);
       }

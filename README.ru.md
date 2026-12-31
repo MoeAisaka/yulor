@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/i18n/yulor-hero-dark-ru.svg" />
   <source media="(prefers-color-scheme: light)" srcset="brand/i18n/yulor-hero-light-ru.svg" />
-  <img src="brand/i18n/yulor-hero-light-ru.svg" alt="Yulor · 悠络 — Автономное рабочее пространство для Claude Code, OpenAI Codex и Antigravity" width="100%" />
+  <img src="brand/i18n/yulor-hero-light-ru.svg" alt="Yulor — Автономное рабочее пространство для Claude Code, OpenAI Codex и Antigravity" width="100%" />
 </picture>
 
 <h3>Управляйте Claude Code, Codex и Antigravity на всех машинах — из единой self-hosted панели управления.</h3>
@@ -31,12 +31,12 @@
 
 <p id="languages">
   <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
-  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
-  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
-  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
-  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">Китайский (упрощённый)</a> ·
+  <a href="README.zh-TW.md">Китайский (традиционный) – Тайвань</a> ·
+  <a href="README.zh-HK.md">Китайский (традиционный) – Гонконг</a> ·
+  <a href="README.zh-MO.md">Китайский (традиционный) – Макао</a> ·
+  <a href="README.zh-SG.md">Китайский (упрощённый) – Сингапур</a><br />
+  <a href="README.ja.md">Японский</a> ·
   <a href="README.fr.md">Français</a> ·
   <a href="README.de.md">Deutsch</a> ·
   <a href="README.es.md">Español</a> ·
@@ -114,7 +114,7 @@
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.229` · `Agent 1.2.369`** — Создайте личного цифрового специалиста с помощью Cyber HR, поделитесь им с отделом или запросите одобрение для всей команды. Находите специалистов в каталоге и закрепляйте их над полем ввода.
+> **`v2.10.230` · `Agent 1.2.370`** — У цифровых специалистов появились двусторонние бейджи формата 3:4 и возможность передавать результаты в центр управления. На общих хостах автономные задачи выполняются изолированно. В отчётах расход ресурсов участников и цифровых специалистов показан отдельно.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -353,7 +353,7 @@ flowchart TB
 
 | Раздел | Руководство |
 |---|---|
-| **Установка, деплой и обновление** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Установка, деплой и обновление** | [English](deploy/lmc/README.md) · [Китайский (упрощённый)](deploy/lmc/README.zh-CN.md) |
 | **Протокол и сессии** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
 | **Шифрование и ключи** | [Encryption](docs/encryption.md) |
 | **Архитектура и масштаб** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |

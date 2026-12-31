@@ -1,9 +1,10 @@
 import type { Session } from '@/sync/storageTypes';
+import { isSpecialistIdentity, matchesIdentity, specialistTag, type AccountIdentityFields, type IdentityFilter } from './accountIdentity';
 import { compareSessionCreation, compareStableIds } from '@/sync/sessionOrder';
 import { collectArchivedSessions, isArchivedForList, sessionNeedsReply } from './deviceEngineGroups';
 import { splitHubGroups, type LmcHubGroup } from './hubGroups';
 import { isHiddenPrewarmedQuickAskSession } from './quickAskVisibility';
-import { isHiddenSpecialistSession } from './specialistSessionVisibility';
+import { isSpecialistSessionOutOfView } from './specialistSessionVisibility';
 
 export interface SessionShareGrant {
     accountId: string;
@@ -21,7 +22,7 @@ export type SessionShareLabel =
     | { kind: 'inbound-readonly' }
     | { kind: 'inbound-from'; ownerName: string; collaborative: boolean };
 
-export interface LmcAccountSessionGroup {
+export interface LmcAccountSessionGroup extends AccountIdentityFields {
     accountId: string;
     accountName: string;
     hubs: LmcHubGroup[];
@@ -47,6 +48,10 @@ export interface PartitionSessionsByAccountInput {
     outboundGrantsBySessionId: Record<string, SessionShareGrant[] | undefined>;
     memberNameById: Record<string, string | undefined>;
     unknownAccountLabel: string;
+    /** Administrators and executives see the digital staff's sessions beside people's; for everyone else they stay out of the way. */
+    showSpecialists?: boolean;
+    /** Names of the digital staff by specialist id. */
+    specialistNameById?: Record<string, string | undefined>;
     hubOrder?: readonly string[] | null;
     isArchived?: (session: Session) => boolean;
     /** When false, all sessions stay in their Device/Engine groups and bound workers are hidden instead of splitting out a separate Hub section. */
@@ -77,6 +82,30 @@ function resolveMemberName(
     return accountId.length > 14 ? `${accountId.slice(0, 6)}…${accountId.slice(-4)}` : accountId;
 }
 
+/** Apart from the account it runs under, which may still be a person's on older hosts. */
+const specialistGroupId = (session: Session) => `specialist:${session.specialistId || session.ownerAccountId || UNKNOWN_ACCOUNT_ID}`;
+
+/** What the server said about whose sessions these are, from the first one that says it. */
+function groupIdentity(sessions: Session[]): AccountIdentityFields {
+    const said = <K extends keyof AccountIdentityFields>(key: K) => sessions.find((session) => session[key] !== undefined && session[key] !== null)?.[key] as AccountIdentityFields[K];
+    if (!sessions.some(isSpecialistIdentity)) return {};
+    return { identityKind: 'specialist', specialistId: said('specialistId') ?? null, badgeNumber: said('badgeNumber') ?? null, specialistAvatarUrl: said('specialistAvatarUrl') ?? null, ownerDisplayName: said('ownerDisplayName') ?? null };
+}
+
+function groupName(accountId: string, identity: AccountIdentityFields, sessions: Session[], input: PartitionSessionsByAccountInput): string {
+    const accountIds = sessions.map((session) => session.ownerAccountId);
+    if (isSpecialistIdentity(identity)) {
+        const known = input.specialistNameById?.[identity.specialistId ?? '']?.trim();
+        const account = accountIds.find((id) => id && id !== input.currentAccountId && input.memberNameById[id]?.trim());
+        return known || (account && input.memberNameById[account]!.trim()) || specialistTag(identity, accountId);
+    }
+    if (accountId !== UNKNOWN_ACCOUNT_ID && !input.memberNameById[accountId]?.trim()) {
+        const said = sessions.find((session) => session.ownerAccountId === accountId && session.identityKind === 'human' && session.ownerDisplayName?.trim());
+        if (said) return said.ownerDisplayName!.trim();
+    }
+    return resolveMemberName(accountId, input.memberNameById, input.unknownAccountLabel);
+}
+
 type BucketTarget =
     | { kind: 'own' }
     | { kind: 'multi' }
@@ -87,6 +116,11 @@ function classifySession(
     input: PartitionSessionsByAccountInput,
 ): { target: BucketTarget; label?: SessionShareLabel } {
     const grouped = input.groupByAccount;
+
+    if (grouped && isSpecialistIdentity(session)) {
+        const collaborative = !session.shared || Boolean(session.accessActions?.includes('send'));
+        return { target: { kind: 'account', accountId: specialistGroupId(session) }, label: collaborative ? { kind: 'inbound-collab' } : { kind: 'inbound-readonly' } };
+    }
 
     if (session.shared) {
         const collaborative = Boolean(session.accessActions?.includes('send'));
@@ -169,7 +203,7 @@ export function partitionSessionsByAccount(
     input: PartitionSessionsByAccountInput,
 ): PartitionSessionsByAccountResult {
     const visibleSessions = input.sessions.filter(
-        (session) => !isHiddenPrewarmedQuickAskSession(session) && !isHiddenSpecialistSession(session),
+        (session) => !isHiddenPrewarmedQuickAskSession(session) && !isSpecialistSessionOutOfView(session, input.showSpecialists === true && input.groupByAccount),
     );
     const isArchived = input.isArchived ?? isArchivedForList;
     const compareSessions = input.compareSessions ?? compareSessionCreation;
@@ -270,9 +304,12 @@ export function partitionSessionsByAccount(
         const archived = collectArchivedSessions(bucket.archived, isArchived);
         const counts = countGroupSessions(bucket.hubs, bucket.sessions);
         if (counts.totalCount === 0 && archived.length === 0) continue;
+        const everySession = [...bucket.hubs.map((group) => group.hub), ...bucket.sessions, ...archived];
+        const identity = groupIdentity(everySession);
         accountGroups.push({
+            ...identity,
             accountId,
-            accountName: resolveMemberName(accountId, input.memberNameById, input.unknownAccountLabel),
+            accountName: groupName(accountId, identity, everySession, input),
             hubs: bucket.hubs,
             sessions: bucket.sessions,
             archived,
@@ -283,6 +320,8 @@ export function partitionSessionsByAccount(
     accountGroups.sort((a, b) => {
         if (a.accountId === UNKNOWN_ACCOUNT_ID && b.accountId !== UNKNOWN_ACCOUNT_ID) return 1;
         if (b.accountId === UNKNOWN_ACCOUNT_ID && a.accountId !== UNKNOWN_ACCOUNT_ID) return -1;
+        // People first; the staff follow as a block.
+        if (isSpecialistIdentity(a) !== isSpecialistIdentity(b)) return isSpecialistIdentity(a) ? 1 : -1;
         return a.accountName.localeCompare(b.accountName, 'en') || compareStableIds(a.accountId, b.accountId);
     });
 
@@ -298,6 +337,8 @@ export function partitionSessionsByAccount(
 
 export interface LmcAccountSessionGroupsSummary {
     memberCount: number;
+    humanCount: number;
+    specialistCount: number;
     activeCount: number;
     archivedCount: number;
     attentionCount: number;
@@ -312,8 +353,11 @@ export function summarizeAccountSessionGroups(groups: readonly LmcAccountSession
         archivedCount += group.archived.length;
         attentionCount += group.attentionCount;
     }
+    const specialistCount = groups.filter(isSpecialistIdentity).length;
     return {
         memberCount: groups.length,
+        humanCount: groups.length - specialistCount,
+        specialistCount,
         activeCount,
         archivedCount,
         attentionCount,
@@ -324,5 +368,10 @@ export function shouldUseMemberSessionsFolder(
     isAdmin: boolean,
     groups: readonly LmcAccountSessionGroup[],
 ): boolean {
-    return isAdmin && groups.length > 0;
+    // Executives get the folder once there is digital staff to tell from people.
+    return groups.length > 0 && (isAdmin || groups.some(isSpecialistIdentity));
+}
+
+export function filterAccountGroupsByIdentity(groups: readonly LmcAccountSessionGroup[], filter: IdentityFilter): LmcAccountSessionGroup[] {
+    return groups.filter((group) => matchesIdentity(group, filter));
 }

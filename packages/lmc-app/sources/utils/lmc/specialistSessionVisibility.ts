@@ -13,3 +13,12 @@ export function isHiddenSpecialistSession(
     return (typeof spec.specialistId === 'string' && spec.specialistId.trim().length > 0)
         || (typeof spec.runId === 'string' && spec.runId.trim().length > 0);
 }
+
+/** The member list shows the staff's sessions to those who oversee them, once the server says whose they are. */
+export function isSpecialistSessionOutOfView(
+    session: { identityKind?: string; metadata?: { specialist?: unknown } | null },
+    overseer: boolean,
+): boolean {
+    const staff = session.identityKind === 'specialist';
+    return staff ? !overseer : isHiddenSpecialistSession(session);
+}

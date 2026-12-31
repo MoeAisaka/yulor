@@ -455,6 +455,29 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(Date.now() - tStart).toBeLessThan(50);
     });
 
+    it.each(['repository', 'worktree'])('preserves owner specialist instructions in a %s while refreshing engine rules', kind => {
+        const root = makeTempDir('lmc-specialist-rules-');
+        const repo = join(root, 'repo');
+        mkdirSync(repo);
+        if (kind === 'repository') execFileSync('git', ['init', '--quiet', repo]);
+        else writeFileSync(join(repo, '.git'), 'gitdir: ../control');
+        const subdir = join(repo, 'packages', 'sub');
+        mkdirSync(subdir, { recursive: true });
+        const subAgents = join(subdir, 'AGENTS.md');
+        writeFileSync(subAgents, 'Subdir instructions\n');
+        const files = ['AGENTS.md', 'CLAUDE.md'].map(name => join(repo, name));
+        for (const file of files) writeFileSync(file, 'Versioned instructions\n');
+        if (kind === 'repository') execFileSync('git', ['add', '--', 'AGENTS.md', 'CLAUDE.md', 'packages/sub/AGENTS.md'], { cwd: repo });
+        const engine = join(root, 'engine', 'AGENTS.md');
+        syncSharedUserRulesFiles({ userRoot: repo, extraManagedTargets: [engine, ...files, subAgents] });
+        syncSharedUserRulesFiles({ userRoot: subdir, workspaceAgentsPath: subAgents });
+        syncSharedUserRulesFiles({ userRoot: join(root, 'profile'), workspaceAgentsPath: files[0] });
+        for (const file of files) expect(readFileSync(file, 'utf8')).toBe('Versioned instructions\n');
+        expect(readFileSync(subAgents, 'utf8')).toBe('Subdir instructions\n');
+        expect(readFileSync(engine, 'utf8')).toContain('Global Engineering Guidelines');
+        if (kind === 'repository') execFileSync('git', ['diff', '--exit-code', '--', 'AGENTS.md', 'CLAUDE.md', 'packages/sub/AGENTS.md'], { cwd: repo });
+    });
+
     it('syncs clean all-member rules into AGENTS.md and CLAUDE.md while preserving user custom notes', () => {
         const root = makeTempDir('lmc-rules-sync-');
         const userRoot = join(root, 'alice-user');

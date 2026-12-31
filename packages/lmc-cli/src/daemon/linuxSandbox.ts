@@ -429,6 +429,7 @@ export function resolveTrustedBwrapBinary(explicitOverride?: string): string | n
 export function resolveSharedLinuxSandboxMode(
     env: NodeJS.ProcessEnv = process.env,
 ): SharedLinuxSandboxMode {
+    if (process.env.LMC_SPECIALIST_ISOLATED === '1') return 'bwrap';
     const raw = (env.LMC_SHARED_LINUX_SANDBOX ?? process.env.LMC_SHARED_LINUX_SANDBOX ?? 'auto')
         .trim()
         .toLowerCase();
@@ -830,8 +831,17 @@ function buildSharedLinuxSandboxLayout(
         return real;
     };
 
+    const isolatedSpecialist = process.env.LMC_SPECIALIST_ISOLATED === '1';
+    if (isolatedSpecialist && workspaceRoot && userRoot && workspaceRoot !== userRoot) {
+        // Dedicated admin-managed directories share a parent. Hide all of their siblings.
+        const parent = dirname(workspaceRoot);
+        if (!parent.endsWith('/specialists')) return null;
+        addTmpfsMask(parent);
+        if (!tmpfsMasks.has(parent)) return null;
+    }
     const verifiedUserRoot = addVerifiedMemberRoot(userRoot);
     const verifiedWorkspaceRoot = addVerifiedMemberRoot(workspaceRoot);
+    if (isolatedSpecialist && (!verifiedUserRoot || !verifiedWorkspaceRoot || !tmpfsMasks.has(hostHome))) return null;
     if (!verifiedUserRoot && !verifiedWorkspaceRoot) return null;
 
     const explicitAccountId = env.LMC_ISOLATED_BROWSER_ACCOUNT_ID?.trim() || env.LMC_SHARED_ACCOUNT_ID?.trim();
@@ -1522,6 +1532,9 @@ export function wrapCommandForSharedLinuxSandbox(
     opts: SharedLinuxSandboxOptions = {},
 ): WrappedSandboxCommand {
     const platform = opts.platform ?? process.platform;
+    if (process.env.LMC_SPECIALIST_ISOLATED === '1' && (platform !== 'linux' || !isSharedSessionEnv(opts.env ?? process.env))) {
+        throw new Error('Missing specialist sandbox context');
+    }
     if (platform !== 'linux') {
         return { command, args: [...args], sandboxed: false, reason: 'non_linux' };
     }
@@ -1602,13 +1615,19 @@ export function shouldEnableSharedLinuxSandbox(
     opts: Pick<SharedLinuxSandboxOptions, 'platform' | 'bwrapBin' | 'probeAvailable' | 'fsProbe'> = {},
 ): boolean {
     const platform = opts.platform ?? process.platform;
+    if (process.env.LMC_SPECIALIST_ISOLATED === '1' && (platform !== 'linux' || !isSharedSessionEnv(env))) {
+        throw new Error('Missing specialist sandbox context');
+    }
     if (platform !== 'linux') return false;
     const mode = resolveSharedLinuxSandboxMode(env);
     if (mode === 'off') return false;
     if (!isSharedSessionEnv(env)) return false;
     const existsFn = opts.fsProbe?.existsSync ?? existsSync;
     const primaryRoot = env.LMC_SHARED_WORKSPACE_ROOT?.trim() || env.LMC_SHARED_USER_ROOT?.trim();
-    if (!primaryRoot || !existsFn(resolve(primaryRoot))) return false;
+    if (!primaryRoot || !existsFn(resolve(primaryRoot))) {
+        if (process.env.LMC_SPECIALIST_ISOLATED === '1') throw new Error('Missing specialist workspace');
+        return false;
+    }
     const bwrapBin = resolveTrustedBwrapBinary(opts.bwrapBin);
     if (!bwrapBin) {
         if (mode === 'bwrap') {

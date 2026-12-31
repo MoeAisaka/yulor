@@ -139,13 +139,17 @@ describe('apiLiaison store', () => {
 });
 
 describe('queries', () => {
-    it('names sources the way the server spells them, and leaves the filter out for all five', async () => {
+    it('names sources the way the server spells them, and leaves the filter out for all of them', async () => {
         mocks.accountRequest.mockResolvedValue({});
         await fetchExecutiveIntelligence({ q: ' road map ', sources: ['briefingsRoutines', 'openWorkDigests'], limit: 99 });
         await fetchExecutiveIntelligence({ q: 'x'.repeat(300) });
         const [first, second] = mocks.accountRequest.mock.calls.map(([path]) => new URL(path, 'http://x').searchParams);
         expect(Object.fromEntries(first)).toEqual({ q: 'road map', sources: 'briefings_routines,open_work_digests', limit: '20' });
         expect([second.get('q')!.length, second.has('sources')]).toEqual([160, false]);
+        await fetchExecutiveIntelligence({ sources: ['memberSessions'], identityFilter: 'specialist' });
+        await fetchExecutiveIntelligence({ sources: ['memberSessions'], identityFilter: 'all' });
+        const [staff, everyone] = mocks.accountRequest.mock.calls.slice(-2).map(([path]) => new URL(path, 'http://x').searchParams);
+        expect([staff.get('sources'), staff.get('identityFilter'), everyone.has('identityFilter')]).toEqual(['member_sessions', 'specialist', false]);
         await fetchLiaisonDirectory({ q: '' });
         expect(mocks.accountRequest).toHaveBeenLastCalledWith('/v1/lmc/liaison/directory', undefined);
     });

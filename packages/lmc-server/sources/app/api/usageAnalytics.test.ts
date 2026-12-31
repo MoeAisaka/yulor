@@ -59,7 +59,7 @@ import {
 import {
     sanitizeUsageAttribution,
     allocateShareTenths,
-    buildTeamDepartmentUsage,
+    buildTeamDepartmentUsage, buildTeamComputePoolUsage,
     mergeUsage,
     resetUsageAnalyticsCachesForTests,
     resolveStoredUsageChannel,
@@ -73,6 +73,8 @@ beforeEach(() => {
     vi.resetAllMocks();
     resetUserTelemetryForTests();
     resetUsageAnalyticsCachesForTests();
+    mocks.account.findMany.mockResolvedValue([]);
+    mocks.usageReport.findMany.mockResolvedValue([]);
     mocks.session.findFirst.mockResolvedValue({ id: 's1' });
     mocks.machine.findFirst.mockResolvedValue({ id: 'm1' });
     mocks.loadFleetLiveConcurrency.mockResolvedValue({ running: 0, activeSessions: 0 });
@@ -136,6 +138,60 @@ describe('usage storage contract', () => {
         expect(secondPage.json().nextCursor).toBeNull();
         expect(mocks.usageReport.findFirst).toHaveBeenCalledTimes(1);
         expect((await app.inject({ method: 'POST', url: '/v2/usage/query', payload: { start, end: start + 40 * 86400_000 } })).statusCode).toBe(400);
+        await app.close();
+    });
+
+    it('accepts specialist telemetry only for the machine and session in the authenticated runtime', async () => {
+        let handler: any;
+        const reply = vi.fn();
+        const runtimeScope = { sessionId: 's1', machineId: 'm1', specialistService: true, specialistId: 'sp_12345678' };
+        usageAnalyticsHandler('service', { connectionType: 'session-scoped', sessionId: 's1', socket: {
+            data: { runtimeScope, authKind: 'session' }, on: (_: string, fn: any) => { handler = fn; },
+        } } as any);
+        await handler({ ...record, machineId: 'other' }, reply);
+        expect(reply).toHaveBeenLastCalledWith({ success: false });
+        await handler(record, reply);
+        expect(reply).toHaveBeenLastCalledWith({ success: true });
+        expect(mocks.usageReport.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['all', 'human', 'specialist'])('filters team and overview by %s without adding seats to the denominator', async identityFilter => {
+        const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (req: any) => { req.userId = 'admin-1'; });
+        usageAnalyticsRoutes(app as any);
+        mocks.account.findUnique.mockResolvedValue({ role: 'admin', enabled: true });
+        mocks.account.findMany.mockImplementation(async ({ where }) => where.username?.startsWith === '__specialist__'
+            ? [{ id: 'u2', username: '__specialist__sp_12345678', role: 'member', enabled: true }]
+            : [{ id: 'u1', username: null, role: 'member', enabled: true }]);
+        mocks.usageReport.findMany.mockResolvedValue(['u1', 'u2'].map((accountId, i) => ({
+            id: 'r' + i, accountId, createdAt: new Date(record.occurredAt), sessionId: 's' + i,
+            data: { detail: record, cost: { total: i + 1 } },
+        })));
+        mocks.fileAsset.findMany.mockResolvedValue([]);
+        mocks.session.groupBy.mockResolvedValue([]);
+        mocks.session.count.mockResolvedValue(2);
+        mocks.listAdminNotes.mockReturnValue({});
+        const start = record.occurredAt;
+        for (const name of ['team-breakdown', 'overview-metrics']) {
+            const res = await app.inject({ method: 'POST', url: '/v2/usage/' + name,
+                payload: { scope: 'team', start, end: start + 86400_000, identityFilter } });
+            expect(res.statusCode).toBe(200);
+            const queries = mocks.account.findMany.mock.calls.slice(-2).map(([args]) => args);
+            expect(queries.map(q => q.where)).toEqual([
+                { OR: [{ username: null }, { NOT: { username: { startsWith: '__specialist__' } } }] },
+                { username: { startsWith: '__specialist__' } },
+            ]);
+            for (const q of queries) expect(q).toMatchObject({ take: 500, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+            expect(res.json()).toMatchObject({ identityFilter, identityBreakdown: {
+                human: { activeAccounts: 1, totalTokens: 100 }, specialist: { activeAccounts: 1, totalTokens: 100 },
+                combined: { activeAccounts: 2, totalTokens: 200, totalCost: 3 },
+            }, tokensPerActiveHuman: identityFilter === 'all' ? 200 : 100,
+                costPerActiveHuman: identityFilter === 'all' ? 3 : identityFilter === 'human' ? 1 : 2 });
+            if (name === 'team-breakdown') {
+                const kinds = res.json().users.map((u: any) => u.identityKind).sort();
+                expect(kinds).toEqual(identityFilter === 'all' ? ['human', 'specialist'] : [identityFilter]);
+            }
+        }
         await app.close();
     });
 
@@ -776,6 +832,16 @@ describe('department usage accounting (v2.10.50)', () => {
         }
     });
 
+    it('counts only humans in department, leaf and compute-pool headcounts while retaining all traffic and tokens', () => {
+        const users = [user('human', 10, dept(ENG)), { ...user('svc', 20, dept(ENG)), identityKind: 'specialist' as const }];
+        const top = buildTeamDepartmentUsage(users)[0];
+        const pool = buildTeamComputePoolUsage(users, undefined, [], {})[0];
+        for (const bucket of [top, top.subDepartments[0], pool]) {
+            expect(bucket).toMatchObject({ memberCount: 1, activeMemberCount: 1, accountIds: ['human'],
+                totals: { totalTokens: 30 }, aiTrafficBytes: 120 });
+        }
+    });
+
     it('rolls every account up into exactly one top-level and one leaf row, with an unassigned bucket', () => {
         const users = [
             user('eng-direct', 100, dept(ENG)),
@@ -1284,7 +1350,7 @@ describe('server-authoritative usage channel (v2.10.54)', () => {
                 },
             }, now);
 
-            // 1. POST /v2/usage/team-breakdown applies withHumanAccountWhere and merges external numbers transparently
+            // Only known identities contribute to federated totals.
             const app = Fastify().setValidatorCompiler(validatorCompiler).setSerializerCompiler(serializerCompiler);
             let activeUser = 'u-admin';
             app.decorate('authenticate', async (req: any) => { req.userId = activeUser; });
@@ -1304,9 +1370,7 @@ describe('server-authoritative usage channel (v2.10.54)', () => {
             const tbRes = await app.inject({ method: 'POST', url: '/v2/usage/team-breakdown', payload: { start, end } });
             expect(tbRes.statusCode).toBe(200);
             expect(mocks.account.findMany).toHaveBeenCalledWith(expect.objectContaining({
-                where: expect.objectContaining({
-                    OR: expect.any(Array),
-                }),
+                select: expect.objectContaining({ username: true, role: true }),
             }));
             const tbJson = tbRes.json();
             const tbRaw = JSON.stringify(tbJson);

@@ -40,6 +40,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/components/ui/tokens', () => ({ lmcColors: () => ({ brandInk: 'blue', brand: 'blue', onBrand: 'white' }) }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'en', isChineseLanguage: () => false }));
+vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsStore: () => ({ specialists: [] }) }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn() } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => ({ loaded: true, canViewBriefings: true, displayName: 'Sam' }) }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));

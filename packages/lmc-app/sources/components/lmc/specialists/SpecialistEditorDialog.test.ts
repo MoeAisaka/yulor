@@ -74,7 +74,8 @@ describe('a member at the editor', () => {
         await open();
         expect(host.textContent).toContain('specSharing');
         for (const id of ['specialist-owner', 'specialist-webhook', 'specialist-reading-room', 'specialist-child-workers', 'specialist-hr', 'specialist-worktree', 'specialist-members']) expect($(id)).toBeNull();
-        expect([$('specialist-directory')!.disabled, $('specialist-permission-default')!.disabled, $('specialist-tier-department')!.disabled]).toEqual([true, true, false]);
+        expect([$('specialist-directory')!.disabled, $('specialist-tier-department')!.disabled]).toEqual([true, false]);
+        expect($('specialist-permission')!.dataset.value).toBe('yolo');
         await fill();
         await press('specialist-tier-public');
         expect([
@@ -86,7 +87,7 @@ describe('a member at the editor', () => {
         state.saveMine.mockResolvedValueOnce({ specialist: { ...stored, publishReviewStatus: 'pending' } });
         await press('specialist-save');
         const [id, input] = state.saveMine.mock.lastCall!;
-        expect([id, input.shareTier, input.execution.permissionMode, 'directory' in input.execution]).toEqual([null, 'public', 'read-only', false]);
+        expect([id, input.shareTier, input.execution.permissionMode, 'directory' in input.execution]).toEqual([null, 'public', 'yolo', false]);
         expect(state.toast).toHaveBeenCalledWith('submittedForReview', 'success');
         expect([state.saveAdmin.mock.calls.length, close.mock.calls.length]).toEqual([0, 1]);
     });
@@ -191,5 +192,80 @@ describe('an administrator at the editor', () => {
         expect($('specialist-tier')!.dataset.value).toBe('exclusive');
         await press('specialist-save');
         expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ accessScope: 'exclusive', audience: { mode: 'targeted' } });
+    });
+});
+
+describe('the badge poster', () => {
+    const choose = (file: File) => act(async () => {
+        const input = $<HTMLInputElement>('specialist-poster-input')!;
+        Object.defineProperty(input, 'files', { value: [file], configurable: true });
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    it('is uploaded beside the avatar, previewed, saved on its own field, and can be taken off again', async () => {
+        await open(stored);
+        expect($('specialist-poster-preview')!.querySelector('b')).toBeNull();
+        await choose(new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'p.png', { type: 'image/png' }));
+        expect($('specialist-poster-error')!.textContent).toBe('errAvatarSize');
+        state.upload.mockResolvedValueOnce({ avatarFile: 'poster.png', avatarUrl: '/poster.png' });
+        await choose(new File(['x'], 'p.png', { type: 'image/png' }));
+        expect($('specialist-poster-preview')!.querySelector('b')!.dataset.src).toMatch(/^data:image\/png/);
+        expect([$('specialist-avatar-preview')!.querySelector('b'), $('specialist-poster-upload')!.textContent]).toEqual([null, 'posterReplace']);
+        await press('specialist-save');
+        expect(state.saveMine).toHaveBeenLastCalledWith('sp_1', { posterFile: 'poster.png' });
+        await act(async () => { root.render(null); });
+        await open({ ...stored, posterFile: 'poster.png', posterUrl: '/poster.png' });
+        expect($('specialist-poster-preview')!.querySelector('b')!.dataset.src).toBe('/poster.png');
+        await press('specialist-poster-remove');
+        await press('specialist-save');
+        expect(state.saveMine).toHaveBeenLastCalledWith('sp_1', { posterFile: null });
+    });
+});
+
+describe('working without asking', () => {
+    const modes = ['yolo', 'read-only', 'default'];
+    const admin = () => Object.assign(state, { isAdmin: true, options: { ...state.options, isAdmin: true } });
+    const choices = () => modes.map((mode) => $(`specialist-permission-${mode}`)?.disabled);
+
+    it.each([['a member', false, 'host'], ['a member', false, 'pc'], ['an administrator', true, 'host'], ['an administrator', true, 'pc']] as const)('is where %s starts (admin: %s) on %s, with all three modes open', async (_who, isAdmin, machineId) => {
+        if (isAdmin) admin();
+        await open();
+        await fill();
+        await type('specialist-machine', machineId);
+        expect([$('specialist-permission')!.dataset.value, choices()]).toEqual(['yolo', [false, false, false]]);
+        expect($('specialist-permission-hint')!.textContent!.trim()).toBe('permissionYoloHint');
+        const save = isAdmin ? state.saveAdmin : state.saveMine;
+        await press('specialist-save');
+        expect(save.mock.lastCall![1].execution).toMatchObject({ machineId, permissionMode: 'yolo' });
+    });
+
+    it('lets a member settle for less on a shared host, and sends just that', async () => {
+        for (const mode of ['read-only', 'default']) {
+            await open();
+            await fill();
+            await press(`specialist-permission-${mode}`);
+            await press('specialist-save');
+            const { execution } = state.saveMine.mock.lastCall![1];
+            expect([execution.permissionMode, execution.useWorktree, 'directory' in execution]).toEqual([mode, false, false]);
+            await act(async () => { root.render(null); });
+        }
+    });
+
+    it('stays when the specialist is shared, and never changes one that was given less', async () => {
+        admin();
+        await open();
+        await fill();
+        for (const tier of ['department', 'public']) {
+            await press(`specialist-tier-${tier}`);
+            expect([$('specialist-permission')!.dataset.value, choices()]).toEqual(['yolo', [false, false, false]]);
+        }
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ accessScope: 'public', execution: { permissionMode: 'yolo' } });
+        await act(async () => { root.render(null); });
+        await open(stored);
+        expect($('specialist-permission')!.dataset.value).toBe('read-only');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1].execution.permissionMode).toBe('read-only');
     });
 });

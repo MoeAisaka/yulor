@@ -5155,7 +5155,7 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.dispose();
   });
 
-  it('approves read-only company memory only while its route is this session\'s own, and never a write', async () => {
+  it.each(['group', 'read-only', 'yolo'] as const)('approves memory only over an attested route in %s mode', async mode => {
     const memory = (ToolName: string) => ({
       name: 'call_mcp_tool',
       rawInput: { ServerName: 'nowledge-mem', ToolName, Arguments: { query: 'x' } },
@@ -5177,12 +5177,16 @@ describe('AgyBackend persistent ACP mode', () => {
         ],
       },
     });
-    const spawnFn = (() =>
-      createMockAcpProcess((msg, self) => {
+    let argv: string[] = [];
+    const spawnFn = ((_cmd: string, args: string[]) => {
+      argv = args;
+      return createMockAcpProcess((msg, self) => {
         if (msg.method === 'initialize') {
           self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
         } else if (msg.method === 'session/new') {
           self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('acp-group') });
+        } else if (msg.method === 'session/set_mode' || msg.method === 'session/set_model') {
+          self.send({ jsonrpc: '2.0', id: msg.id, result: {} });
         } else if (msg.method === 'session/prompt') {
           promptId = msg.id;
           ask(self, 0);
@@ -5191,12 +5195,14 @@ describe('AgyBackend persistent ACP mode', () => {
           if (outcomes.length < requests.length) ask(self, outcomes.length);
           else self.send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
         }
-      }) as any) as unknown as SpawnFn;
+      });
+    }) as unknown as SpawnFn;
     const backend = new AgyBackend({
       cwd: '/work',
-      permissionMode: 'default',
+      permissionMode: mode === 'group' ? 'default' : mode,
       autonomousPollMs: 0,
-      groupSafeReadOnlyNmem: true,
+      ...(mode === 'group' ? { groupSafeReadOnlyNmem: true }
+        : { specialistReadOnlyNmem: true, specialistPermissionMode: mode }),
       confirmReadOnlyNmemRoute: () => routeIsOurs,
       spawnFn,
     });
@@ -5207,12 +5213,16 @@ describe('AgyBackend persistent ACP mode', () => {
     };
     await backend.startSession();
     expect(await turn()).toEqual(['allow', 'deny', 'deny']);
+    expect(argv).not.toContain('--dangerously-skip-permissions');
+    expect(argv).toContain('--sandbox');
     routeIsOurs = false;
     expect(await turn()).toEqual(['deny', 'deny', 'deny']);
     routeIsOurs = true;
-    backend.setGroupSafeMcpServers(['team-data-query']);
+    if (mode === 'group') backend.setGroupSafeMcpServers(['team-data-query']);
+    else backend.setSpecialistAccess(mode, [], [], false);
     expect(await turn()).toEqual(['deny', 'deny', 'deny']);
-    backend.setGroupSafeMcpServers([], [], true);
+    if (mode === 'group') backend.setGroupSafeMcpServers([], [], true);
+    else backend.setSpecialistAccess(mode, [], [], true);
     expect(await turn()).toEqual(['allow', 'deny', 'deny']);
     await backend.dispose();
   });

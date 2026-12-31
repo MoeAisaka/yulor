@@ -946,6 +946,14 @@ export async function notifySpecialMedalGranted(
     });
 }
 
+export async function notifyConsoleDm(deps: UnifiedNotifierDeps, accountId: string, title: string, body: string) {
+    const recipient = await deps.loadRecipient?.(accountId);
+    if (!recipient?.dingtalkUserId || !deps.deliverDingtalkDm) return false;
+    const prefs = notificationPrefsStore.getAccountPrefs(accountId);
+    if (!canMemberReceiveDingtalkDm(recipient.role, notificationPrefsStore.getGlobalPolicy(), prefs)) return false;
+    return deps.deliverDingtalkDm({ accountId, userId: recipient.dingtalkUserId, title, text: body.slice(0, 4000) });
+}
+
 /**
  * 7. Session event alert via proactive DingTalk DM (`done` | `permission` | `question`).
  * - `done` defaults OFF (opt-in per member) and respects `dingtalkOnlyWhenAway`

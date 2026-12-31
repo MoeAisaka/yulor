@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto';
+import { frameUntrustedSpecialistInput } from './inputFrame';
+export { frameUntrustedSpecialistInput } from './inputFrame';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { isPendingApprovalBlocked, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '../access/pendingApproval';
@@ -20,6 +21,7 @@ import {
     type NormalizedWebhookEvent,
 } from '../botTriggerRoutes';
 import type { AccountAudienceContext } from '../marketplace/types';
+import { requiresSpecialistWorkspace } from './workspace';
 import { invalidLead, isAdminExclusive, matchesLeadSnapshot } from './leadPolicy';
 import { createSpecialistScheduler, type SpecialistSchedulerHandle } from './scheduler';
 import { isSpecialistServiceUsername, specialistServiceUsername } from './serviceAccount';
@@ -114,6 +116,7 @@ export interface SpecialistRouteDeps {
     loadAudienceContext?: (accountId: string) => Promise<AccountAudienceContext | null>;
     ownsSession: (accountId: string, sessionId: string) => Promise<boolean>;
     listAccountNames?: (accountIds: string[]) => Promise<Record<string, string>>;
+    loadDispatchMachine: (id: string) => Promise<{ accountId: string; supportsIsolation: () => Promise<boolean> } | null>;
     listMachineNames?: (machineIds: string[]) => Promise<Record<string, string>>;
     listAdminOptions?: () => Promise<SpecialistAdminOptions>;
     listCreatorOptions?: (actor: { id: string; role: AccountRole }) => Promise<Omit<SpecialistCreatorOptions, 'quota' | 'defaultWebhookTemplate'>>;
@@ -143,7 +146,7 @@ export interface SpecialistRouteDeps {
         run: SpecialistRun;
         machineId: string;
         allowedMarketplaceItemIds: string[];
-        permissionMode: 'default' | 'read-only';
+        permissionMode: 'default' | 'read-only' | 'yolo';
         sessionId: string;
         prompt: string;
         title: string;
@@ -220,17 +223,6 @@ function createRateLimiter() {
         cur.count += 1;
         return true;
     };
-}
-
-export function frameUntrustedSpecialistInput(text: string, label: string): string {
-    const nonce = randomBytes(8).toString('hex');
-    const safeLabel = label.replace(/[^a-z0-9_-]/gi, '').slice(0, 32) || 'order';
-    const neutralized = text.replace(new RegExp(nonce, 'g'), '');
-    return [
-        `<untrusted-specialist-input kind="${safeLabel}" nonce="${nonce}">`,
-        neutralized,
-        `</untrusted-specialist-input nonce="${nonce}">`,
-    ].join('\n');
 }
 
 export function buildSpecialistDispatchPrompt(
@@ -390,6 +382,15 @@ export function registerSpecialistRoutes(
     deps: SpecialistRouteDeps,
 ) {
     const checkRate = createRateLimiter();
+    const validateWorkspace = async (machineId: string, ownerAccountId: string, audience: DigitalSpecialist['audience'], pending = false) => {
+        const machine = await deps.loadDispatchMachine(machineId);
+        if (!machine) throw new AccessError(400, 'specialist_machine_unavailable', '执行设备不可用，请重新选择设备');
+        if ((pending || requiresSpecialistWorkspace({ ownerAccountId, audience }, machine.accountId))
+            && !await machine.supportsIsolation().catch(() => false)) {
+            throw new AccessError(400, 'specialist_isolation_unavailable',
+                '此数字员工需要隔离工作区。请连接并升级目标 Agent、启用隔离沙箱，或选择支持隔离的在线宿主机。');
+        }
+    };
     const now = deps.now ?? Date.now;
     const seenWebhookNonces = new Map<string, number>();
     const specialistLocks = new Map<string, Promise<unknown>>();
@@ -458,7 +459,9 @@ export function registerSpecialistRoutes(
             description: spec.description,
             icon: spec.icon,
             avatarFile: spec.avatarFile ?? null,
+            posterFile: spec.posterFile ?? null,
             avatarUrl: spec.avatarFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.avatarFile)}` : null,
+            posterUrl: spec.posterFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.posterFile)}` : null,
             enabled: spec.enabled,
             ownerAccountId: spec.ownerAccountId,
             ownerName: ownerNames[spec.ownerAccountId] || spec.ownerAccountId.slice(0, 8),
@@ -549,11 +552,11 @@ export function registerSpecialistRoutes(
             throw new AccessError(400, 'invalid_specialist_asset', '头像资源文件名无效');
         }
         if (actor.role === 'admin') return;
-        if (existingSpecialist?.avatarFile === avatarFile) return;
+        if (existingSpecialist?.avatarFile === avatarFile || existingSpecialist?.posterFile === avatarFile) return;
         if (uploadedAvatarOwners.get(avatarFile) === actor.id) return;
         const snap = specialistStore.readSnapshot();
         const visibleExisting = snap.specialists.some((s) =>
-            s.avatarFile === avatarFile && isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx),
+            (s.avatarFile === avatarFile || s.posterFile === avatarFile) && isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx),
         );
         if (!visibleExisting || !existsBriefingAssetFile(avatarFile)) {
             throw new AccessError(403, 'specialist_asset_forbidden', '仅可使用自己上传的头像文件');
@@ -874,7 +877,7 @@ export function registerSpecialistRoutes(
             actorId: actor.id,
             actorDisplayName: actor.displayName,
         });
-        if (body.decision === 'reject' && run.triggeredByAccountId && run.triggeredByAccountId !== actor.id) {
+        if (body.decision === 'reject' && run.triggeredByAccountId) {
             void deps.onRunFinished?.({
                 specialist,
                 run,
@@ -992,7 +995,7 @@ export function registerSpecialistRoutes(
             const snap = specialistStore.readSnapshot();
             const allowed = uploadedAvatarOwners.get(filename) === actor.id
                 || snap.specialists.some((s) =>
-                    s.avatarFile === filename
+                    (s.avatarFile === filename || s.posterFile === filename)
                     && (
                         isSpecialistVisibleToAccount(s, actor.id, actor.role, audienceCtx)
                         || (canReviewSpecialistPublish(actor.role) && s.publishReview?.status === 'pending')
@@ -1101,10 +1104,7 @@ export function registerSpecialistRoutes(
             if (actor.role !== 'admin' && machine.ownership === 'personal' && input.shareTier !== 'exclusive') {
                 throw new AccessError(400, 'personal_machine_exclusive_only', '个人设备上的数字员工仅支持设为「个人专属」；如需同部门共享或全员公开，请选用集群执行机');
             }
-            if (actor.role !== 'admin' && machine.ownership === 'cluster' && input.execution.permissionMode !== 'read-only') {
-                throw new AccessError(403, 'cluster_permission_readonly_only', '成员在共享集群宿主机上创建的数字员工仅允许「只读模式」，以防误改共享环境');
-            }
-            const resolvedDirectory = actor.role !== 'admin' && machine.lockDirectory
+            const resolvedDirectory = actor.role !== 'admin' && (machine.lockDirectory || machine.ownership === 'cluster')
                 ? machine.defaultDirectory.trim()
                 : (input.execution.directory?.trim() || machine.defaultDirectory.trim());
             if (!resolvedDirectory || /[\x00-\x1f\x7f]/.test(resolvedDirectory)) {
@@ -1129,6 +1129,7 @@ export function registerSpecialistRoutes(
             }
             await validateOwnerAndApprovers(actor.id, approvers);
             assertAvatarAttachAllowed(input.avatarFile, actor, null, audienceCtx ?? null);
+            assertAvatarAttachAllowed(input.posterFile, actor, null, audienceCtx ?? null);
 
             if ((input.shareTier === 'department' || input.shareTier === 'public') && input.memoryScope === 'personal_only') {
                 throw new AccessError(400, 'personal_memory_not_shareable', '部门共享或全员公开的数字员工不可绑定「仅本人私密记忆」，请选择「部门只读知识」或「全员公开知识」');
@@ -1186,6 +1187,7 @@ export function registerSpecialistRoutes(
                 memoryScope: input.memoryScope,
                 icon: input.icon,
                 ...(input.avatarFile ? { avatarFile: input.avatarFile } : {}),
+                ...(input.posterFile ? { posterFile: input.posterFile } : {}),
                 enabled: input.enabled,
                 ownerAccountId: actor.id,
                 approverAccountIds: approvers,
@@ -1199,7 +1201,7 @@ export function registerSpecialistRoutes(
                     ...(input.execution.model?.trim() ? { model: input.execution.model.trim() } : {}),
                     ...(input.execution.effort ? { effort: input.execution.effort } : {}),
                     useWorktree: actor.role !== 'admin' && machine.ownership === 'cluster' ? false : input.execution.useWorktree,
-                    permissionMode: actor.role !== 'admin' && machine.ownership === 'cluster' ? 'read-only' as const : input.execution.permissionMode,
+                    permissionMode: input.execution.permissionMode,
                     allowedMarketplaceItemIds: safeAllowedItems,
                     systemInstructions: input.execution.systemInstructions,
                 },
@@ -1227,6 +1229,7 @@ export function registerSpecialistRoutes(
                 } else {
                     assertDirectCreation(actor);
                 }
+                await validateWorkspace(machine.id, actor.id, audience, publishReview?.status === 'pending');
                 return specialistStore.createSpecialist(createPayload, actor.id, nowMs);
             });
 
@@ -1291,7 +1294,8 @@ export function registerSpecialistRoutes(
             assertDirectCreation(actor);
             assertCreateRate(actor);
             const input = SpecialistMemberCreateInputSchema.parse(req.body ?? {});
-            return createForRequester(actor, input, await loadCreatorOptionsForActor(actor), reply);
+            const opts = await loadCreatorOptionsForActor(actor);
+            return createForRequester(actor, input, opts, reply);
         };
         scope.post('/v1/lmc/specialists', { bodyLimit: 128 * 1024 }, createDirect);
         scope.post('/v1/lmc/specialists/mine', { bodyLimit: 128 * 1024 }, createDirect);
@@ -1310,7 +1314,8 @@ export function registerSpecialistRoutes(
             assertCreateRate(actor);
             const opts = await loadCreatorOptionsForActor(actor);
             const admin = actor.role === 'admin';
-            const machines = opts.machines.filter(m => m.agents.length && (admin
+            const machines = opts.machines.filter(m => m.agents.length && (data.machineId
+                ? m.id === data.machineId : admin
                 ? m.id === hr.execution.machineId
                 : m.ownership === 'cluster' && m.defaultDirectory.trim()));
             const machine = machines.find(m => m.online && m.id === hr.execution.machineId)
@@ -1322,12 +1327,12 @@ export function registerSpecialistRoutes(
             const input = SpecialistMemberCreateInputSchema.parse({
                 name: data.name, role: data.roleTitle, duty: data.description.slice(0, 120), description: data.description,
                 businessLine: data.businessLine, samplePrompt: data.samplePrompt, icon: data.icon,
-                shareTier: data.shareTier, memoryScope,
+                shareTier: data.shareTier, memoryScope, posterFile: data.posterFile,
                 execution: {
                     machineId: machine.id,
                     ...(admin && !machine.defaultDirectory.trim() ? { directory: hr.execution.directory } : {}),
                     agent: machine.agents.includes(hr.execution.agent) ? hr.execution.agent : machine.agents[0],
-                    permissionMode: admin ? data.permissionMode : 'read-only',
+                    permissionMode: data.permissionMode,
                     allowedMarketplaceItemIds: data.allowedMarketplaceItemIds,
                     systemInstructions: data.systemInstructions,
                 },
@@ -1367,9 +1372,11 @@ export function registerSpecialistRoutes(
                 if (actor.role !== 'admin' && (latest.isHrSpecialist || latest.ownerAccountId !== actor.id)) {
                     throw new AccessError(403, 'specialist_edit_forbidden', '仅数字员工创建负责人或主管理员可维护该员工配置');
                 }
+                const isDisableOnly = patch.enabled === false
+                    && Object.entries(patch).every(([k, v]) => k === 'enabled' || v === undefined);
                 const nextMachineId = patch.execution?.machineId ?? latest.execution.machineId;
                 const machine = opts.machines.find((m) => m.id === nextMachineId);
-                if (actor.role !== 'admin' && !machine) {
+                if (actor.role !== 'admin' && !machine && !isDisableOnly) {
                     throw new AccessError(403, 'specialist_machine_forbidden', '所选执行设备不在你的授权范围内');
                 }
                 const nextAgent = patch.execution?.agent ?? latest.execution.agent;
@@ -1384,11 +1391,8 @@ export function registerSpecialistRoutes(
                     throw new AccessError(400, 'personal_machine_exclusive_only', '个人设备上的数字员工仅支持设为「个人专属」；如需同部门共享或全员公开，请选用集群执行机');
                 }
                 const nextPermMode = patch.execution?.permissionMode ?? latest.execution.permissionMode;
-                if (actor.role !== 'admin' && machine?.ownership === 'cluster' && nextPermMode !== 'read-only') {
-                    throw new AccessError(403, 'cluster_permission_readonly_only', '成员在共享集群宿主机上创建的数字员工仅允许「只读模式」');
-                }
                 let nextDirectory = latest.execution.directory;
-                if (actor.role !== 'admin' && machine?.lockDirectory) {
+                if (actor.role !== 'admin' && machine && (machine.lockDirectory || machine.ownership === 'cluster')) {
                     nextDirectory = machine.defaultDirectory.trim() || latest.execution.directory;
                 } else if (patch.execution?.directory !== undefined) {
                     const trimmedDir = patch.execution.directory.trim();
@@ -1419,6 +1423,7 @@ export function registerSpecialistRoutes(
                     }
                     await validateOwnerAndApprovers(undefined, nextApprovers);
                 }
+                assertAvatarAttachAllowed(patch.posterFile, actor, latest, audienceCtx ?? null);
                 if (patch.avatarFile !== undefined) {
                     assertAvatarAttachAllowed(patch.avatarFile, actor, latest, audienceCtx ?? null);
                 }
@@ -1488,6 +1493,15 @@ export function registerSpecialistRoutes(
 
                 if (latest.execution.allowChildWorkers && (actor.role !== 'admin' || nextPublishReview?.status === 'pending'
                     || !await isAdminExclusive(latest.ownerAccountId, nextAudience, deps.loadAccount))) throw invalidLead();
+                const needsWorkspaceValidation = (
+                    nextMachineId !== latest.execution.machineId
+                    || nextAudience !== latest.audience
+                    || (patch.enabled === true && !latest.enabled)
+                    || (nextPublishReview?.status === 'pending' && !wasPending)
+                );
+                if (needsWorkspaceValidation) {
+                    await validateWorkspace(nextMachineId, latest.ownerAccountId, nextAudience, nextPublishReview?.status === 'pending');
+                }
                 const { specialist } = specialistStore.updateSpecialist(id, {
                     ...(patch.name !== undefined ? { name: patch.name } : {}),
                     ...(patch.role !== undefined ? { role: patch.role } : {}),
@@ -1498,6 +1512,7 @@ export function registerSpecialistRoutes(
                     memoryScope: nextMemoryScope,
                     ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
                     ...(patch.avatarFile !== undefined ? { avatarFile: patch.avatarFile } : {}),
+                    ...(patch.posterFile !== undefined ? { posterFile: patch.posterFile } : {}),
                     ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
                     ...(nextApprovers !== undefined ? { approverAccountIds: nextApprovers } : {}),
                     ...(nextAudience !== latest.audience ? { audience: nextAudience } : {}),
@@ -1509,7 +1524,7 @@ export function registerSpecialistRoutes(
                         ...(patch.execution?.model !== undefined ? { model: patch.execution.model } : {}),
                         ...(patch.execution?.effort !== undefined ? { effort: patch.execution.effort } : {}),
                         useWorktree: nextWorktree,
-                        permissionMode: actor.role !== 'admin' && machine?.ownership === 'cluster' ? 'read-only' as const : nextPermMode,
+                        permissionMode: nextPermMode,
                         allowedMarketplaceItemIds: nextAllowedItems,
                         ...(patch.execution?.systemInstructions !== undefined ? { systemInstructions: patch.execution.systemInstructions } : {}),
                     },
@@ -1578,6 +1593,7 @@ export function registerSpecialistRoutes(
             });
             if (!deleted) throw new AccessError(404, 'specialist_not_found', '找不到该数字员工');
             for (const cr of cancelledRuns) {
+                void deps.onRunFinished?.({ specialist: existing, run: cr, recipientAccountIds: collectNotifyAccounts(existing, cr) }).catch(() => {});
                 if (cr.sessionId) {
                     const mId = cr.executionSnapshot?.machineId || cr.machineId || existing?.execution.machineId;
                     void stopSessionBestEffort(mId, cr.sessionId);
@@ -1600,15 +1616,20 @@ export function registerSpecialistRoutes(
                 throw new AccessError(400, 'invalid_specialist_id', '专员 ID 格式无效');
             }
             const body = SpecialistPublishReviewInputSchema.parse(req.body ?? {});
-            const reviewed = await withSpecialistLock(id, async () =>
-                specialistStore.reviewSpecialistPublish(id, {
+            const reviewed = await withSpecialistLock(id, async () => {
+                const current = specialistStore.getSpecialist(id);
+                if (current && body.decision === 'approve' && current.publishReview?.status === 'pending') {
+                    if (current.execution.allowChildWorkers) throw invalidLead();
+                    await validateWorkspace(current.execution.machineId, current.ownerAccountId, current.audience, true);
+                }
+                return specialistStore.reviewSpecialistPublish(id, {
                     decision: body.decision,
                     expectedUpdatedAt: body.expectedUpdatedAt,
                     reviewerAccountId: actor.id,
                     reviewerName: actor.displayName,
                     note: body.note ?? null,
-                }, now()),
-            );
+                }, now());
+            });
             const snap = specialistStore.readSnapshot();
             const [ownerNames, machineNames] = await Promise.all([
                 deps.listAccountNames ? deps.listAccountNames([reviewed.ownerAccountId]).catch(() => ({} as Record<string, string>)) : Promise.resolve({} as Record<string, string>),
@@ -1836,13 +1857,12 @@ export function registerSpecialistRoutes(
                 if (specialist && (body.action === 'fail' || specialist.delivery.notifyOwnerOnComplete)) {
                     finishRecipients.add(specialist.ownerAccountId);
                 }
-                if (finishRecipients.size > 0) {
-                    void deps.onRunFinished?.({
-                        specialist,
-                        run,
-                        recipientAccountIds: [...finishRecipients],
-                    }).catch(() => {});
-                }
+                // Recovery and source-session handoff are independent of inbox preferences.
+                void deps.onRunFinished?.({
+                    specialist,
+                    run,
+                    recipientAccountIds: [...finishRecipients],
+                }).catch(() => {});
             }
 
             await deps.onAudit?.(actor.id, `specialist.run.${body.action}`, {
@@ -1901,6 +1921,7 @@ export function registerSpecialistRoutes(
                 revokeSessionTokensBestEffort(specialist?.serviceAccountId, run.sessionId);
             }
             deps.notifyRealtime?.(collectNotifyAccounts(specialist, run));
+            void deps.onRunFinished?.({ specialist, run, recipientAccountIds: collectNotifyAccounts(specialist, run) }).catch(() => {});
             if (preRun.pendingApproval?.id) {
                 deps.onApprovalResolved?.({
                     runId: run.id,
@@ -1939,6 +1960,8 @@ export function registerSpecialistRoutes(
                 input.ownerAccountId ?? actor.id, resolveSpecialistAudience(input.accessScope, input.audience), deps.loadAccount,
             )) throw invalidLead();
             await validateOwnerAndApprovers(input.ownerAccountId ?? actor.id, input.approverAccountIds);
+            await validateWorkspace(input.execution.machineId, input.ownerAccountId ?? actor.id,
+                resolveSpecialistAudience(input.accessScope, input.audience));
             const { specialist: createdSpecialist, webhookSecret } = await withSpecialistLock('__admin__', async () =>
                 specialistStore.createSpecialist(input, actor.id, now()),
             );
@@ -1998,6 +2021,16 @@ export function registerSpecialistRoutes(
                     if (!await isAdminExclusive(patch.ownerAccountId ?? current.ownerAccountId, audience, deps.loadAccount)) throw invalidLead();
                 }
                 await validateOwnerAndApprovers(patch.ownerAccountId, patch.approverAccountIds);
+                if (current) {
+                    const nextMachineId = patch.execution?.machineId ?? current.execution.machineId;
+                    const nextOwnerAccountId = patch.ownerAccountId ?? current.ownerAccountId;
+                    const nextAudience = resolveSpecialistAudience(patch.accessScope, patch.audience, current.audience);
+                    const audienceChanged = JSON.stringify(nextAudience) !== JSON.stringify(current.audience);
+                    const reEnabled = patch.enabled === true && !current.enabled;
+                    if (nextMachineId !== current.execution.machineId || nextOwnerAccountId !== current.ownerAccountId || audienceChanged || reEnabled) {
+                        await validateWorkspace(nextMachineId, nextOwnerAccountId, nextAudience, current.publishReview?.status === 'pending');
+                    }
+                }
                 return { ...specialistStore.updateSpecialist(id, patch, now()), patch };
             });
             let specialist = updatedSpecialist;
@@ -2052,6 +2085,7 @@ export function registerSpecialistRoutes(
             });
             if (!deleted) throw new AccessError(404, 'specialist_not_found', '找不到该数字专员');
             for (const cr of cancelledRuns) {
+                void deps.onRunFinished?.({ specialist: existing, run: cr, recipientAccountIds: collectNotifyAccounts(existing, cr) }).catch(() => {});
                 if (cr.sessionId) {
                     const mId = cr.executionSnapshot?.machineId || cr.machineId || existing?.execution.machineId;
                     void stopSessionBestEffort(mId, cr.sessionId);
@@ -2271,5 +2305,20 @@ export function registerSpecialistRoutes(
         );
     });
 
-    return { scheduler, applyDecision: applyDecisionForActor };
+    // A clean native turn can finish without a tool report. Never settle a pending approval or child turn.
+    const settleTurn = async (sessionId: string, accountId: string, runId: string, summary: string) => {
+        const initial = specialistStore.getRun(runId);
+        if (!initial || !summary.trim()) return;
+        await withSpecialistLock(initial.specialistId, async () => {
+            const current = specialistStore.getRun(runId);
+            const spec = specialistStore.getSpecialist(initial.specialistId);
+            if (current?.status !== 'running' || current.sessionId !== sessionId || spec?.serviceAccountId !== accountId) return;
+            const { run } = specialistStore.reportFromSession({ sessionId, runId, action: 'complete', summary }, now());
+            revokeSessionTokensBestEffort(accountId, sessionId, 10_000);
+            const recipientAccountIds = collectNotifyAccounts(spec, run);
+            deps.notifyRealtime?.(recipientAccountIds);
+            void deps.onRunFinished?.({ specialist: spec, run, recipientAccountIds }).catch(() => {});
+        });
+    };
+    return { scheduler, applyDecision: applyDecisionForActor, settleTurn };
 }

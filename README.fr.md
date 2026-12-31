@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/i18n/yulor-hero-dark-fr.svg" />
   <source media="(prefers-color-scheme: light)" srcset="brand/i18n/yulor-hero-light-fr.svg" />
-  <img src="brand/i18n/yulor-hero-light-fr.svg" alt="Yulor · 悠络 — Espace de travail auto-hébergé pour Claude Code, OpenAI Codex et Antigravity" width="100%" />
+  <img src="brand/i18n/yulor-hero-light-fr.svg" alt="Yulor — Espace de travail auto-hébergé pour Claude Code, OpenAI Codex et Antigravity" width="100%" />
 </picture>
 
 <h3>Pilotez Claude Code, Codex et Antigravity sur toutes vos machines — depuis un seul plan de contrôle auto-hébergé.</h3>
@@ -31,12 +31,12 @@
 
 <p id="languages">
   <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
-  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
-  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
-  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
-  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">Chinois simplifié</a> ·
+  <a href="README.zh-TW.md">Chinois traditionnel – Taïwan</a> ·
+  <a href="README.zh-HK.md">Chinois traditionnel – Hong Kong</a> ·
+  <a href="README.zh-MO.md">Chinois traditionnel – Macao</a> ·
+  <a href="README.zh-SG.md">Chinois simplifié – Singapour</a><br />
+  <a href="README.ja.md">Japonais</a> ·
   <strong>Français</strong> ·
   <a href="README.de.md">Deutsch</a> ·
   <a href="README.es.md">Español</a> ·
@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.229` · `Agent 1.2.369`** — Créez un spécialiste numérique personnel avec Cyber HR, partagez-le avec votre service ou demandez son approbation pour toute l’équipe. Retrouvez les spécialistes dans le catalogue et épinglez vos favoris au-dessus du champ de saisie.
+> **`v2.10.230` · `Agent 1.2.370`** — Les spécialistes numériques disposent de badges recto verso au format 3:4 et peuvent transmettre leurs résultats au centre de coordination. Les hôtes partagés isolent les tâches autonomes. Les rapports distinguent la consommation des membres de celle des spécialistes numériques.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -353,7 +353,7 @@ Schémas HTML locaux : [architecture](docs/diagrams/architecture.html), [démarr
 
 | Sujet | Guide |
 |---|---|
-| **Installation, déploiement &amp; mise à jour** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Installation, déploiement &amp; mise à jour** | [English](deploy/lmc/README.md) · [Chinois simplifié](deploy/lmc/README.zh-CN.md) |
 | **Protocole &amp; sessions** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
 | **Chiffrement &amp; clés** | [Encryption](docs/encryption.md) |
 | **Architecture &amp; montée en charge** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |

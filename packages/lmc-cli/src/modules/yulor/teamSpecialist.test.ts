@@ -189,7 +189,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             expect(z.object(YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema).parse(args)).toEqual(args);
             for (const bad of [{ duplicate_check_summary: 'short' }, { duplicate_check_summary: 'x'.repeat(501) },
                 { ownerAccountId: 'admin' }, { isHrSpecialist: true }, { machineId: 'private' }, { allowChildWorkers: true },
-                { department_ids: ['../dept'] }, { permission_mode: 'yolo' }]) {
+                { department_ids: ['../dept'] }, { permission_mode: 'invalid' }]) {
                 expect((await runTeamSpecialist(port, { ...args, ...bad } as any)).isError).toBe(true);
             }
             expect(request).not.toHaveBeenCalled();
@@ -262,6 +262,19 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         // Missing required fields return clean tool errors without hitting server
         const badProgress = await runTeamSpecialist(port, { action: 'report_progress' });
         expect(badProgress.isError).toBe(true);
+    });
+
+    it('maps authorized autonomous specialists across engines without elevating children or incoming overrides', () => {
+        const birth = { specialistId: 'sp_abcdef123456', runId: 'sr_1234567890abcdef', permissionMode: 'yolo' as const };
+        const restored = readSpecialistBirthFromEnv(buildSpecialistEnvVars(birth))!;
+        for (const engine of ['codex', 'claude', 'agy'] as const) {
+            const expected = engine === 'claude' ? 'bypassPermissions' : 'yolo';
+            const args: string[] = [];
+            appendDaemonSpawnModeArgs(args, { directory: '.', specialistContext: restored }, engine);
+            expect(args).toEqual(['--permission-mode', expected]);
+            expect(clampSpecialistRuntimePermissionMode(engine, undefined, restored)).toBe(expected);
+            expect(clampSpecialistRuntimePermissionMode(engine, 'yolo', { ...birth, specialistChildWorker: true })).toBe('default');
+        }
     });
 
     it('closes CR P1-1, P1-2, P1-3, P3-4 CLI security regressions cleanly', async () => {
@@ -631,7 +644,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             tracker.onAssistantText('开始执行自检...');
             tracker.onToolCall('call_a');
             tracker.onToolCall('call_b');
-            tracker.onPermissionDenied('call_a');
+            tracker.onPermissionDenied('call_a', 'nowledge-mem/memory_search');
             // Progress chatter while call_b is still in flight MUST NOT count as final post-tool conclusion
             tracker.onAssistantText('正在等待另一个工具');
             tracker.onToolResult('call_b');
@@ -647,7 +660,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
                 },
             });
             expect(await settleSpecialistTurnOutput(failGuard, tracker.getSnapshot())).toBe(true);
-            expect(failPosts[0]).toMatchObject({ action: 'fail' });
+            expect(failPosts[0]).toMatchObject({ action: 'fail', error: expect.stringContaining('（nowledge-mem/memory_search）') });
 
             // Once all tool calls have completed, genuine post-tool conclusion settles cleanly as `complete`
             tracker.onAssistantText('已完成核对');

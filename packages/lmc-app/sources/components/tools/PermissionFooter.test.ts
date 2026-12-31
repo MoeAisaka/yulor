@@ -28,7 +28,8 @@ vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionTouchableOpacity: 'Touchable' }));
 const ops = vi.hoisted(() => ({ sessionAllow: vi.fn(async () => {}), sessionDeny: vi.fn(async () => {}), sessionSetAgentModes: vi.fn() }));
 vi.mock('@/sync/ops', () => ops);
-vi.mock('@/sync/storage', () => ({ useSession: () => ({ shared: false }), storage: {} }));
+const access = vi.hoisted(() => ({ session: { shared: false } as any }));
+vi.mock('@/sync/storage', () => ({ useSession: () => access.session, storage: {} }));
 vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { text: '#111', textSecondary: '#666', surface: '#fff', surfaceHigh: '#f4f4f4', divider: '#e5e5e5', textLink: '#E0457B' } } }),
 }));
@@ -58,7 +59,7 @@ const host = (tree: any, testID: string) => tree.root.find((node: any) => node.t
 const press = async (tree: any, testID: string) => { await act(async () => { await tree.root.findByProps({ testID }).props.onPress(); }); };
 
 describe('PermissionFooter', () => {
-    beforeEach(() => { ops.sessionAllow.mockClear(); ops.sessionDeny.mockClear(); ops.sessionSetAgentModes.mockClear(); });
+    beforeEach(() => { access.session = { shared: false }; ops.sessionAllow.mockClear(); ops.sessionDeny.mockClear(); ops.sessionSetAgentModes.mockClear(); });
 
     it('denies in one tap without a note (backward compatible call)', async () => {
         const tree = render();
@@ -131,5 +132,52 @@ describe('PermissionFooter', () => {
         expect(text.props.children).toBe('Writes outside the workspace');
         expect(render({ permission: { id: 'p1', status: 'pending', reason: '   ' } as any }).root.findAll((n: any) => n.props.testID === 'permission-reason')).toHaveLength(0);
         expect(render({ permission: { id: 'p1', status: 'approved', reason: 'done' } as any }).root.findAll((n: any) => n.props.testID === 'permission-reason')).toHaveLength(0);
+    });
+
+    it('unlocks a plain yes or no for whoever may approve digital staff tools, in both flavours', async () => {
+        const shared = { shared: true, accessActions: ['read'] };
+        const has = (tree: any, testID: string) => tree.root.findAllByProps({ testID }).length > 0;
+        for (const session of [shared, { ...shared, canApproveTools: false }]) {
+            access.session = session;
+            const locked = render();
+            expect([has(locked, 'permission-allow'), has(locked, 'permission-deny'), JSON.stringify(locked.toJSON()).includes('awaitingApprover')]).toEqual([false, false, true]);
+        }
+        access.session = { ...shared, canApproveTools: true };
+        const tree = render();
+        expect(JSON.stringify(tree.toJSON())).not.toContain('awaitingApprover');
+        await press(tree, 'permission-allow');
+        expect(ops.sessionAllow).toHaveBeenLastCalledWith('s1', 'p1');
+        await press(tree, 'permission-deny');
+        expect(ops.sessionDeny).toHaveBeenLastCalledWith('s1', 'p1', undefined, undefined, undefined, undefined);
+        // The server keeps only the yes or no, so nothing wider is promised.
+        expect(['permission-allow-tool', 'permission-note-toggle'].map((id) => has(tree, id))).toEqual([false, false]);
+        const codex = render({ toolName: 'CodexBash', metadata: { flavor: 'codex' } });
+        expect(['permission-codex-allow', 'permission-codex-allow-session', 'permission-codex-abort'].map((id) => has(codex, id))).toEqual([true, false, true]);
+        // The full grant keeps everything it had.
+        access.session = { shared: true, accessActions: ['read', 'approve'] };
+        expect(has(render(), 'permission-allow-tool')).toBe(true);
+    });
+
+    it('promises nothing wider to someone who may configure and decide single tools but lacks the approval right', async () => {
+        const has = (tree: any, testID: string) => tree.root.findAllByProps({ testID }).length > 0;
+        const wide = ['permission-allow-all-edits', 'permission-allow-everything', 'permission-allow-tool', 'permission-codex-allow-session'];
+        access.session = { shared: true, accessActions: ['read', 'configure', 'approve'] };
+        const tree = render({ toolName: 'ExitPlanMode', toolInput: {} });
+        expect(wide.slice(0, 2).map((id) => has(tree, id))).toEqual([true, true]);
+
+        access.session = { shared: true, accessActions: ['read', 'configure'], canApproveTools: true };
+        for (const toolName of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'ExitPlanMode', 'exit_plan_mode', 'Bash', 'CodexBash']) {
+            const limited = render({ toolName, toolInput: {} });
+            expect(wide.filter((id) => has(limited, id))).toEqual([]);
+            expect(has(limited, toolName === 'CodexBash' ? 'permission-codex-allow' : 'permission-allow')).toBe(true);
+        }
+        const edit = render({ toolName: 'Edit', toolInput: {} });
+        await press(edit, 'permission-allow');
+        expect(ops.sessionAllow.mock.calls).toEqual([['s1', 'p1']]);
+        // Every callback that widens is guarded itself, not only its button.
+        const source = readFileSync(resolve(__dirname, 'PermissionFooter.tsx'), 'utf8');
+        for (const [handler, guard] of [['handleApproveAllEdits', 'canWiden'], ['handleBypassPermissions', 'canWiden'], ['handleApproveForSession', 'hasApproveGrant'], ['handleCodexApproveForSession', 'hasApproveGrant']]) {
+            expect(source).toMatch(new RegExp(`const ${handler} = async \\(\\) => \\{\\s+if \\(!${guard} \\|\\|`));
+        }
     });
 });

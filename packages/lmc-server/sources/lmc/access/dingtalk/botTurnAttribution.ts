@@ -59,11 +59,15 @@ export function getActiveBotTurnAttribution(sessionId: string, now: number = Dat
  */
 export type BotTurnChannel = 'dingtalk_dm' | 'dingtalk_group';
 
+const dmOrigins = new Set<string>();
 const channelTurns = new Map<string, { channel: BotTurnChannel; endedAt: number | null }>();
 
 /** Starts (or replaces) the channel of `sessionId`'s running turn. */
 export function setActiveBotTurnChannel(sessionId: string, channel: BotTurnChannel): void {
     channelTurns.delete(sessionId);
+    dmOrigins.delete(sessionId);
+    if (channel === 'dingtalk_dm') dmOrigins.add(sessionId);
+    if (dmOrigins.size > MAX_TRACKED_SESSIONS) dmOrigins.delete(dmOrigins.values().next().value!);
     channelTurns.set(sessionId, { channel, endedAt: null });
     while (channelTurns.size > MAX_TRACKED_SESSIONS) {
         const oldest = channelTurns.keys().next().value;
@@ -81,6 +85,7 @@ export function markBotTurnChannelEnded(sessionId: string, now: number = Date.no
 /** Forgets the robot channel of `sessionId` at once: the next turn came from the web or the app. */
 export function clearActiveBotTurnChannel(sessionId: string): void {
     channelTurns.delete(sessionId);
+    dmOrigins.delete(sessionId);
 }
 
 /** The channel of the running robot turn, or of one that ended less than the grace period ago. */
@@ -94,7 +99,14 @@ export function getActiveBotTurnChannel(sessionId: string, now: number = Date.no
     return entry.channel;
 }
 
+// A worker can finish long after the short usage attribution grace period. Any
+// intervening web/group input invalidates this provenance before the next turn.
+export function hasDmOrigin(sessionId: string): boolean {
+    return dmOrigins.has(sessionId);
+}
+
 export function clearBotTurnAttributionForTest(): void {
     turns.clear();
     channelTurns.clear();
+    dmOrigins.clear();
 }

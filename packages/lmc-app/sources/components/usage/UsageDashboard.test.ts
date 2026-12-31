@@ -212,3 +212,38 @@ describe('UsageDashboard compute pools', () => {
         vi.unstubAllGlobals();
     });
 });
+
+describe('UsageDashboard people and digital staff', () => {
+    const usage = (active: number, tokens: number) => ({ active, tokens, requests: 1, sessions: null, cost: null });
+    const draw = async (extra: object) => {
+        let tree: any;
+        await act(async () => { tree = create(React.createElement(UsageDashboard, { ...baseProps(0), ...extra })); });
+        return tree;
+    };
+
+    it('switches between everyone, people and staff, and says the average counts people only', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const onIdentityFilter = vi.fn();
+        const tree = await draw({
+            identityFilter: 'human', onIdentityFilter,
+            identityBreakdown: { human: usage(4, 800), specialist: usage(2, 1600), combined: usage(6, 2400) },
+        });
+        const pill = (kind: string) => tree.root.findByProps({ testID: `usage-identity-filter-${kind}` });
+        expect(['all', 'human', 'specialist'].map((kind) => pill(kind).props.accessibilityState.checked)).toEqual([false, true, false]);
+        await act(async () => { pill('specialist').props.onPress(); });
+        await act(async () => { pill('all').props.onPress(); });
+        expect(onIdentityFilter.mock.calls).toEqual([['specialist'], ['all']]);
+        for (const id of ['usage-identity-human', 'usage-identity-specialist', 'usage-identity-leverage', 'usage-identity-per-person']) expect(tree.root.findAllByProps({ testID: id })).toHaveLength(1);
+        expect(tree.root.findByProps({ testID: 'usage-identity-note' }).children).toEqual(['lmc.identity.humansOnly']);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+
+    it('has neither the switch nor the card on a server that does not tell them apart', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const tree = await draw({ identityBreakdown: null });
+        for (const id of ['usage-identity-filter', 'usage-identity-card']) expect(tree.root.findAllByProps({ testID: id })).toHaveLength(0);
+        await act(async () => tree.unmount());
+        vi.unstubAllGlobals();
+    });
+});

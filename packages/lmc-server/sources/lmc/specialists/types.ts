@@ -18,8 +18,8 @@ export const SPECIALIST_ICONS = [
 
 export type SpecialistIcon = (typeof SPECIALIST_ICONS)[number];
 
-/** Autonomous specialists never launch with yolo / bypassPermissions. */
-export const SPECIALIST_PERMISSION_MODES = ['default', 'read-only'] as const;
+/** Local autonomy never widens a specialist’s tool catalog or workspace. */
+export const SPECIALIST_PERMISSION_MODES = ['yolo', 'default', 'read-only'] as const;
 export type SpecialistPermissionMode = (typeof SPECIALIST_PERMISSION_MODES)[number];
 
 export const SPECIALIST_AGENTS = ['claude', 'codex', 'agy'] as const;
@@ -213,6 +213,7 @@ export interface DigitalSpecialist {
     publishReview?: SpecialistPublishReviewRecord | null;
     icon: SpecialistIcon;
     avatarFile?: string | null;
+    posterFile?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     /** Dedicated non-human service account ID owning this specialist's isolated execution sessions. */
@@ -342,7 +343,9 @@ export interface ClientDigitalSpecialist {
     description: string;
     icon: SpecialistIcon;
     avatarFile?: string | null;
+    posterFile?: string | null;
     avatarUrl?: string | null;
+    posterUrl?: string | null;
     enabled: boolean;
     ownerAccountId: string;
     ownerName: string;
@@ -424,7 +427,9 @@ export interface LiveReadingRoomSpecialist {
     duty: string;
     icon: SpecialistIcon;
     avatarFile?: string | null;
+    posterFile?: string | null;
     avatarUrl?: string | null;
+    posterUrl?: string | null;
     status: 'active' | 'scheduled' | 'needs_approval' | 'standby';
     runs7d: number;
     completed7d: number;
@@ -462,12 +467,14 @@ export const SpecialistExecutionInputSchema = z.object({
     model: z.string().trim().max(120).nullable().optional(),
     effort: z.enum(SPECIALIST_EFFORTS).nullable().optional(),
     useWorktree: z.boolean().default(false),
-    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('default'),
+    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('yolo'),
     allowedMarketplaceItemIds: z.array(z.string().trim().regex(SPECIALIST_ITEM_ID_RE)).max(MAX_ALLOWED_ITEMS_PER_SPECIALIST).default([]),
     systemInstructions: z.string().trim().max(3000).default(''),
 });
 
 export const SpecialistHrIntakeSchema = z.object({
+    posterFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE).nullable().optional(),
+    machineId: z.string().trim().regex(SAFE_MACHINE_ID_RE).optional(),
     name: z.string().trim().min(2).max(48),
     roleTitle: z.string().trim().min(2).max(48),
     description: z.string().trim().min(2).max(800),
@@ -478,7 +485,7 @@ export const SpecialistHrIntakeSchema = z.object({
     samplePrompt: z.string().trim().max(160).optional(),
     icon: z.enum(SPECIALIST_ICONS).optional(),
     accentColor: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional(),
-    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('read-only'),
+    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('yolo'),
     allowedMarketplaceItemIds: z.array(z.string().trim().regex(SPECIALIST_ITEM_ID_RE)).max(MAX_ALLOWED_ITEMS_PER_SPECIALIST).default([]),
     departmentIds: z.array(z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/)).max(40).default([]),
     duplicateCheckSummary: z.string().trim().min(10).max(500),
@@ -497,6 +504,7 @@ export const SpecialistCreateInputSchema = z.object({
     memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
     icon: z.enum(SPECIALIST_ICONS).default('sparkles'),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    posterFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '海报资源文件名无效').nullable().optional(),
     enabled: z.boolean().default(true),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).default([]),
@@ -541,6 +549,7 @@ export const SpecialistUpdateInputSchema = z.object({
     memoryScope: z.enum(SPECIALIST_MEMORY_SCOPES).optional(),
     icon: z.enum(SPECIALIST_ICONS).optional(),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    posterFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '海报资源文件名无效').nullable().optional(),
     enabled: z.boolean().optional(),
     ownerAccountId: z.string().trim().regex(SAFE_ACCOUNT_ID_RE).optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).optional(),
@@ -606,7 +615,7 @@ export const SpecialistMemberExecutionInputSchema = z.object({
     model: z.string().trim().max(120).nullable().optional(),
     effort: z.enum(SPECIALIST_EFFORTS).nullable().optional(),
     useWorktree: z.boolean().default(false),
-    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('read-only'),
+    permissionMode: z.enum(SPECIALIST_PERMISSION_MODES).default('yolo'),
     allowedMarketplaceItemIds: z.array(z.string().trim().regex(SPECIALIST_ITEM_ID_RE)).max(MAX_ALLOWED_ITEMS_PER_SPECIALIST).default([]),
     systemInstructions: z.string().trim().max(3000).default(''),
 }).strict();
@@ -622,6 +631,7 @@ export const SpecialistMemberCreateInputSchema = z.object({
     shareTier: z.enum(SPECIALIST_SHARE_TIERS).default('exclusive'),
     icon: z.enum(SPECIALIST_ICONS).default('sparkles'),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    posterFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '海报资源文件名无效').nullable().optional(),
     enabled: z.boolean().default(true),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).default([]),
     execution: SpecialistMemberExecutionInputSchema,
@@ -645,6 +655,7 @@ export const SpecialistMemberUpdateInputSchema = z.object({
     shareTier: z.enum(SPECIALIST_SHARE_TIERS).optional(),
     icon: z.enum(SPECIALIST_ICONS).optional(),
     avatarFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '头像资源文件名无效').nullable().optional(),
+    posterFile: z.string().trim().regex(SAFE_BRIEFING_ASSET_NAME_RE, '海报资源文件名无效').nullable().optional(),
     enabled: z.boolean().optional(),
     approverAccountIds: z.array(z.string().trim().regex(SAFE_ACCOUNT_ID_RE)).max(MAX_APPROVERS_PER_SPECIALIST).optional(),
     execution: SpecialistMemberExecutionInputSchema.partial().optional(),

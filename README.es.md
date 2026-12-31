@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/i18n/yulor-hero-dark-es.svg" />
   <source media="(prefers-color-scheme: light)" srcset="brand/i18n/yulor-hero-light-es.svg" />
-  <img src="brand/i18n/yulor-hero-light-es.svg" alt="Yulor · 悠络 — Espacio de trabajo autoalojado para Claude Code, OpenAI Codex y Antigravity" width="100%" />
+  <img src="brand/i18n/yulor-hero-light-es.svg" alt="Yulor — Espacio de trabajo autoalojado para Claude Code, OpenAI Codex y Antigravity" width="100%" />
 </picture>
 
 <h3>Dirige Claude Code, Codex y Antigravity en todas tus máquinas — desde un solo plano de control autoalojado.</h3>
@@ -31,12 +31,12 @@
 
 <p id="languages">
   <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
-  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
-  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
-  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
-  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">Chino simplificado</a> ·
+  <a href="README.zh-TW.md">Chino tradicional – Taiwán</a> ·
+  <a href="README.zh-HK.md">Chino tradicional – Hong Kong</a> ·
+  <a href="README.zh-MO.md">Chino tradicional – Macao</a> ·
+  <a href="README.zh-SG.md">Chino simplificado – Singapur</a><br />
+  <a href="README.ja.md">Japonés</a> ·
   <a href="README.fr.md">Français</a> ·
   <a href="README.de.md">Deutsch</a> ·
   <strong>Español</strong> ·
@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.229` · `Agent 1.2.369`** — Crea un especialista digital personal con Cyber HR, compártelo con tu departamento o solicita aprobación para todo el equipo. Busca especialistas en el catálogo y fija tus favoritos sobre el cuadro de texto.
+> **`v2.10.230` · `Agent 1.2.370`** — Los especialistas digitales tienen credenciales de dos caras en formato 3:4 y pueden enviar los resultados al centro de coordinación. Los servidores compartidos aíslan las tareas autónomas. Los informes desglosan el consumo de los miembros y de los especialistas digitales.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -353,7 +353,7 @@ Diagramas HTML locales: [arquitectura](docs/diagrams/architecture.html), [inicio
 
 | Tema | Guía |
 |---|---|
-| **Instalación, despliegue y actualización** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Instalación, despliegue y actualización** | [English](deploy/lmc/README.md) · [Chino simplificado](deploy/lmc/README.zh-CN.md) |
 | **Protocolo y sesiones** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
 | **Cifrado y claves** | [Encryption](docs/encryption.md) |
 | **Arquitectura y escalado** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |

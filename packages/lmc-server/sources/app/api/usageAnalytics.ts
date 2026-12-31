@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { quotaHistoryHandler, quotaHistoryRoutes } from './quotaHistory';
 import { resolveMemberWeeklyQuotaForAccount, type MemberWeeklyQuotaSummary } from './memberWeeklyQuota';
 import { honorStore } from '@/lmc/honors/store';
-import { withHumanAccountWhere } from '@/lmc/specialists/serviceAccount';
+import { loadAccountAudienceContext } from '@/lmc/marketplace/audienceContext';
+import { indexIdentities, identityKind, mayInspectIdentity, type IdentityAccount, type IdentityFilter } from '@/lmc/specialists/identity';
+import { identityUsage } from '@/lmc/specialists/usage';
+import { SPECIALIST_SERVICE_USERNAME_PREFIX, withHumanAccountWhere } from '@/lmc/specialists/serviceAccount';
 import { externalUsageStore, type ExternalAnalyticsBucket } from '@/lmc/leaderboard/externalUsageStore';
 import { z } from 'zod';
 import { USAGE_CHANNELS, UsageRecordSchema, usageTotal, type UsageChannel, type UsageRecord } from 'lmc-wire';
@@ -143,8 +146,15 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
             const owned = await db.session.findFirst({ where: { id: incoming.sessionId, accountId: userId }, select: { id: true } });
             if (!owned) { callback?.({ success: false }); return; }
             // Allow usage reports from both owned machines and authorized shared-device runs.
-            const ownedMachine = await db.machine.findFirst({ where: { id: incoming.machineId, accountId: userId }, select: { id: true } });
-            let machineAllowed = Boolean(ownedMachine);
+            // A service session has no machine grant of its own. Its authenticated
+            // runtime token binds both ids; never infer this from the report body.
+            const scope = parseRuntimeScope(connection.socket.data?.runtimeScope);
+            if (scope?.specialistService && (scope.sessionId !== incoming.sessionId || scope.machineId !== incoming.machineId)) {
+                callback?.({ success: false }); return;
+            }
+            let machineAllowed = scope?.specialistService === true || Boolean(await db.machine.findFirst({
+                where: { id: incoming.machineId, accountId: userId }, select: { id: true },
+            }));
             if (!machineAllowed) {
                 const sharedRun = await db.lmcDeviceRun.findFirst({
                     where: { sessionId: incoming.sessionId, accountId: userId, machineId: incoming.machineId },
@@ -193,6 +203,11 @@ export function usageAnalyticsHandler(userId: string, connection: ClientConnecti
 }
 
 export interface TeamUserUsageRow {
+    identityKind?: 'human' | 'specialist';
+    specialistId?: string | null;
+    badgeNumber?: number | null;
+    ownerDisplayName?: string | null;
+    totalCost?: number;
     accountId: string;
     username: string;
     adminNote?: string;
@@ -389,11 +404,13 @@ export function buildTeamDepartmentUsage(
         }
         const isActive = user.totals.requests > 0 || user.totals.totalTokens > 0;
         const aiBytes = user.traffic.effectiveAiBytes;
-        bucket.memberCount += 1;
-        if (isActive) bucket.activeMemberCount += 1;
+        if (user.identityKind !== 'specialist') {
+            bucket.memberCount += 1;
+            if (isActive) bucket.activeMemberCount += 1;
+            bucket.accountIds.push(user.accountId);
+        }
         addUsageTotals(bucket.totals, user.totals);
         bucket.aiTrafficBytes += aiBytes;
-        bucket.accountIds.push(user.accountId);
         addChannelUsage(bucket.channels, user.channels);
         for (const [engine, value] of Object.entries(user.engines)) {
             const entry = bucket.engines[engine] ?? (bucket.engines[engine] = { tokens: 0, requests: 0 });
@@ -423,11 +440,13 @@ export function buildTeamDepartmentUsage(
                 };
                 bucket.subs.set(department.leafDeptId, sub);
             }
-            sub.memberCount += 1;
-            if (isActive) sub.activeMemberCount += 1;
+            if (user.identityKind !== 'specialist') {
+                sub.memberCount += 1;
+                if (isActive) sub.activeMemberCount += 1;
+                sub.accountIds.push(user.accountId);
+            }
             addUsageTotals(sub.totals, user.totals);
             sub.aiTrafficBytes += aiBytes;
-            sub.accountIds.push(user.accountId);
         }
     }
 
@@ -676,11 +695,13 @@ export function buildTeamComputePoolUsage(
     for (const user of users) {
         const pid = user.computePool?.id ?? FALLBACK_DEFAULT_POOL_ID;
         const bucket = ensureBucket(pid, user.computePool?.name, user.computePool?.isDefault);
-        bucket.memberCount += 1;
-        if (user.totals.totalTokens > 0 || user.totals.requests > 0) bucket.activeMemberCount += 1;
-        bucket.accountIds.push(user.accountId);
+        if (user.identityKind !== 'specialist') {
+            bucket.memberCount += 1;
+            if (user.totals.totalTokens > 0 || user.totals.requests > 0) bucket.activeMemberCount += 1;
+            bucket.accountIds.push(user.accountId);
+        }
 
-        if (user.role !== 'admin' && Array.isArray(user.computePool?.extraPoolIds)) {
+        if (user.identityKind !== 'specialist' && user.role !== 'admin' && Array.isArray(user.computePool?.extraPoolIds)) {
             for (const extraPid of user.computePool.extraPoolIds) {
                 if (!extraPid || extraPid === pid) continue;
                 const extraBucket = buckets.get(extraPid);
@@ -1078,6 +1099,61 @@ function parseExternalPageCursor(cursor: string | undefined): { version: number;
     const offset = Number.parseInt(match[2], 10);
     if (!Number.isSafeInteger(version) || version < 0 || !Number.isSafeInteger(offset) || offset < 0) return 'invalid';
     return { version, offset };
+}
+
+// Independent deterministic budgets prevent service accounts from displacing human seats.
+async function usageRoster() {
+    const options = {
+        select: {
+            id: true, username: true, firstName: true, lastName: true, role: true, enabled: true,
+            dingtalkBinding: { select: { userId: true } },
+        },
+        orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+        take: 500,
+    };
+    const [humans, services] = await Promise.all([
+        db.account.findMany({ ...options, where: withHumanAccountWhere() }),
+        db.account.findMany({ ...options, where: { username: { startsWith: SPECIALIST_SERVICE_USERNAME_PREFIX } } }),
+    ]);
+    return [...humans, ...services];
+}
+
+// Cost is the reported amount only. Token-only federation buckets never imply an invented price.
+async function visibleUsageAccounts<T extends IdentityAccount>(roster: T[], viewerId: string, role: 'admin' | 'executive' | 'co_admin') {
+    if (role === 'admin') return roster;
+    const lookup = indexIdentities(roster);
+    const audience = roster.some(a => identityKind(a) === 'specialist')
+        ? await loadAccountAudienceContext(viewerId).catch(() => null) : null;
+    return roster.filter(a => identityKind(a) === 'specialist'
+        ? mayInspectIdentity(lookup(a), viewerId, role, audience)
+        : role !== 'executive' || a.role !== 'admin');
+}
+
+export async function loadIdentityUsage(accounts: IdentityAccount[], start: number, end: number, filter: IdentityFilter = 'all') {
+    const usage = identityUsage(accounts, filter);
+    const ids = accounts.map(a => a.id);
+    if (!ids.length) return usage.summary();
+    let cursor: string | undefined;
+    for (let scanned = 0; scanned < TEAM_USAGE_MAX_ROWS; scanned += TEAM_USAGE_PAGE_SIZE) {
+        const page = await db.usageReport.findMany({
+            where: { accountId: { in: ids }, key: { startsWith: 'u2:' }, sessionId: { not: null },
+                createdAt: { gte: new Date(start), lt: new Date(end) }, ...(cursor ? { id: { gt: cursor } } : {}) },
+            select: { id: true, accountId: true, data: true }, orderBy: { id: 'asc' }, take: TEAM_USAGE_PAGE_SIZE,
+        });
+        for (const row of page) {
+            const rec = fastReadUsageRecord(row.data.detail);
+            if (!rec) continue;
+            const attribution = sanitizeUsageAttribution(row.data.attribution);
+            const id = attribution ? attribution.speakerAccountId : row.accountId;
+            if (id) usage.record(id, usageTotal(rec.tokens), 1, row.data.cost?.total);
+        }
+        if (page.length < TEAM_USAGE_PAGE_SIZE) break;
+        cursor = page[page.length - 1].id;
+    }
+    for (const b of externalUsageStore.listAnalyticsBuckets({ sinceMs: start, untilMs: end })) {
+        usage.record(b.accountId, b.hasTokenSplit ? b.input + b.output + b.cacheRead + b.cacheWrite : b.tokens, b.requests);
+    }
+    return usage.summary();
 }
 
 export function usageAnalyticsRoutes(app: Fastify) {
@@ -1508,6 +1584,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             body: z.object({
+                identityFilter: z.enum(['all', 'human', 'specialist']).optional(),
                 start: z.number().int().positive(),
                 end: z.number().int().positive(),
                 tzOffsetMinutes: z.number().int().min(-840).max(840).optional(),
@@ -1527,21 +1604,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         const startDate = new Date(start);
         const endDate = new Date(end);
-        const [accounts, fileAssets, activeSessions] = await Promise.all([
-            db.account.findMany({
-                where: withHumanAccountWhere(),
-                select: {
-                    id: true,
-                    username: true,
-                    firstName: true,
-                    lastName: true,
-                    role: true,
-                    enabled: true,
-                    dingtalkBinding: { select: { userId: true } },
-                },
-                orderBy: { createdAt: 'asc' },
-                take: 500,
-            }),
+        const [roster, fileAssets, activeSessions] = await Promise.all([
+            usageRoster(),
             db.fileAsset.findMany({
                 where: { createdAt: { gte: startDate, lt: endDate }, state: 'ready' },
                 select: { accountId: true, size: true },
@@ -1555,6 +1619,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
             }),
         ]);
 
+        const accounts = await visibleUsageAccounts(roster, request.userId, actor.role);
+        const usage = identityUsage(accounts, request.body.identityFilter);
         // Keyset-paginated scan eliminates the old 20,000-row truncation on 30d team views.
         let reportsTruncated = false;
         let totalReportsScanned = 0;
@@ -1614,6 +1680,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
             accountRoleById.set(acc.id, acc.role);
         }
         const teamAccountIds = new Set(accounts.map((acc) => acc.id));
+        const hidden = new Set(roster.filter(a => !teamAccountIds.has(a.id)).map(a => a.id));
         /** Usage of group speakers without a team account, by department (top + leaf). */
         const guestByDepartment = new Map<string, { department: UsageAttribution['department']; st: AccState }>();
 
@@ -1705,6 +1772,12 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 const speakerAccountId = attribution?.speakerAccountId && teamAccountIds.has(attribution.speakerAccountId)
                     ? attribution.speakerAccountId
                     : null;
+                if (attribution?.speakerAccountId && hidden.has(attribution.speakerAccountId)) continue;
+                const principal = speakerAccountId ?? row.accountId;
+                if (!attribution || speakerAccountId) {
+                    usage.record(principal, usageTotal(rec.tokens), 1, row.data.cost?.total);
+                    if (!usage.matches(principal)) continue;
+                } else if (request.body.identityFilter === 'specialist') continue;
                 let st: AccState | undefined;
                 if (attribution && !speakerAccountId) {
                     const guestKey = attribution.department ? `${attribution.department.topDeptId}\u0000${attribution.department.leafDeptId}` : UNASSIGNED_DEPARTMENT_ID;
@@ -1889,7 +1962,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
             cursorCreatedAt = last.createdAt;
             cursorId = last.id;
         }
-        const truncated = accounts.length >= 500 || reportsTruncated || fileAssets.length >= 20000;
+        const serviceRosterCount = roster.filter((a) => a.username?.startsWith(SPECIALIST_SERVICE_USERNAME_PREFIX)).length;
+        const humanRosterCount = roster.length - serviceRosterCount;
+        const truncated = humanRosterCount >= 500 || serviceRosterCount >= 500 || reportsTruncated || fileAssets.length >= 20000;
 
         // Seamlessly merge pure-numeric federated usage buckets into each human account's analytics
         // so Dashboard members/departments/pools match the unified leaderboard without source leakage.
@@ -1902,6 +1977,8 @@ export function usageAnalyticsRoutes(app: Fastify) {
             const st = byAccount.get(b.accountId);
             if (!st) continue;
             const bTot = b.hasTokenSplit ? (b.input + b.output + b.cacheRead + b.cacheWrite) : b.tokens;
+            usage.record(b.accountId, bTot, b.requests);
+            if (!usage.matches(b.accountId)) continue;
             st.input += b.input;
             st.output += b.output;
             st.cacheRead += b.cacheRead;
@@ -1991,7 +2068,9 @@ export function usageAnalyticsRoutes(app: Fastify) {
         const now = Date.now();
         const externalLive = externalUsageStore.getFreshLiveTelemetry(now);
         const adminNotesByAccount = memberPolicyStore.listAdminNotes(accounts.map((acc) => acc.id));
-        const users: TeamUserUsageRow[] = accounts.map((acc) => {
+        const lookup = indexIdentities(roster, adminNotesByAccount);
+        const users: TeamUserUsageRow[] = accounts.filter(acc => usage.matches(acc.id)).map((acc) => {
+            const identity = lookup(acc);
             const st = byAccount.get(acc.id) ?? makeEmpty();
             const telemetry = getUserTelemetrySnapshot(acc.id, now);
             const rangeTraffic = queryAccountTrafficRange(acc.id, start, end);
@@ -2020,16 +2099,18 @@ export function usageAnalyticsRoutes(app: Fastify) {
             const attachmentBytes = attachBytesByAccount.get(acc.id) ?? 0;
             const totalRequests = Math.max(st.requests, rangeTraffic.requests);
             const adminNote = adminNotesByAccount[acc.id];
-            const displayName = formatAccountDisplayName(acc.firstName, acc.lastName);
+            const displayName = identity.spec?.name || formatAccountDisplayName(acc.firstName, acc.lastName);
             const dingtalkBound = Boolean(acc.dingtalkBinding?.userId);
-            const department = departmentsByAccount.get(acc.id) ?? null;
+            const department = departmentsByAccount.get(identity.owner?.id ?? acc.id) ?? null;
             const poolAttr = primaryPoolAttrByAccount.get(acc.id)
                 ?? resolvePoolAttributionFromDepartment(acc.id, acc.role, department, departmentPoolIndex);
             const poolAccess = poolAccessByAccount.get(acc.id);
             const poolMeta = poolViewById.get(poolAttr.poolId);
             return {
                 accountId: acc.id,
-                username: acc.username ?? acc.id.slice(-8),
+                ...identity.fields,
+                totalCost: usage.cost(acc.id),
+                username: identity.spec?.name || (acc.username ?? acc.id.slice(-8)),
                 ...(adminNote ? { adminNote } : {}),
                 ...(displayName ? { displayName } : {}),
                 ...(dingtalkBound ? { dingtalkBound: true } : {}),
@@ -2119,11 +2200,11 @@ export function usageAnalyticsRoutes(app: Fastify) {
                 }));
             const safeModelsByAccount = new Map(safeUsers.map((u) => [u.accountId, fullModelsByAccount.get(u.accountId) ?? []]));
             const safeDepartments = buildTeamDepartmentUsage(safeUsers, safeModelsByAccount, guests);
-            return { users: safeUsers, departments: safeDepartments, computePools: [], range: { start, end }, generatedAt: now, truncated };
+            return { ...usage.summary(), users: safeUsers, departments: safeDepartments, computePools: [], range: { start, end }, generatedAt: now, truncated };
         }
         const departments = buildTeamDepartmentUsage(users, fullModelsByAccount, guests);
         const computePools = buildTeamComputePoolUsage(users, fullModelsByAccount, configuredPools, machinePools, executionByPool);
-        return { users, departments, computePools, range: { start, end }, generatedAt: now, truncated };
+        return { ...usage.summary(), users, departments, computePools, range: { start, end }, generatedAt: now, truncated };
     });
 
     // Fast overview snapshot: live running concurrency, active/total sessions, and measured AI traffic in [start, end).
@@ -2132,6 +2213,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
         preHandler: app.authenticate,
         schema: {
             body: z.object({
+                identityFilter: z.enum(['all', 'human', 'specialist']).optional(),
                 start: z.number().int().positive(),
                 end: z.number().int().positive(),
                 scope: z.enum(['mine', 'team']).optional(),
@@ -2140,29 +2222,37 @@ export function usageAnalyticsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const { start, end } = request.body;
         const scope = request.body.scope ?? 'mine';
+        let viewerRole: 'admin' | 'co_admin' | 'executive' = 'admin';
         if (scope === 'team') {
             const actor = await db.account.findUnique({ where: { id: request.userId }, select: { role: true, enabled: true } });
             if (!actor?.enabled || (actor.role !== 'admin' && actor.role !== 'executive' && actor.role !== 'co_admin')) {
                 return reply.code(403).send({ error: '需要管理员或协管员权限' });
             }
+            viewerRole = actor.role;
         }
         if (end <= start || end - start > 32 * 86400_000) {
             return reply.code(400).send({ error: 'Invalid time range' });
         }
 
         const now = Date.now();
-        const sessionWhere = scope === 'team' ? {} : { accountId: request.userId };
-        const [accounts, totalSessionsRaw, activeGroups, fleetConcurrency] = await Promise.all([
-            scope === 'team'
-                ? db.account.findMany({ where: withHumanAccountWhere(), select: { id: true }, take: 500 })
-                : Promise.resolve([{ id: request.userId }]),
+        const filter = request.body.identityFilter ?? 'all';
+        const roster = scope === 'team'
+            ? await visibleUsageAccounts(await usageRoster(), request.userId, viewerRole)
+            : [{ id: request.userId }];
+        const selected = identityUsage(roster, filter);
+        const accounts = roster.filter(a => selected.matches(a.id));
+        const allTeam = scope === 'team' && filter === 'all' && viewerRole === 'admin';
+        const sessionWhere = scope === 'mine' && filter !== 'specialist' ? { accountId: request.userId }
+            : { accountId: { in: accounts.map(a => a.id) } };
+        const [identity, totalSessionsRaw, activeGroups, fleetConcurrency] = await Promise.all([
+            loadIdentityUsage(roster, start, end, filter),
             db.session.count({ where: sessionWhere }),
             db.session.groupBy({
                 by: ['accountId'],
                 where: { ...sessionWhere, active: true },
                 _count: { _all: true },
             }),
-            scope === 'team'
+            allTeam
                 ? loadFleetLiveConcurrency(now).catch(() => ({ running: 0, activeSessions: 0 }))
                 : Promise.resolve(null),
         ]);
@@ -2214,6 +2304,7 @@ export function usageAnalyticsRoutes(app: Fastify) {
 
         return {
             scope,
+            ...identity,
             range: { start, end },
             concurrency: {
                 running,

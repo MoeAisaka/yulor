@@ -1,5 +1,6 @@
+import { readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
-import { wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
+import { scrubSharedSandboxEnv, wrapCommandForSharedLinuxSandbox } from '@/daemon/linuxSandbox';
 import { buildSharedChildSshPathEnv, resolveExecutableFromCleanPath } from '@/daemon/sharedUserEnv';
 import { codexExecutable } from '@/runtime/managedRuntime';
 import { resolveCodexSharedAccountIsolation } from '@/daemon/sharedAccountIsolation';
@@ -759,13 +760,15 @@ export class CodexAppServerClient {
             startupIsolationArgs = resolveCodexSharedAccountIsolation({
                 workspaceDir: this.isolationOptions.workspaceDir ?? process.cwd(),
                 codexHomeDir: isolatedCodexHomeDir,
+                ignoreWorkspaceConfig: this.isolationOptions.ignoreWorkspaceConfig,
             }).startupCliArgs;
+            if (readSpecialistBirthFromEnv()?.permissionMode === 'read-only') startupIsolationArgs.push('--disable', 'shell_tool');
         }
         let command = executable;
         let args = ['app-server', ...startupIsolationArgs, '--listen', 'stdio://'];
         this.sandboxEnabled = false;
 
-        if (this.sandboxConfig?.enabled && process.platform !== 'win32') {
+        if (this.sandboxConfig?.enabled && process.platform !== 'win32' && process.env.LMC_SPECIALIST_ISOLATED !== '1') {
             try {
                 this.sandboxCleanup = await initializeSandbox(this.sandboxConfig, process.cwd());
                 const wrapped = await wrapForMcpTransport(executable, ['app-server', ...startupIsolationArgs, '--listen', 'stdio://']);
@@ -822,7 +825,7 @@ export class CodexAppServerClient {
         // Native child_process.spawn fails with ENOENT for .cmd shims (issues #980, #1016).
         const proc = crossSpawn(spawnCommand, launch.args, {
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: spawnEnv,
+            env: launch.sandboxed ? scrubSharedSandboxEnv(spawnEnv) : spawnEnv,
             windowsHide: true,
             // npm's `codex` shim starts the native app-server as a child. Keep
             // that tree in its own process group so shutdown does not leave the
@@ -1042,6 +1045,7 @@ export class CodexAppServerClient {
         } else {
             config = mcpServers ? { mcp_servers: mcpServers } : {};
         }
+        if (readSpecialistBirthFromEnv()?.permissionMode === 'read-only') config['features.shell_tool'] = false;
         if (this.serviceTier !== undefined) config.service_tier = this.serviceTier;
         if (this.serviceTier === 'fast') config['features.fast_mode'] = true;
         if (this.contextLimits.contextWindow !== undefined) config.model_context_window = this.contextLimits.contextWindow;

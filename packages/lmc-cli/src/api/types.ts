@@ -501,7 +501,7 @@ export type Metadata = {
   specialist?: {
     specialistId: string;
     runId: string;
-    permissionMode: 'default' | 'read-only';
+    permissionMode: 'default' | 'read-only' | 'yolo';
     allowedMarketplaceItemIds?: string[];
   };
   sharedDevice?: boolean;

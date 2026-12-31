@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ io: vi.fn() }));
+const mocks = vi.hoisted(() => ({ io: vi.fn(), sessions: {} as Record<string, any> }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, AppState: { currentState: 'active' } }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: 'test' } } }));
 vi.mock('@/auth/tokenStorage', () => ({ TokenStorage: {} }));
-vi.mock('./storage', () => ({ storage: { getState: () => ({ localSettings: {}, sessions: {} }) } }));
+vi.mock('./storage', () => ({ storage: { getState: () => ({ localSettings: {}, sessions: mocks.sessions }) } }));
 vi.mock('@/text', () => ({ t: (key: string) => key, getCurrentLanguage: () => 'en' }));
 vi.mock('./serverConfig', () => ({ getServerUrl: () => 'https://center.test' }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: (value: string) => value }));
@@ -221,5 +221,44 @@ describe('cold-tab session hydration and socket readiness', () => {
         const result = await apiSocket.sessionRPC('s-cold', 'readFile', { path: 'index.html' });
         expect(hydrator).toHaveBeenCalledWith('s-cold');
         expect(result).toEqual({ success: true, content: 'aGk=' });
+    });
+});
+
+describe('answering one tool request in a shared session', () => {
+    const post = vi.fn();
+    const answer = (params: unknown, method = 'permission') => apiSocket.sessionRPC('s1', method, params);
+    beforeEach(() => {
+        mocks.sessions.s1 = { shared: true, accessActions: ['read', 'configure'], canApproveTools: true };
+        post.mockReset().mockResolvedValue({ ok: true, json: async () => ({ result: 'r' }) });
+        vi.spyOn(apiSocket, 'request').mockImplementation(post);
+        const session = { encryptRaw: async (value: unknown) => JSON.stringify(value), decryptRaw: async () => null };
+        apiSocket.initialize({ endpoint: 'https://sync.example.test', token: 'synthetic-token' }, { getSessionEncryption: () => session } as unknown as Encryption);
+    });
+    afterEach(() => { delete mocks.sessions.s1; vi.restoreAllMocks(); });
+
+    it('lets a plain yes or no through', async () => {
+        for (const params of [
+            { id: 'p', approved: true, mode: undefined, allowTools: undefined, decision: undefined, updatedInput: undefined },
+            { id: 'p', approved: true, decision: 'approved' }, { id: 'p', approved: false }, { id: 'p', approved: false, decision: 'abort' }, { id: 'p', approved: false, decision: 'denied', reason: 'No' },
+        ]) await answer(params);
+        expect(post).toHaveBeenCalledTimes(5);
+    });
+
+    it('stops anything wider before it leaves, even with the right to configure', async () => {
+        for (const params of [
+            { id: 'p', approved: true, mode: 'acceptEdits' }, { id: 'p', approved: true, mode: 'bypassPermissions' }, { id: 'p', approved: true, mode: 'default' },
+            { id: 'p', approved: true, allowTools: ['Bash(ls)'] }, { id: 'p', approved: true, decision: 'approved_for_session' }, { id: 'p', approved: true, updatedInput: { command: 'rm' } },
+            { id: 'p', approved: false, decision: 'approved' }, { id: 'p', approved: true, somethingNew: 1 }, { id: '', approved: true }, { id: 'p' }, null, [],
+        ]) await expect(answer(params)).rejects.toThrow('sharedActionUnauthorized');
+        await expect(answer({ id: 'p', approved: true }, 'communication')).rejects.toThrow('sharedActionUnauthorized');
+        mocks.sessions.s1.canApproveTools = false;
+        await expect(answer({ id: 'p', approved: true })).rejects.toThrow('sharedActionUnauthorized');
+        expect(post).not.toHaveBeenCalled();
+    });
+
+    it('leaves the full approval right as wide as it was', async () => {
+        mocks.sessions.s1 = { shared: true, accessActions: ['approve'] };
+        await answer({ id: 'p', approved: true, mode: 'bypassPermissions' });
+        expect(post).toHaveBeenCalledTimes(1);
     });
 });

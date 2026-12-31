@@ -317,7 +317,7 @@ export async function runCodex(opts: {
 
     const specialistBirth = readSpecialistBirthFromEnv();
     const initialPermissionMode = specialistBirth
-        ? (specialistBirth.permissionMode === 'read-only' ? 'read-only' : 'default')
+        ? specialistBirth.permissionMode
         : normalizePermissionModeForEngine('codex', opts.permissionMode ?? DEFAULT_CODEX_PERMISSION_MODE);
     // Lineage from the daemon's spawn RPC (set by app-side fork / duplicate).
     const forkedFromSessionId = process.env.HAPPY_FORKED_FROM_SESSION_ID;
@@ -1371,7 +1371,7 @@ export async function runCodex(opts: {
             ? {
                 isolatedSharedAccount: true,
                 workspaceDir: process.cwd(),
-                ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+                ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId || specialistBirth),
                 managedMcpServers: sharedPolicyRuntime?.mcpServers,
                 extraEnv: sharedPolicyRuntime?.env,
             }

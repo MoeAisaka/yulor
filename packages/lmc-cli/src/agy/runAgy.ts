@@ -1,3 +1,4 @@
+import { specialistMemoryAccess } from './specialistMemoryAccess';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
 /**
@@ -13,6 +14,8 @@ import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
  */
 
 import { readFileSync } from 'node:fs';
+import { createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
+import { BasePermissionHandler } from '@/utils/BasePermissionHandler';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { join } from 'node:path';
@@ -384,7 +387,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   metadata.modelMode = initialSelection.model;
   metadata.effortLevel = initialSelection.effort;
   metadata.permissionMode = specialistBirth
-    ? (specialistBirth.permissionMode === 'read-only' ? 'read-only' : 'default')
+    ? specialistBirth.permissionMode
     : (normalizeRemotePermissionMode(opts.permissionMode) ?? 'default');
   metadata.sessionCapabilities = engineCapabilities('agy');
   if (missionBirth) {
@@ -698,21 +701,11 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     const directSqls = !policyAccountId
       ? extractDirectSqlMcpServers(bundle.mcpServers).map((s) => s.serverName)
       : [];
-    const writableNmem = Boolean(bundle.specialistServiceOnly && sharedPolicyRuntime?.specialistWritableMemorySpace
-      && bundle.specialistPersonalSpaceId === sharedPolicyRuntime.specialistWritableMemorySpace);
-    const hasVerifiedNmem = writableNmem || (
-      sharedPolicyRuntime?.groupSafeReadOnlyNmemMounted === true
-      && (
-        (bundle.specialistServiceOnly === true && Boolean(bundle.specialistSharedMemorySpace))
-        || bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
-      )
-    ) || (
-      bundle.mcpServers.some((s) => s.serverName === 'nowledge-mem')
-      && ownerMountedMcpServers.includes('nowledge-mem')
-    );
+    const memory = specialistMemoryAccess(bundle, sharedPolicyRuntime);
+    const { readOnlyNmem: hasVerifiedNmem, writableNmem } = memory;
     const effectiveMode = specialistBirth.permissionMode === 'read-only' || permissionMode === 'read-only' || permissionMode === 'plan'
       ? 'read-only' as const
-      : 'default' as const;
+      : specialistBirth.permissionMode;
     return {
       mode: effectiveMode,
       mcpServers: [...new Set(verifiedMcpServers)],
@@ -761,7 +754,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         managedMcpServers: sharedPolicyRuntime?.mcpServers,
         managedEnv: sharedPolicyRuntime?.env,
         managedPluginLinks: sharedPolicyRuntime?.agyPluginLinks,
-        ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+        ignoreWorkspaceConfig: isSpecialistServiceSession || Boolean(sessionOverrideAccountId),
+        specialistSessionId: specialistBirth ? session.sessionId : undefined,
         preserveHostConversationId: authoritativeMigrationConversationId,
         preserveConversationSourceAccountId: transferProvenance?.sourceAccountId,
         preserveConversationAllowHostSource: Boolean(
@@ -921,7 +915,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     })
     : null;
   let nudgeSessionMissionLoop: (() => void) | undefined;
-  const dynamicMission: DynamicSessionMissionController | null = !missionBirth && marketplaceBundle?.groupSafeOnly !== true && !isQuickAskSession
+  const dynamicMission: DynamicSessionMissionController | null = !missionBirth && !specialistBirth && marketplaceBundle?.groupSafeOnly !== true && !isQuickAskSession
     ? createDynamicSessionMissionController({
       engine: 'agy',
       machineId: settings.machineId,
@@ -934,7 +928,24 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       isSharedAccount: Boolean(policyAccountId),
     })
     : null;
+  const approvalAttention = createSessionAttentionNotifier(() => session);
+  const approvals = specialistBirth?.permissionMode === 'default' && !specialistBirth.specialistChildWorker
+    ? new class extends BasePermissionHandler {
+      protected getLogPrefix() { return '[Specialist]'; }
+      request(params: Record<string, any>): Promise<boolean> {
+        const id = randomUUID();
+        const toolName = String(params.toolCall?.name || params.toolCall?.title || 'tool');
+        const input = params.toolCall?.rawInput ?? params.toolCall?.input ?? {};
+        return new Promise((resolve, reject) => {
+          this.pendingRequests.set(id, { toolName, input, reject, resolve: result =>
+            resolve(result.decision === 'approved' || result.decision === 'approved_for_session') });
+          this.addPendingRequestToState(id, toolName, input);
+          approvalAttention.pending(id, { kind: 'permission', what: 'tool_permission', name: toolName, requestId: id });
+        });
+      }
+    }(session, approvalAttention) : null;
   const backend = new AgyBackend({
+    onSpecialistPermissionRequest: approvals ? params => approvals.request(params) : undefined,
     conversationId: activeConversationId,
     cwd: process.cwd(),
     permissionMode,
@@ -1198,8 +1209,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       const mcpTarget = safeIdRe.test(rawMcpServer) && safeIdRe.test(rawMcpTool)
         ? ` (${rawMcpServer}/${rawMcpTool})`
         : '';
-      specialistTurnTracker.onPermissionDenied(toolCallId);
-      log(`[specialist] Permission not granted (${reason}): ${toolName}${mcpTarget}`);
+      specialistTurnTracker.onPermissionDenied(toolCallId, mcpTarget ? rawMcpServer + '/' + rawMcpTool : toolName);
+      const check = payload?.memoryCheck;
+      const diagnostic = check === 'grant_missing' || check === 'route_mismatch' || check === 'tool_policy' ? ' ' + check : '';
+      log(`[specialist] Permission not granted (${reason}): ${toolName}${mcpTarget}${diagnostic}`);
       return;
     }
     if (msg.type === 'event' && (msg.name === 'agy-auto-review' || msg.name === 'agy-media-fallback')) {
@@ -1471,6 +1484,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }, 2000);
 
   async function handleAbort() {
+    approvals?.abortAll();
     log('Abort requested');
     turnNotifications.onAbort();
     if (autonomousTurnActive && !turnActive) {
@@ -1901,6 +1915,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           lastTurnAssistantText,
           postToolAssistantText: specialistSnap.postToolAssistantText,
           deniedPermissionInTurn: specialistSnap.deniedPermissionInTurn,
+          deniedTool: specialistSnap.deniedTool,
         });
         if (liveMissionRuntime) {
           await liveMissionRuntime.onTurnCompleted({
@@ -1962,6 +1977,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     refresh.dispose();
     nativeSchedules.dispose();
     turnNotifications.stop();
+    approvalAttention.stop();
+    approvals?.abortAll();
     progressMonitor.stop();
     clearIdleAcpHibernateTimer();
     agentMail.stop();

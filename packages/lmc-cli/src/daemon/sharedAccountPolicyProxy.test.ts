@@ -1,3 +1,5 @@
+import { specialistMemoryAccess } from '../agy/specialistMemoryAccess';
+import { isSpecialistAuthorizedPermissionRequest } from '../agy/AgyAcpSession';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -2160,6 +2162,26 @@ describe('sharedAccountPolicyProxy', () => {
         expect(runtime.groupSafeReadOnlyNmemMounted).toBe(true);
         expect(runtime.mcpServers).toHaveProperty('nowledge-mem');
 
+        const profile = (id: string, servers: typeof runtime.mcpServers) => prepareAgySharedAccountIsolation({
+            accountId: 'acct_spec_svc', lmcHomeDir: lmcHome, hostHomeDir: hostHome, workspaceDir: wsDir,
+            specialistServiceOnly: true, specialistSessionId: id, managedMcpServers: servers,
+        });
+        const first = profile('session1', runtime.mcpServers);
+        const other = profile('session2', {});
+        try {
+            expect(first.isManagedMcpServerCurrent('nowledge-mem')).toBe(true);
+            expect(other.isManagedMcpServerCurrent('nowledge-mem')).toBe(false);
+            const grant = specialistMemoryAccess(specBundle('shared-all'), runtime);
+            expect(grant).toEqual({ readOnlyNmem: true, writableNmem: false });
+            expect(specialistMemoryAccess(specBundle(), runtime).readOnlyNmem).toBe(false);
+            expect(isSpecialistAuthorizedPermissionRequest({
+                toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'nowledge-mem', ToolName: 'memory_search' } },
+            }, { mode: 'read-only', allowedServers: new Set(),
+                readOnlyNmem: grant.readOnlyNmem && first.isManagedMcpServerCurrent('nowledge-mem') })).toBe(true);
+        } finally {
+            first.cleanupLinksForTesting?.();
+            other.cleanupLinksForTesting?.();
+        }
         const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
         const readRes = await fetch(mcp.url, {
             method: 'POST',

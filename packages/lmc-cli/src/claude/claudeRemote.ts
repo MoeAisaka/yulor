@@ -22,7 +22,8 @@ import { configuration } from "@/configuration";
 import { getSharedRuntime } from "@/daemon/sharedRuntime";
 import { resolveClaudeSharedAccountIsolation } from "@/daemon/sharedAccountIsolation";
 import { resolveSharedAccountOverrideForSession } from "@/daemon/sharedAccountPolicyProxy";
-import { readSpecialistBirthFromEnv } from "@/modules/yulor/specialistRuntime";
+import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
+import { isSpecialistSafeMcpToolName, readSpecialistBirthFromEnv } from "@/modules/yulor/specialistRuntime";
 
 /**
  * Applies a throttled one-shot Marketplace catalog delta notice AFTER automatic-goal
@@ -197,7 +198,7 @@ export async function claudeRemote(opts: {
         : null;
     const claudeIsolation = (sharedRuntime || sessionOverrideAccountId)
         ? resolveClaudeSharedAccountIsolation(opts.path, {
-            ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId),
+            ignoreWorkspaceConfig: Boolean(sessionOverrideAccountId || sharedRuntime?.specialistService),
             isolatedUserConfigDir: Boolean(process.env.CLAUDE_CONFIG_DIR),
         })
         : null;
@@ -208,7 +209,8 @@ export async function claudeRemote(opts: {
         : baseSystemPrompt;
     const specialistBirth = readSpecialistBirthFromEnv();
     const effectiveClaudePermissionMode = specialistBirth
-        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const : 'default' as const)
+        ? (specialistBirth.permissionMode === 'read-only' ? 'plan' as const
+            : specialistBirth.permissionMode === 'yolo' ? 'bypassPermissions' as const : 'default' as const)
         : mapToClaudeMode(initial.mode.permissionMode);
     const sdkOptions: QueryOptions = {
         cwd: opts.path,
@@ -221,7 +223,7 @@ export async function claudeRemote(opts: {
         chrome: (claudeIsolation || specialistBirth) ? false : claudeChromeChoice(opts.claudeArgs),
         permissionMode: effectiveClaudePermissionMode,
         allowDangerouslySkipPermissions: specialistBirth
-            ? undefined
+            ? effectiveClaudePermissionMode === 'bypassPermissions' || undefined
             : (opts.allowWorkerPermissionControl
                 || initial.mode.permissionMode === 'bypassPermissions' || initial.mode.permissionMode === 'yolo' || undefined),
         model: initial.mode.model,
@@ -229,9 +231,27 @@ export async function claudeRemote(opts: {
         customSystemPrompt: initial.mode.customSystemPrompt ? initial.mode.customSystemPrompt + '\n\n' + effectiveSystemPrompt : undefined,
         appendSystemPrompt: initial.mode.appendSystemPrompt ? initial.mode.appendSystemPrompt + '\n\n' + effectiveSystemPrompt : effectiveSystemPrompt,
         allowedTools: initial.mode.allowedTools ? initial.mode.allowedTools.concat(opts.allowedTools) : opts.allowedTools,
-        disallowedTools: initial.mode.disallowedTools,
+        disallowedTools: specialistBirth?.permissionMode === 'read-only'
+            ? [...(initial.mode.disallowedTools ?? []), 'Bash', 'PowerShell', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'Task']
+            : initial.mode.disallowedTools,
         effort: initial.mode.effort,
-        canCallTool: (toolName: string, input: unknown, options: CanCallToolOptions) => opts.canCallTool(toolName, input, mode, options),
+        canCallTool: async (toolName: string, input: unknown, options: CanCallToolOptions) => {
+            // A headless read-only specialist cannot answer an interactive permission card.
+            if (specialistBirth?.permissionMode === 'read-only') {
+                const args = (input ?? {}) as Record<string, unknown>;
+                const match = /^mcp__([A-Za-z0-9_.-]+?)__([A-Za-z0-9_.-]+)$/.exec(toolName);
+                const allowed = match
+                    ? Object.hasOwn(opts.mcpServers ?? {}, match[1]) && (match[1] === 'nowledge-mem'
+                        ? GROUP_SAFE_NMEM_READONLY_TOOLS.has(match[2])
+                        : match[1] === 'happy'
+                            ? opts.allowedTools.includes(toolName)
+                            : isSpecialistSafeMcpToolName(match[2], 'read-only'))
+                    : ['Read', 'Glob', 'Grep', 'ToolSearch'].includes(toolName);
+                return allowed ? { behavior: 'allow', updatedInput: args }
+                    : { behavior: 'deny', message: 'This tool is unavailable in a read-only specialist session.' };
+            }
+            return opts.canCallTool(toolName, input, mode, options);
+        },
         abort: opts.signal,
         settingsPath: opts.hookSettingsPath,
     }
@@ -304,7 +324,7 @@ export async function claudeRemote(opts: {
             // stays in default mode, where every request reaches canCallTool, and the permission
             // handler approves it there. The next query launches with bypass itself.
             setPermissionMode: (mode: string) => response.setPermissionMode(
-                (mode === 'bypassPermissions' && !sdkOptions.allowDangerouslySkipPermissions ? 'default' : mode) as any,
+                (specialistBirth ? effectiveClaudePermissionMode : mode === 'bypassPermissions' && !sdkOptions.allowDangerouslySkipPermissions ? 'default' : mode) as any,
             ),
             setFastMode: applyFastMode,
         });

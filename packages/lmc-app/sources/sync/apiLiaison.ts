@@ -1,3 +1,4 @@
+import type { AccountIdentityFields, IdentityFilter } from '@/utils/lmc/accountIdentity';
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
 import type { LiveReadingRoomSpecialist } from './apiSpecialists';
@@ -128,10 +129,10 @@ export async function revokeLiaisonDigest(sessionId: string): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------
-// Executive intelligence: seven read-only team sources in one answer.
+// Executive intelligence: eight read-only team sources in one answer.
 // ---------------------------------------------------------------------------
 
-export type IntelSource = 'knowledge' | 'briefingsRoutines' | 'communityFeedback' | 'sharedSessions' | 'openWorkDigests' | 'specialists' | 'resources';
+export type IntelSource = 'knowledge' | 'briefingsRoutines' | 'communityFeedback' | 'sharedSessions' | 'openWorkDigests' | 'specialists' | 'resources' | 'memberSessions';
 /** The query names sources in snake case and the answer in camel case. */
 export const INTEL_SOURCE_PARAM: Record<IntelSource, string> = {
     knowledge: 'knowledge',
@@ -141,6 +142,7 @@ export const INTEL_SOURCE_PARAM: Record<IntelSource, string> = {
     openWorkDigests: 'open_work_digests',
     specialists: 'specialists',
     resources: 'resources',
+    memberSessions: 'member_sessions',
 };
 export const INTEL_SOURCES = Object.keys(INTEL_SOURCE_PARAM) as IntelSource[];
 
@@ -205,6 +207,18 @@ export interface IntelResourceItem {
     pinnedGlobally: boolean;
     updatedAt: number;
 }
+export interface IntelMemberSessionItem extends AccountIdentityFields {
+    sessionId: string;
+    accountId: string;
+    ownerName: string;
+    department: string | null;
+    title: string;
+    summary: string | null;
+    project: string | null;
+    engine: string;
+    active: boolean;
+    updatedAt: number;
+}
 export interface ExecutiveIntelResponse {
     generatedAt: number;
     query: string;
@@ -218,15 +232,18 @@ export interface ExecutiveIntelResponse {
         specialists: { label: string; items: IntelSpecialistItem[] };
         /** Absent where the server has no resource hub of its own. */
         resources: { label: string; items: IntelResourceItem[] };
+        /** Only for administrators and executives, and absent on older servers. */
+        memberSessions: { label: string; items: IntelMemberSessionItem[] };
     }>;
 }
 
 /** Only for accounts that may open the Reading Room; the server refuses everyone else. */
-export function fetchExecutiveIntelligence(options: { q?: string; sources?: readonly IntelSource[]; limit?: number }, signal?: AbortSignal) {
+export function fetchExecutiveIntelligence(options: { q?: string; sources?: readonly IntelSource[]; limit?: number; identityFilter?: IdentityFilter }, signal?: AbortSignal) {
     const params = new URLSearchParams();
     const q = options.q?.trim().slice(0, LIAISON_LIMITS.intelQuery);
     if (q) params.set('q', q);
     if (options.sources?.length && options.sources.length < INTEL_SOURCES.length) params.set('sources', options.sources.map((source) => INTEL_SOURCE_PARAM[source]).join(','));
+    if (options.identityFilter && options.identityFilter !== 'all') params.set('identityFilter', options.identityFilter);
     if (options.limit) params.set('limit', String(Math.max(1, Math.min(20, Math.floor(options.limit)))));
     const query = params.toString();
     return accountRequest<ExecutiveIntelResponse>(`/v1/lmc/executive/intelligence${query ? `?${query}` : ''}`, signal ? { signal } : undefined);

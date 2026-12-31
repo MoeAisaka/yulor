@@ -699,6 +699,14 @@ export interface Session {
     shared?: boolean;
     accessVersion?: number;
     accessActions?: string[];
+    /** Whose session it is: a person's or one of the digital staff's. An older server does not say. */
+    identityKind?: 'human' | 'specialist';
+    specialistId?: string | null;
+    badgeNumber?: number | null;
+    specialistAvatarUrl?: string | null;
+    ownerDisplayName?: string | null;
+    /** This viewer may answer its tool requests, allow once or deny, even without the wider approve grant. */
+    canApproveTools?: boolean;
     id: string,
     seq: number,
     createdAt: number,

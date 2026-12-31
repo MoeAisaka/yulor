@@ -67,9 +67,21 @@ describe('the edit form', () => {
 
     it('sends a new specialist without what was never set up', () => {
         const input = inputFrom(filled({ approverIds: ['me', 'you'] }), null);
-        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], accessScope: 'exclusive', memoryScope: 'personal_only', audience: { mode: 'targeted', deptIds: [], accountIds: [] }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'default' } });
+        expect(input).toMatchObject({ name: 'Ana', ownerAccountId: 'me', approverAccountIds: ['you'], accessScope: 'exclusive', memoryScope: 'personal_only', audience: { mode: 'targeted', deptIds: [], accountIds: [] }, triggers: { manualEnabled: true, schedule: null, webhook: null }, execution: { permissionMode: 'yolo' } });
         expect([input.execution.model, input.execution.effort]).toEqual([undefined, undefined]);
         expect(inputFrom(pickTier(filled(), 'public'), null)).toMatchObject({ accessScope: 'public', memoryScope: 'public_shared_only', audience: { mode: 'all' } });
+    });
+
+    it('never raises an old record without a permission mode, whoever edits it', () => {
+        const { permissionMode: _none, ...execution } = stored.execution;
+        const old = { ...stored, name: 'Ana', role: 'QA', duty: 'Checks', description: '', execution } as unknown as DigitalSpecialist;
+        const form = formFor(old, 'me', '');
+        expect(form.permissionMode).toBe('default');
+        expect(inputFrom({ ...form, instructions: 'New' }, old).execution.permissionMode).toBe('default');
+        const own = formFor(old, 'o', '', true);
+        expect(memberPatchFrom({ ...own, instructions: 'New' }, old, machines).execution!.permissionMode).toBe('default');
+        expect(memberPatchFrom(own, old, machines)).toEqual({});
+        expect(formFor(null, 'me', '').permissionMode).toBe('yolo');
     });
 
     it('switches a trigger off without losing its settings, clears a model or effort, and keeps exclusions', () => {
@@ -96,10 +108,11 @@ describe('self-service', () => {
     const rules = (patch: Partial<FormRules> = {}): FormRules => ({ member: true, machines: hosts, ownDepartment: { id: 'd', name: 'D' }, ...patch });
     const mine = { ...stored, name: 'Ana', role: 'QA', duty: 'Checks', description: '', icon: 'shield', enabled: true, shareTier: 'public', memoryScope: 'public_shared_only', businessLine: 'general', samplePrompt: '', execution: { ...stored.execution, machineId: 'host' } } as unknown as DigitalSpecialist;
 
-    it('keeps a shared host read-only in its own folder, and a personal computer to oneself', () => {
+    it('keeps a shared host to its own folder but leaves the mode alone, and a personal computer to oneself', () => {
         const shared = pickMachine(filled({ machineId: '', directory: '/typed', permissionMode: 'default', useWorktree: true }), 'host', hosts, true);
-        expect(shared).toMatchObject({ directory: '/one', permissionMode: 'read-only', useWorktree: false });
+        expect(shared).toMatchObject({ directory: '/one', permissionMode: 'default', useWorktree: false });
         const input = memberInputFrom(shared, null, hosts);
+        expect(input.execution).toMatchObject({ permissionMode: 'default', useWorktree: false });
         expect(input.execution).not.toHaveProperty('directory');
         expect(input.execution).not.toHaveProperty('allowChildWorkers');
         for (const key of ['ownerAccountId', 'audience', 'accessScope']) expect(input).not.toHaveProperty(key);

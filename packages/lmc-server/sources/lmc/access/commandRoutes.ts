@@ -363,7 +363,7 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
             // and per-user model/effort/fastMode policies.
             if (input.method === 'set-agent-modes') {
                 const updated = await accessTransaction(async tx => {
-                    const current = await requireSessionAction(tx, verified.userId, sessionId, requiredAction);
+                    const current = await requireSessionAction(tx, verified.userId, sessionId, requiredAction, input.method);
                     await authorizeDeviceRun(tx, sessionId);
                     if (!current.session.dataEncryptionKey) throw new AccessError(409, 'legacy_key', '旧会话不支持协作');
                     const actorRecord = await tx.account.findUnique({ where: { id: verified.userId }, select: { role: true } });
@@ -482,11 +482,11 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
 
             // Resolve the live target first. Authorization is checked again in
             // the transaction immediately before emitting the operation.
-            const access = await accessTransaction(tx => requireSessionAction(tx, verified.userId, sessionId, requiredAction));
+            const access = await accessTransaction(tx => requireSessionAction(tx, verified.userId, sessionId, requiredAction, input.method));
             const target = await sharedActionTarget(access.session.accountId, sessionId, input.method);
             let delivery: Promise<unknown> | undefined;
             await accessTransaction(async tx => {
-                const current = await requireSessionAction(tx, verified.userId, sessionId, requiredAction);
+                const current = await requireSessionAction(tx, verified.userId, sessionId, requiredAction, input.method);
                 await authorizeDeviceRun(tx, sessionId);
                 if (!current.session.dataEncryptionKey) throw new AccessError(409, 'legacy_key', '旧会话不支持协作');
                 let isResourceChunkContinuation = false;
@@ -497,6 +497,10 @@ export function registerCommandRoutes(app: FastifyInstance, deps: { enabled: () 
                         value = z.object({ reason: z.string().max(4000).optional() }).strict().parse(raw);
                     } else if (input.method === 'permission') {
                         value = z.object({ id: z.string().min(1).max(200), approved: z.boolean(), decision: z.enum(['approved', 'approved_for_session', 'denied', 'abort']).optional(), mode: z.string().max(64).optional(), allowTools: z.array(z.string().max(128)).max(100).optional(), updatedInput: z.record(z.string(), z.unknown()).optional() }).strict().parse(raw);
+                        if (current.session.tag?.startsWith('specialist:')) {
+                            const decision = value as { id: string; approved: boolean };
+                            value = { id: decision.id, approved: decision.approved, decision: decision.approved ? 'approved' : 'denied' };
+                        }
                     } else if (input.method === 'communication') {
                         value = z.object({ id: z.string().min(1).max(200), kind: z.string().max(64), status: z.enum(['answered', 'cancelled']), answers: z.record(z.string(), z.unknown()).optional() }).strict().parse(raw);
                     } else if (input.method === 'resource-file') {

@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireSessionAction } from '../access/execution';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
 import { evaluateSpecialistCronDue, parseSpecialistCron } from './cron';
 import { registerSpecialistRoutes } from './routes';
 import { canUseChildMachine } from './leadPolicy';
 import { canMintLead, requireLeadRun } from './leadWorkers';
-import { specialistStore } from './store';
+import { specialistWorkspacePolicy } from './workspace';
+import { specialistToolApprover, specialistStore } from './store';
 import { MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS } from './types';
 
 describe('Digital Specialists (v2.10.160)', () => {
@@ -25,6 +27,9 @@ describe('Digital Specialists (v2.10.160)', () => {
     let stoppedSessions: Array<{ machineId: string; sessionId: string }>;
     let approvalAlerts: Array<{ runId: string; recipients: string[] }>;
     let finishAlerts: Array<{ runId: string; status: string; recipients: string[] }>;
+    let supportsIsolation: boolean;
+    let missingDispatchMachine: boolean;
+    let settleTurn: ReturnType<typeof registerSpecialistRoutes>['settleTurn'];
     let scheduler: ReturnType<typeof registerSpecialistRoutes>['scheduler'];
     let nowMs: number;
     let nextSessionSeq: number;
@@ -78,7 +83,11 @@ describe('Digital Specialists (v2.10.160)', () => {
         noCluster = false;
         beforeCreatorOptions.mockReset();
         app = Fastify();
+        supportsIsolation = true;
+        missingDispatchMachine = false;
         const reg = registerSpecialistRoutes(app, {
+            loadDispatchMachine: async id => missingDispatchMachine ? null : ({ accountId: id === 'mach_eng_pc' ? 'acct_eng' : 'acct_admin',
+                supportsIsolation: async () => supportsIsolation }),
             cleanupChildWorkers,
             onAudit: hrAudit,
             onPublishReviewRequested: reviewRequested,
@@ -140,6 +149,7 @@ describe('Digital Specialists (v2.10.160)', () => {
             enableScheduler: false,
             now: () => nowMs,
         });
+        settleTurn = reg.settleTurn;
         scheduler = reg.scheduler;
         await app.ready();
     });
@@ -200,8 +210,168 @@ describe('Digital Specialists (v2.10.160)', () => {
         return res;
     }
 
+    it.each(['mach_1', 'mach_eng_pc'])('defaults member creation to autonomous execution on %s', async machineId => {
+        const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/mine', headers: { authorization: 'Bearer eng-web' },
+            payload: { name: 'Assistant', role: 'Guide', duty: 'Answer questions',
+                execution: { machineId, directory: '/untrusted', useWorktree: true } } });
+        expect(res.statusCode).toBe(201);
+        const spec = res.json().specialist;
+        expect(spec.execution.permissionMode).toBe('yolo');
+        if (machineId === 'mach_1') expect(spec.execution).toMatchObject({ directory: '/srv/shared-workspace', useWorktree: false });
+        for (const permissionMode of ['default', 'read-only', 'yolo']) {
+            const updated = await editMine(spec.id, { execution: { permissionMode, directory: '/override', useWorktree: true } });
+            expect(updated.json().specialist.execution.permissionMode).toBe(permissionMode);
+            if (machineId === 'mach_1') expect(updated.json().specialist.execution).toMatchObject({ directory: '/srv/shared-workspace', useWorktree: false });
+        }
+    });
+
+    it('requires an authorized locked workspace on both member dispatch and resume', async () => {
+        const machine = { id: 'node', accountId: 'admin' };
+        const deps = { loadAccount: async (id: string) => ({ id, role: 'admin', storedRole: 'member', enabled: true }),
+            listCreatorOptions: async () => ({ machines: [{ id: 'node', ownership: 'cluster', lockDirectory: true, agents: ['agy'] }] }) } as any;
+        const policy = (ownerAccountId: string, agent = 'agy') => specialistWorkspacePolicy(deps, {
+            ownerAccountId, audience: { mode: 'targeted', accountIds: [], deptIds: [] }, execution: { agent },
+        } as any, machine, ownerAccountId);
+        expect((await policy('member')).isolated).toBe(true);
+        expect((await policy('admin')).isolated).toBe(false); // personal device with an exclusive member role
+        await expect(policy('member', 'codex')).rejects.toThrow();
+        deps.listCreatorOptions = async () => ({ machines: [] });
+        await expect(policy('member')).rejects.toThrow();
+    });
+
+    it('preserves owner-only personal devices and isolates foreign requests and remote hosts', async () => {
+        const deps = { loadAccount: async () => ({ enabled: true, role: 'member' }) } as any;
+        const spec = { ownerAccountId: 'member', audience: exclusive, execution: { agent: 'agy' } } as any;
+        const machine = { id: 'local', accountId: 'member' };
+        for (const requester of ['member', null]) {
+            expect((await specialistWorkspacePolicy(deps, spec, machine, requester)).isolated).toBe(false);
+        }
+        expect((await specialistWorkspacePolicy(deps, spec, machine, 'other')).isolated).toBe(true);
+        deps.loadAccount = async () => ({ enabled: true, role: 'admin' });
+        expect((await specialistWorkspacePolicy(deps, spec, { ...machine, accountId: 'other' }, null)).isolated).toBe(true);
+    });
+
+    it('requires an isolation-capable host at admin, member, update and HR intake boundaries', async () => {
+        const member = { name: 'Helper', role: 'Guide', duty: 'Answer questions', execution: { machineId: 'mach_1' } };
+        const create = (machineId: string) => app.inject({ method: 'POST', url: '/v1/lmc/specialists/mine',
+            headers: { authorization: 'Bearer eng-web' }, payload: { ...member, execution: { machineId } } });
+        const shared = (await create('mach_1')).json().specialist;
+        supportsIsolation = false;
+        const personal = await create('mach_eng_pc');
+        expect(personal.statusCode).toBe(201);
+        const admin = await createSampleSpecialist({ ownerAccountId: 'acct_admin', audience: exclusive });
+        expect(admin.statusCode).toBe(201);
+        // Metadata edits and disabling must still succeed even when the host lacks isolation or is offline.
+        const renamed = await editMine(shared.id, { name: 'Edited' });
+        expect(renamed.statusCode).toBe(200);
+        expect(renamed.json().specialist.name).toBe('Edited');
+        const memberDisabled = await editMine(shared.id, { enabled: false });
+        expect(memberDisabled.statusCode).toBe(200);
+        expect(memberDisabled.json().specialist.enabled).toBe(false);
+        const adminReEnable = await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + shared.id,
+            headers: adminHeaders, payload: { enabled: true } });
+        for (const result of [await create('mach_1'), await createSampleSpecialist(),
+            await editMine(shared.id, { enabled: true }), adminReEnable,
+            await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + admin.json().specialist.id,
+                headers: adminHeaders, payload: { accessScope: 'public' } })]) {
+            expect(result.json().code).toBe('specialist_isolation_unavailable');
+        }
+        // Admin disable must succeed when host lacks isolation or machine record is deleted.
+        const adminDisabled = await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + admin.json().specialist.id,
+            headers: adminHeaders, payload: { enabled: false } });
+        expect(adminDisabled.statusCode).toBe(200);
+        supportsIsolation = true;
+        expect((await editMine(shared.id, { enabled: true })).statusCode).toBe(200);
+        missingDispatchMachine = true;
+        expect((await editMine(shared.id, { enabled: false })).statusCode).toBe(200);
+        expect((await editMine(shared.id, { enabled: true })).json().code).toBe('specialist_machine_unavailable');
+        expect((await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + shared.id,
+            headers: adminHeaders, payload: { enabled: false } })).statusCode).toBe(200);
+        expect((await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + shared.id,
+            headers: adminHeaders, payload: { enabled: true } })).json().code).toBe('specialist_machine_unavailable');
+        missingDispatchMachine = false;
+        await startHr();
+        supportsIsolation = false;
+        expect((await submitIntake()).json().code).toBe('specialist_isolation_unavailable');
+    });
+
+    it('isolates public and shared admin yolo roles even on the admin device', async () => {
+        const machine = { id: 'node', accountId: 'admin' };
+        const deps = { loadAccount: async () => ({ enabled: true, storedRole: 'admin' }) } as any;
+        const policy = (mode: string, accountIds: string[], deptIds: string[], directory = '/repo', requester = 'admin') =>
+            specialistWorkspacePolicy(deps, { ownerAccountId: 'admin', slug: 'designer',
+                audience: { mode, accountIds, deptIds }, execution: { agent: 'agy', permissionMode: 'yolo', directory },
+            } as any, machine, requester);
+        expect((await policy('targeted', ['admin'], [])).isolated).toBe(false);
+        expect((await policy('targeted', [], [], '/repo', 'other')).isolated).toBe(true);
+        expect((await policy('targeted', [], ['dept'])).isolated).toBe(true);
+        expect((await policy('targeted', ['other'], [])).isolated).toBe(true);
+        for (const dir of ['/repo', '/data/specialists/other', '/data/../specialists/designer']) {
+            expect(await policy('all', [], [], dir)).toEqual({ isolated: true, managedDirectory: undefined });
+        }
+        const managedDirectory = '/data/specialists/designer';
+        expect(await policy('all', [], [], managedDirectory)).toEqual({ isolated: true, managedDirectory });
+    });
+
+    it('defaults admin and HR to autonomous mode and rejects forged posters', async () => {
+        const admin = await createSampleSpecialist({ execution: { machineId: 'mach_1', directory: '/project' } });
+        expect(admin.json().specialist.execution.permissionMode).toBe('yolo');
+        expect((await createSampleSpecialist({ posterFile: '../bad.png' })).statusCode).toBe(400);
+        await startHr();
+        const hr = await submitIntake();
+        expect(specialistStore.getSpecialist(hr.json().specialist.id)?.execution).toMatchObject({ permissionMode: 'yolo', directory: '/srv/shared-workspace' });
+    });
+
+    it('routes autonomous specialist questions to bound approvers without granting tool approval', async () => {
+        const spec = (await createSampleSpecialist({ execution: { machineId: 'mach_1', directory: '/project', permissionMode: 'yolo' } })).json().specialist;
+        specialistStore.setSpecialistServiceAccountId(spec.id, 'svc', nowMs);
+        const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+            headers: { authorization: 'Bearer eng-web' }, payload: { title: 'Inspect', prompt: 'Summarize' } });
+        const run = response.json().run;
+        const session = { id: run.sessionId, tag: 'specialist:' + run.id, accountId: 'svc' };
+        for (const id of ['acct_owner', 'acct_approver']) {
+            expect(specialistToolApprover(session, id, 'member', 'question')).toBe(true);
+            expect(specialistToolApprover(session, id, 'member', 'permission')).toBe(false);
+        }
+        expect(specialistToolApprover(session, 'acct_eng', 'member', 'question')).toBe(false);
+        expect(specialistToolApprover({ ...session, id: 'other' }, 'acct_owner', 'member', 'question')).toBe(false);
+    });
+
+    it('allows only bound default tool approvals and settles a clean turn exactly once', async () => {
+        const spec = (await createSampleSpecialist({ execution: { machineId: 'mach_1', directory: '/project', permissionMode: 'default' } })).json().specialist;
+        specialistStore.setSpecialistServiceAccountId(spec.id, 'svc', nowMs);
+        const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+            headers: { authorization: 'Bearer eng-web' }, payload: { title: 'Inspect', prompt: 'Summarize' } });
+        const run = response.json().run;
+        const session = { id: run.sessionId, tag: 'specialist:' + run.id, accountId: 'svc' };
+        for (const id of ['acct_owner', 'acct_approver']) expect(specialistToolApprover(session, id, 'member')).toBe(true);
+        expect(specialistToolApprover(session, 'acct_admin', 'admin')).toBe(true);
+        expect(specialistToolApprover(session, 'acct_eng', 'member')).toBe(false);
+        expect(specialistToolApprover(session, 'other', 'co_admin')).toBe(false);
+        expect(specialistToolApprover({ ...session, accountId: 'other' }, 'acct_owner', 'member')).toBe(false);
+        vi.stubEnv('LMC_MULTI_ACCOUNT_ENABLED', '1');
+        try {
+            const grant = { keyEnvelope: new Uint8Array(32), actions: ['read'] };
+            const tx = {
+                session: { findUnique: async () => session },
+                account: { findUnique: async () => ({ enabled: true, role: 'member' }) },
+                lmcResourcePolicy: { findUnique: async () => ({ ownerAccountId: 'svc', grants: [grant] }) },
+            } as any;
+            await expect(requireSessionAction(tx, 'acct_owner', session.id, 'approve', 'permission')).resolves.toMatchObject({ session });
+            await expect(requireSessionAction(tx, 'acct_approver', session.id, 'approve', 'permission')).resolves.toMatchObject({ session });
+            await expect(requireSessionAction(tx, 'acct_owner', session.id, 'approve', 'terminal-open')).rejects.toMatchObject({ status: 403 });
+            grant.actions.push('approve');
+            await expect(requireSessionAction(tx, 'acct_eng', session.id, 'approve', 'permission')).rejects.toMatchObject({ status: 403 });
+        } finally { vi.unstubAllEnvs(); }
+        await settleTurn(session.id, 'other', run.id, 'wrong identity');
+        expect(finishAlerts).toHaveLength(0);
+        await Promise.all([1, 2].map(() => settleTurn(session.id, 'svc', run.id, 'done')));
+        expect(finishAlerts).toHaveLength(1);
+        expect(specialistToolApprover(session, 'acct_owner', 'member')).toBe(false);
+    });
+
     const leadExecution = { machineId: 'mach_1', directory: '/srv/work', allowChildWorkers: true };
-    const exclusive = { mode: 'targeted', deptIds: [], accountIds: [], excludeAccountIds: [] };
+    const exclusive = { mode: 'targeted' as const, deptIds: [], accountIds: [], excludeAccountIds: [] };
     const adminHeaders = { authorization: 'Bearer admin-web' };
 
     const hrUrl = '/v1/lmc/specialists/hr-intake';
@@ -298,7 +468,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         await startHr();
         for (const patch of [{ ownerAccountId: 'acct_admin' }, { requesterAccountId: 'acct_admin' }, { isHrSpecialist: true },
             { allowChildWorkers: true }, { execution: { machineId: 'private' } }, { duplicateCheckSummary: 'short' },
-            { duplicateCheckSummary: 'x'.repeat(501) }, { permissionMode: 'yolo' }]) {
+            { duplicateCheckSummary: 'x'.repeat(501) }, { permissionMode: 'invalid' }]) {
             expect((await submitIntake(patch)).statusCode).toBe(400);
         }
         const item = await submitIntake({ allowedMarketplaceItemIds: ['item_public_sql', 'admin_only'] });
@@ -320,7 +490,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         const created = response.json().specialist;
         expect(created).toMatchObject({ ownerAccountId: 'acct_eng', isHrSpecialist: false, accentColor: '#ABC123',
             publishReviewStatus: 'pending', memoryScope: 'public_shared_only', audience: { mode: 'targeted', deptIds: [], accountIds: [] },
-            execution: { machineId: 'mach_1', permissionMode: 'read-only', allowChildWorkers: false, allowedMarketplaceItemIds: ['item_public_sql'] } });
+            execution: { machineId: 'mach_1', permissionMode: 'default', allowChildWorkers: false, allowedMarketplaceItemIds: ['item_public_sql'] } });
         expect(specialistStore.getSpecialist(created.id)?.execution.systemInstructions).toBe(hrRequest.systemInstructions);
         expect(reviewRequested).toHaveBeenCalledWith(expect.objectContaining({ recipientAccountIds: ['acct_admin', 'acct_coadmin'] }));
         expect(hrAudit).toHaveBeenCalledWith('acct_service', 'specialist.hr_create', {
@@ -349,7 +519,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         }
         const created = await submitIntake({ shareTier: 'public', permissionMode: 'default' });
         expect(created.json().specialist).toMatchObject({ ownerAccountId: human.id, publishReviewStatus: 'approved',
-            audience: { mode: 'all' }, execution: { permissionMode: 'read-only', machineId: 'mach_1' } });
+            audience: { mode: 'all' }, execution: { permissionMode: 'default', machineId: 'mach_1' } });
         expect(reviewRequested).not.toHaveBeenCalled();
     });
 
@@ -635,13 +805,21 @@ describe('Digital Specialists (v2.10.160)', () => {
         await expect(requireLeadRun(lead, 'svc', tx)).rejects.toMatchObject(denied);
     });
 
-    it('revokes the dispatch prompt grant when a targeted admin has been disabled', async () => {
+    it('rejects multi-admin lead audiences on save and drops legacy multi-admin runtime grants', async () => {
         ACCOUNTS.acct_second = { ...ACCOUNTS.acct_admin, id: 'acct_second' };
         try {
             const created = await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution,
-                audience: { ...exclusive, accountIds: ['acct_second'] } });
+                audience: exclusive });
             expect(created.statusCode).toBe(201);
-            ACCOUNTS.acct_second.enabled = false;
+            const audience = { ...exclusive, accountIds: ['acct_admin', 'acct_second'] };
+            const invalid = await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience });
+            expect(invalid.json().code).toBe('lead_specialist_admin_exclusive_only');
+            const id = created.json().specialist.id;
+            const edit = await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + id,
+                headers: adminHeaders, payload: { audience } });
+            expect(edit.json().code).toBe('lead_specialist_admin_exclusive_only');
+            // Simulate a legacy record that passed the older multi-admin validation.
+            specialistStore.updateSpecialist(id, { audience }, nowMs);
             const response = await app.inject({ method: 'POST', url: `/v1/lmc/specialists/${created.json().specialist.id}/dispatch`,
                 headers: adminHeaders, payload: { title: '检查', prompt: '核验结果' } });
             expect(response.statusCode).toBe(201);
@@ -1177,7 +1355,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(onDisk.specialists[1]).toEqual({ id: 'corrupt-entry', broken: true });
     });
 
-    it('serves specialist avatarFile via authenticated /assets/:filename with audience ACL enforcement', async () => {
+    it.each(['avatarFile', 'posterFile'])('serves %s via authenticated /assets/:filename with audience ACL enforcement', async field => {
         const { saveBriefingAssetFromBase64 } = await import('../briefings/assets');
         process.env.LMC_BRIEFINGS_ASSETS_DIR = join(tempDir, 'briefing-assets');
         const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
@@ -1186,16 +1364,18 @@ describe('Digital Specialists (v2.10.160)', () => {
         // Create a specialist targeted strictly at acct_eng (eng-web)
         const created = await createSampleSpecialist({
             name: '定向头像专员',
-            avatarFile: saved.filename,
+            [field]: saved.filename,
             audience: { mode: 'targeted', deptIds: [], accountIds: ['acct_eng'], excludeAccountIds: [] },
         });
         expect(created.statusCode).toBe(201);
-        expect(created.json().specialist.avatarFile).toBe(saved.filename);
+        expect(created.json().specialist[field]).toBe(saved.filename);
+        expect(created.json().specialist[field === 'avatarFile' ? 'posterUrl' : 'avatarUrl']).toBeNull();
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/specialists/assets/' + saved.filename })).statusCode).toBe(401);
 
         // acct_eng sees avatarUrl and can fetch the asset; acct_ops cannot
         const engList = await app.inject({ method: 'GET', url: '/v1/lmc/specialists', headers: { authorization: 'Bearer eng-web' } });
         expect(engList.statusCode).toBe(200);
-        expect(engList.json().specialists[0].avatarUrl).toBe(`/v1/lmc/specialists/assets/${saved.filename}`);
+        expect(engList.json().specialists[0][field === 'avatarFile' ? 'avatarUrl' : 'posterUrl']).toBe(`/v1/lmc/specialists/assets/${saved.filename}`);
 
         const engImg = await app.inject({
             method: 'GET',
@@ -1842,23 +2022,6 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(opts.machines.map((m: { id: string }) => m.id)).toEqual(['mach_eng_pc', 'mach_1']);
 
         // 2. Privilege escalation attempts must be refused fail-closed:
-        // 2a. Non-admin cannot set write ('default') permission mode on shared cluster host
-        const clusterWriteBlocked = await app.inject({
-            method: 'POST',
-            url: '/v1/lmc/specialists/mine',
-            headers: { authorization: 'Bearer eng-web', origin: 'https://yulor.example.com' },
-            payload: {
-                name: '越权测试员',
-                role: '测试',
-                duty: '测试权限边界',
-                shareTier: 'exclusive',
-                memoryScope: 'personal_only',
-                execution: { machineId: 'mach_1', directory: '/etc', agent: 'agy', permissionMode: 'default', allowedMarketplaceItemIds: [] },
-            },
-        });
-        expect(clusterWriteBlocked.statusCode).toBe(403);
-        expect(clusterWriteBlocked.json().code).toBe('cluster_permission_readonly_only');
-
         // 2b. Non-admin cannot attach unauthorized Marketplace items
         const itemEscalationBlocked = await app.inject({
             method: 'POST',

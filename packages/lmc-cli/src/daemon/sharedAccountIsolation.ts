@@ -1569,6 +1569,7 @@ export interface PrepareAgySharedAccountIsolationOptions {
     quickAskOnly?: boolean;
     confidentialOnly?: boolean;
     specialistServiceOnly?: boolean;
+    specialistSessionId?: string;
 }
 
 export interface AgySharedAccountIsolation {
@@ -1627,7 +1628,12 @@ export function prepareAgySharedAccountIsolation(
     const isQuickAsk = opts.quickAskOnly === true || opts.marketplaceBundle?.quickAskOnly === true;
     const isConfidential = opts.confidentialOnly === true || opts.marketplaceBundle?.confidentialOnly === true;
     const isSpecialistService = opts.specialistServiceOnly === true || opts.marketplaceBundle?.specialistServiceOnly === true;
-    const profileRoot = isQuickAsk
+    // Simultaneous specialist runs must never overwrite one another's proxy route.
+    const sessionKey = isSpecialistService && opts.specialistSessionId;
+    if (sessionKey && !/^[A-Za-z0-9_-]{1,191}$/.test(sessionKey)) throw new Error('Invalid specialist session');
+    const profileRoot = sessionKey
+        ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'sessions', sessionKey)
+        : isQuickAsk
         ? join(lmcHomeDir, 'shared-profiles', safeAccountId, 'quick-ask')
         : join(lmcHomeDir, 'shared-profiles', safeAccountId);
     const profileHomeDir = join(profileRoot, 'agy-home');
@@ -1855,13 +1861,13 @@ export function prepareAgySharedAccountIsolation(
     };
     const syncWorkspaceMcpConfig = () => {
         const previousManagedMcps = new Set(readManagedMcpNames());
-        const existingProfileServers = stripStaleManagedProxyServers(readMcpJsonServers(mcpConfigPath));
+        const existingProfileServers = isSpecialistService ? {} : stripStaleManagedProxyServers(readMcpJsonServers(mcpConfigPath));
         if (!preserveManagedOnMissing) {
             for (const prevName of previousManagedMcps) {
                 delete existingProfileServers[prevName];
             }
         }
-        const workspaceServers = ignoreWorkspace
+        const workspaceServers = ignoreWorkspace || isSpecialistService
             ? {}
             : normalizeMcpServersForAgy(readMcpJsonServers(join(workspaceDir, '.mcp.json')));
         const merged = {

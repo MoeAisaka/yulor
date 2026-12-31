@@ -94,6 +94,7 @@ vi.mock('../useVoiceDictation', () => ({ useVoiceDictation: () => ({ available: 
 vi.mock('../specialists/openDeliverable', () => ({ openDeliverable: state.deliverable }));
 vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: state.openExternal }));
 vi.mock('@/text', () => ({ t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : ''), getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
+vi.mock('@/sync/apiSpecialists', () => ({ useSpecialistsStore: () => ({ specialists: [] }) }));
 vi.mock('@/modal', () => ({ Modal: { show: state.show } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => state.account }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => ({ token: 'test' }) } }));
@@ -444,6 +445,18 @@ describe('the executive home', () => {
         },
     };
     const topic = { id: 't1', slot: 'Growth', title: 'Checkout', status: 'risk', summary: 'Slower', keyMetric: '-4%', bullets: ['One', 'Two'], owner: 'Ada', resourceId: 'r1' };
+
+    it('shows what digital staff did to administrators and executives alone', async () => {
+        const specialistMetrics = { activeSpecialists: 2, runs7d: 9, completed7d: 8 };
+        for (const [role, seen] of [[{}, false], [{ executiveBriefing: true, briefingsAdmin: true }, false], [{ isAdmin: true }, true], [{ isExecutive: true }, true]] as const) {
+            state.account = { loaded: true, canViewBriefings: true, displayName: 'Sam', username: 'sam', ...role };
+            state.overview = overview({ specialistMetrics });
+            await lounge();
+            expect($('executive-specialist-metrics') !== null).toBe(seen);
+            act(() => root.unmount());
+            root = createRoot(host);
+        }
+    });
 
     it('puts the distilled figures on top and keeps their working behind a button', async () => {
         state.overview = overview({ executiveHome });

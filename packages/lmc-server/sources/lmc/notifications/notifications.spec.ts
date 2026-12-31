@@ -18,6 +18,8 @@ import {
     notifyNewProductFeedback,
     notifyPendingMemberApproval,
     notifySessionEventDingtalk,
+    notifyConsoleDm,
+    notifySpecialistRunFinished,
     notifySpecialMedalGranted,
     resetNotificationCooldownsForTests,
     type NotificationRecipient,
@@ -271,6 +273,25 @@ describe('unified notifications store, service & routes', () => {
         expect(r9).toEqual({ webPushAttempted: 1, dingtalkAttempted: 1 });
         expect(dms[dms.length - 1].userId).toBe('dt_member1');
         expect(dms[dms.length - 1].text).toContain('Yulor 社区精华帖通知');
+    });
+
+    it('keeps web specialist results in the inbox and delivers a private console summary only to its recipient', async () => {
+        const deliveries: string[] = [];
+        const deps: UnifiedNotifierDeps = {
+            origin: ORIGIN, deliverWebPush: async () => undefined,
+            loadRecipient: async id => ({ accountId: id, role: 'admin', dingtalkUserId: 'dm-' + id }),
+            deliverDingtalkDm: async msg => { deliveries.push(msg.userId + '/' + msg.text); return true; },
+        };
+        for (const status of ['completed', 'cancelled', 'failed'] as const) {
+            await notifySpecialistRunFinished(deps, { status, specialistName: 'Guide', runId: 'run', inputTitle: 'work',
+                recipientAccountIds: ['requester'], summary: 'Internal step' });
+        }
+        expect(deliveries).toEqual([]);
+        expect(await notifyConsoleDm(deps, 'requester', 'Result', 'Final answer')).toBe(true);
+        expect(deliveries).toEqual(['dm-requester/Final answer']);
+        notificationPrefsStore.updateAccountPrefs('requester', { dingtalkEnabled: false });
+        expect(await notifyConsoleDm(deps, 'requester', 'Result', 'Muted')).toBe(false);
+        expect(deliveries).toHaveLength(1);
     });
 
     it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 15s cooldown, bot anti-loop)', async () => {

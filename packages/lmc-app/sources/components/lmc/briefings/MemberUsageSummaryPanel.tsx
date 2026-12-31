@@ -3,6 +3,7 @@ import * as React from 'react';
 import { ActivityIndicator, ScrollView, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Line, Rect, Text as SvgText } from 'react-native-svg';
+import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -11,6 +12,8 @@ import { LoungeButton } from './loungeControls';
 import { figures, isZh, serif, useLoungePalette, webStyle } from './loungeTheme';
 import { EVERYONE, clockDuration, compactCount, longDuration, matchMembers, restingDay, usageChart, weekdayLabel, type UsageFilter } from './usageSummaryModel';
 import { useUsageSummary } from './useUsageSummary';
+import { SpecialistMetricsCard, readSpecialistMetrics } from './SpecialistMetricsCard';
+import { t } from '@/text';
 
 const FIRST_MEMBERS = { wide: 18, narrow: 8 };
 
@@ -27,6 +30,9 @@ export const MemberUsageSummaryPanel = React.memo(function MemberUsageSummaryPan
     // The choices outlive a failed request, so the way back to everyone is never lost.
     const known = React.useRef<UsageSummaryResponse['filters'] | null>(null);
     if (data) known.current = data.filters;
+    const account = useCurrentLmcAccount();
+    // One person's page is about that person, and the staff's figures are for administrators and executives.
+    const staffMetrics = (account.isAdmin || account.isExecutive) && data && data.scope.kind !== 'member' ? readSpecialistMetrics(data.specialistMetrics) : null;
     const wide = width >= 860;
     return (
         <View testID="usage-summary" style={{ width, gap: 30 }}>
@@ -41,6 +47,7 @@ export const MemberUsageSummaryPanel = React.memo(function MemberUsageSummaryPan
             {data ? (
                 <View testID="usage-body" aria-busy={loading} style={{ gap: 36, opacity: loading ? 0.55 : 1 }}>
                     <Hero data={data} width={width} onOpenLeaderboard={onOpenLeaderboard} />
+                    {staffMetrics ? <SpecialistMetricsCard metrics={staffMetrics} width={width} /> : null}
                     <DailyChart daily={data.daily} width={width} note={data.methodologyNote} single={data.scope.kind === 'member'} />
                     <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 56 : 36 }}>
                         <View style={{ width: wide ? Math.floor((width - 56) * 0.36) : width }}><Quota percent={data.metrics.weeklyQuotaPercent} single={data.scope.kind === 'member'} /></View>
@@ -120,6 +127,7 @@ function Hero({ data, width, onOpenLeaderboard }: { data: UsageSummaryResponse; 
     const { metrics, scope, window: span } = data;
     const wide = width >= 860;
     const rank = scope.kind === 'member' ? scope.leaderboardRank : null;
+    const peopleOnly = scope.kind !== 'member' && readSpecialistMetrics(data.specialistMetrics) !== null;
     const cell = (label: string, value: string, sub: string, testID: string) => (
         <View testID={testID} style={{ flexGrow: 1, flexShrink: 1, flexBasis: wide ? 0 : '42%', minWidth: 0, gap: 3 }}>
             <Text style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{label}</Text>
@@ -132,6 +140,7 @@ function Hero({ data, width, onOpenLeaderboard }: { data: UsageSummaryResponse; 
             <View style={{ gap: 4, flexShrink: 0 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <Text style={{ fontSize: 13, lineHeight: 20, color: c.sub }}>{scope.kind === 'member' ? (zh ? '日均总时长' : 'Daily average') : (zh ? '人均日均总时长' : 'Daily average per person')}</Text>
+                    {peopleOnly ? <Text testID="usage-people-only" style={{ fontSize: 12, lineHeight: 18, color: c.mute }}>{t('lmc.identity.humansOnly')}</Text> : null}
                     {rank ? (
                         <Pressable testID="usage-rank" accessibilityRole="link" onPress={onOpenLeaderboard} style={{ height: 26, borderRadius: 13, paddingHorizontal: 10, justifyContent: 'center', backgroundColor: c.soft }}>
                             <Text style={{ fontSize: 12, lineHeight: 18, color: c.accent, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{zh ? `天梯 #${rank}` : `Rank #${rank}`}</Text>

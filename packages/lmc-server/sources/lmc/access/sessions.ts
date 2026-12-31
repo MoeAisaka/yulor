@@ -1,3 +1,6 @@
+import { inspectableSpecialistSessions } from '../specialists/identity';
+import { isSpecialistServiceUsername } from '../specialists/serviceAccount';
+import { specialistToolApprover } from '../specialists/store';
 import { db } from '@/storage/db';
 import { multiAccountEnabled } from './features';
 import { isConfidentialSessionTag } from './confidentialSession';
@@ -57,11 +60,18 @@ export async function loadSharedSessionGrants(accountId: string, authKind?: stri
     }
     const rows = await db.session.findMany({
         where: { id: { in: [...candidateById.keys()] }, dataEncryptionKey: { not: null } },
-        select: { id: true, accountId: true, tag: true },
+        select: { id: true, accountId: true, tag: true, account: { select: { username: true } } },
     });
+    const protectedRows = rows.filter(row => row.tag?.startsWith('specialist:') || isSpecialistServiceUsername(row.account?.username));
+    const protectedIds = new Set(protectedRows.map(row => row.id));
+    const viewer = protectedRows.length ? await db.account.findUnique({
+        where: { id: accountId }, select: { role: true, enabled: true },
+    }) : null;
+    const allowed = viewer?.enabled ? await inspectableSpecialistSessions(protectedRows, accountId, viewer.role) : new Set<string>();
     const sharedIds: string[] = [];
     const grantsBySessionId = new Map<string, SharedSessionGrantEntry>();
     for (const row of rows) {
+        if (protectedIds.has(row.id) && !allowed.has(row.id)) continue;
         if (isConfidentialSessionTag(row.tag)) continue;
         const grant = candidateById.get(row.id);
         if (grant && grant.ownerAccountId === row.accountId) {
@@ -87,17 +97,21 @@ export async function visibleSessionRows<T extends SessionRow>(
     if (preloadedGrants) {
         grantLookup = preloadedGrants;
     } else if (rows.some(row => row.accountId !== accountId)) {
-        const loaded = await grantsFor(accountId, authKind);
-        grantLookup = new Map(loaded.map(g => [g.resourceId, g] as const));
+        grantLookup = (await loadSharedSessionGrants(accountId, authKind)).grantsBySessionId;
     } else {
         grantLookup = new Map();
     }
+    const viewer = authKind === 'web' && rows.some(row => row.tag?.startsWith('specialist:') && grantLookup.has(row.id))
+        ? await db.account.findUnique({ where: { id: accountId }, select: { enabled: true, role: true } }) : null;
     return rows.flatMap(row => {
-        if (row.accountId === accountId) return [{ ...row, ownerAccountId: row.accountId, shared: false, accessVersion: 0, accessActions: ['read', 'send', 'stop', 'approve', 'configure'] }];
+        if (row.accountId === accountId) return [{ ...row, ownerAccountId: row.accountId, shared: false, canApproveTools: true, accessVersion: 0, accessActions: ['read', 'send', 'stop', 'approve', 'configure'] }];
         if (isConfidentialSessionTag(row.tag)) return [];
         const grant = grantLookup.get(row.id);
         if (!grant || grant.ownerAccountId !== row.accountId || !row.dataEncryptionKey) return [];
-        return [{ ...row, ownerAccountId: row.accountId, dataEncryptionKey: grant.key, projectId: null, shared: true, accessVersion: grant.version, accessActions: grant.actions }];
+        return [{ ...row, ownerAccountId: row.accountId, dataEncryptionKey: grant.key, projectId: null, shared: true,
+            canApproveTools: row.tag?.startsWith('specialist:')
+                ? viewer?.enabled === true && specialistToolApprover(row, accountId, viewer.role)
+                : grant.actions.includes('approve'), accessVersion: grant.version, accessActions: grant.actions }];
     });
 }
 
@@ -112,5 +126,5 @@ export function sessionResponse(v: Awaited<ReturnType<typeof readableSession>> &
         active: v.active, activeAt: v.lastActiveAt.getTime(), metadata: v.metadata, metadataVersion: v.metadataVersion,
         agentState: v.agentState, agentStateVersion: v.agentStateVersion,
         dataEncryptionKey: v.dataEncryptionKey ? Buffer.from(v.dataEncryptionKey).toString('base64') : null,
-        projectId: v.projectId, ownerAccountId: v.ownerAccountId, shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, lastMessage: null };
+        projectId: v.projectId, ownerAccountId: v.ownerAccountId, shared: v.shared, accessVersion: v.accessVersion, accessActions: v.accessActions, canApproveTools: v.canApproveTools, lastMessage: null };
 }

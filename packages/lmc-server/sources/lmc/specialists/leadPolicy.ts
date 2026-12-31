@@ -1,15 +1,14 @@
 import { AccessError } from '../access/policy';
-import type { DigitalSpecialist, SpecialistRun } from './types';
+import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistRun } from './types';
 
 export async function isAdminExclusive(
     owner: string,
     audience: DigitalSpecialist['audience'],
     load: (id: string) => Promise<{ enabled: boolean; role: string; storedRole?: string } | null>,
 ): Promise<boolean> {
-    if (!owner || audience.mode !== 'targeted' || audience.deptIds.length !== 0) return false;
-    const ids = [...new Set([owner, ...audience.accountIds])];
-    const accounts = await Promise.all(ids.map(id => load(id).catch(() => null)));
-    return accounts.every(a => a?.enabled === true && (a.storedRole ?? a.role) === 'admin');
+    if (!owner || !isOwnerExclusiveSpecialist({ ownerAccountId: owner, audience })) return false;
+    const account = await load(owner).catch(() => null);
+    return account?.enabled === true && (account.storedRole ?? account.role) === 'admin';
 }
 
 export function matchesLeadSnapshot(current: DigitalSpecialist, run: SpecialistRun): boolean {
@@ -32,7 +31,7 @@ export function canUseChildMachine(
 }
 
 export function invalidLead() {
-    return new AccessError(400, 'lead_specialist_admin_exclusive_only', '仅启用中的主管理员拥有且仅对主管理员开放的专员可调度执行节点');
+    return new AccessError(400, 'lead_specialist_admin_exclusive_only', '仅启用中的主管理员本人专属的数字员工可调度执行节点');
 }
 
 export function childSlots(parent: string): string[] {

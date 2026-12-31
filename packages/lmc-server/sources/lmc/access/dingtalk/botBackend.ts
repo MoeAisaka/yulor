@@ -145,6 +145,7 @@ export function createDingtalkBotBackend(deps: {
     client: () => DingtalkClient | null;
     /** Organisation of the company robot, for storing departments seen in group chats. */
     corpId?: () => string | null;
+    listStaff?: DingtalkBotBackend['listStaff'];
     onSuspended?: (accountId: string) => void;
     sleep?: (ms: number) => Promise<void>;
 }): DingtalkBotBackend {
@@ -218,6 +219,7 @@ export function createDingtalkBotBackend(deps: {
     };
 
     return {
+        listStaff: deps.listStaff,
         async findSender(corpId, userId) {
             const row = await db.lmcDingtalkBinding.findUnique({
                 where: { corpId_userId: { corpId, userId } },
@@ -324,7 +326,7 @@ export function createDingtalkBotBackend(deps: {
          * Puts a session the member picked under this chat, waking it first when it has ended. Every
          * condition is checked here, whatever the list the member picked from said.
          */
-        async attachOrResumeSession({ accountId, sessionId }) {
+        async attachOrResumeSession({ accountId, sessionId, enqueueWhileBusy }) {
             const [session, run] = await Promise.all([
                 db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
                 db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true } }),
@@ -339,7 +341,7 @@ export function createDingtalkBotBackend(deps: {
             }
             const native = { model: optionalText(meta.modelMode) ?? optionalText(meta.currentModelCode), effort: optionalText(meta.effortLevel) };
             if (session.active) {
-                if (isSessionCurrentlyThinking(sessionId)) throw new AccessError(409, 'session_busy', '这个会话正在执行任务，请等它完成后再续接。');
+                if (!enqueueWhileBusy && isSessionCurrentlyThinking(sessionId)) throw new AccessError(409, 'session_busy', '这个会话正在执行任务，请等它完成后再续接。');
                 await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
                 // Marked active but without a runner (a crash not yet noticed): wake it like an ended one.
                 if (await isRunnerOnline(accountId, sessionId)) return { sessionId, engine, native };

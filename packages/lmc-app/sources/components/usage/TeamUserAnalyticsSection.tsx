@@ -38,6 +38,9 @@ import { TeamDepartmentUsageView } from './TeamDepartmentUsageView';
 import { useTeamBreakdown } from './useTeamBreakdown';
 import { useAdminSharingOverview } from '@/sync/adminSharingOverview';
 import { formatMemberUsernameWithNote } from '@/utils/lmc/memberDisplayName';
+import { SpecialistTag } from '@/components/lmc/IdentityControls';
+import { specialistOwnerLine } from '@/utils/lmc/accountIdentityLabels';
+import { isSpecialistIdentity } from '@/utils/lmc/accountIdentity';
 import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 
 const ENGINE_COLORS: Record<string, string> = {
@@ -287,17 +290,22 @@ export function TeamUserAnalyticsSection({
     const teamSummary = React.useMemo(() => {
         let totalTokens = 0;
         let totalRequests = 0;
+        // People only: digital staff never widens what an average is divided by.
         let activeMembers = 0;
+        let activeSpecialists = 0;
         let totalLiveMemoryBytes = 0;
         let totalAiTrafficBytes = 0;
         for (const u of users) {
             totalTokens += u.totals.totalTokens;
             totalRequests += u.totals.requests;
-            if (u.totals.totalTokens > 0 || u.totals.requests > 0) activeMembers += 1;
+            if (u.totals.totalTokens > 0 || u.totals.requests > 0) {
+                if (isSpecialistIdentity(u)) activeSpecialists += 1;
+                else activeMembers += 1;
+            }
             totalLiveMemoryBytes += u.memory.liveMemoryBytes || 0;
             totalAiTrafficBytes += u.traffic.effectiveAiBytes ?? u.traffic.totalBytes ?? 0;
         }
-        return { totalTokens, totalRequests, activeMembers, totalLiveMemoryBytes, totalAiTrafficBytes };
+        return { totalTokens, totalRequests, activeMembers, activeSpecialists, totalLiveMemoryBytes, totalAiTrafficBytes };
     }, [users]);
 
     if (loading && rows === null) {
@@ -394,6 +402,11 @@ export function TeamUserAnalyticsSection({
                     <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>
                         {t('lmc.usage.teamSummaryActiveMembers', { count: teamSummary.activeMembers })}
                     </Text>
+                    {teamSummary.activeSpecialists > 0 && (
+                        <Text testID="team-usage-active-specialists" style={{ fontSize: 12, color: theme.colors.textSecondary }}>
+                            {`${t('lmc.identity.specialists')} ${teamSummary.activeSpecialists} · ${t('lmc.identity.humansOnly')}`}
+                        </Text>
+                    )}
                     {viewScope === 'mine' && onSwitchToTeamOverview && (
                         <Pressable
                             accessibilityRole="button"
@@ -551,7 +564,12 @@ export function TeamUserAnalyticsSection({
                                     <Text style={{ fontSize: 14, fontWeight: '600', color: theme.colors.text }}>
                                         {displayUsername}
                                     </Text>
-                                    <View
+                                    {isSpecialistIdentity(user) ? (
+                                        <>
+                                            <SpecialistTag testID={`team-member-specialist-${user.accountId}`} identity={user} fallbackId={user.accountId} />
+                                            {specialistOwnerLine(user) ? <Text style={{ fontSize: 12, color: theme.colors.textSecondary }}>{specialistOwnerLine(user)}</Text> : null}
+                                        </>
+                                    ) : <View
                                         style={{
                                             paddingHorizontal: 7,
                                             paddingVertical: 1.5,
@@ -594,7 +612,7 @@ export function TeamUserAnalyticsSection({
                                                         ? t('lmc.sharing.roleCoAdmin')
                                                         : t('lmc.sharing.roleMember')}
                                         </Text>
-                                    </View>
+                                    </View>}
                                     {user.computePool && poolRows.length > 0 && (
                                         <PoolChip
                                             testID={`team-member-pool-${user.accountId}`}

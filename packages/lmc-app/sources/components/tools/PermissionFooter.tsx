@@ -146,8 +146,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     const accent = lmcColors(theme);
     
     const session = useSession(sessionId);
-    const canApprove = !session?.shared || Boolean(session.accessActions?.includes('approve'));
+    const hasApproveGrant = !session?.shared || Boolean(session.accessActions?.includes('approve'));
+    const canApprove = hasApproveGrant || session?.canApproveTools === true;
+    // Without the wider grant the server takes a plain yes or no, so nothing else is offered.
+    const onceOnly = permission.status === 'pending' && !hasApproveGrant;
     const canConfigure = !session?.shared || Boolean(session.accessActions?.includes('configure'));
+    // An answer that also covers later steps takes the full approval right, whatever else the person may do.
+    const canWiden = hasApproveGrant && canConfigure;
 
     // Check if this is a Codex session - check both metadata.flavor and tool name prefix
     const isCodex = metadata?.flavor === 'codex' || toolName.startsWith('Codex');
@@ -173,7 +178,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     };
 
     const handleApproveAllEdits = async () => {
-        if (!canApprove || !canConfigure || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession) return;
+        if (!canWiden || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession) return;
 
         setLoadingAllEdits(true);
         try {
@@ -188,7 +193,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     };
 
     const handleBypassPermissions = async () => {
-        if (!canApprove || !canConfigure || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession) return;
+        if (!canWiden || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession) return;
 
         setLoadingBypass(true);
         try {
@@ -202,7 +207,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     };
 
     const handleApproveForSession = async () => {
-        if (!canApprove || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession || !toolName) return;
+        if (!hasApproveGrant || permission.status !== 'pending' || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession || !toolName) return;
 
         setLoadingForSession(true);
         try {
@@ -249,7 +254,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
     };
     
     const handleCodexApproveForSession = async () => {
-        if (!canApprove || permission.status !== 'pending' || loadingButton !== null || loadingForSession) return;
+        if (!hasApproveGrant || permission.status !== 'pending' || loadingButton !== null || loadingForSession) return;
         
         setLoadingForSession(true);
         try {
@@ -512,7 +517,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                         ],
                     })}
 
-                    {renderPermissionButton({
+                    {!onceOnly && renderPermissionButton({
                         label: t('codex.permissions.yesForSession'),
                         loading: loadingForSession,
                         onPress: handleCodexApproveForSession,
@@ -531,7 +536,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                     })}
 
                     {renderPermissionButton({
-                        label: t('codex.permissions.stopAndExplain'),
+                        label: onceOnly ? t('common.no') : t('codex.permissions.stopAndExplain'),
                         loading: loadingButton === 'abort',
                         onPress: handleCodexAbort,
                         testID: 'permission-codex-abort',
@@ -583,13 +588,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 })}
 
                 {/* Allow All Edits button - only show for Edit and MultiEdit tools */}
-                {(toolName === 'Edit' || toolName === 'MultiEdit' || toolName === 'Write' || toolName === 'NotebookEdit' || toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode') && (!isPending || canConfigure) && (
+                {(toolName === 'Edit' || toolName === 'MultiEdit' || toolName === 'Write' || toolName === 'NotebookEdit' || toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode') && (!isPending || canWiden) && (
                     renderPermissionButton({
                         label: t('claude.permissions.yesAllowAllEdits'),
                         loading: loadingAllEdits,
                         onPress: handleApproveAllEdits,
                         testID: 'permission-allow-all-edits',
-                        disabled: !isPending || !canConfigure || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
+                        disabled: !isPending || !canWiden || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                         buttonStyle: [
                             styles.button,
                             isApprovedViaAllEdits && styles.buttonSelected,
@@ -604,13 +609,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 )}
 
                 {/* Bypass all permissions (yolo mode) - only show for ExitPlanMode */}
-                {(toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode') && (!isPending || canConfigure) && (
+                {(toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode') && (!isPending || canWiden) && (
                     renderPermissionButton({
                         label: t('claude.permissions.yesAllowEverything'),
                         loading: loadingBypass,
                         onPress: handleBypassPermissions,
                         testID: 'permission-allow-everything',
-                        disabled: !isPending || !canConfigure || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
+                        disabled: !isPending || !canWiden || loadingButton !== null || loadingAllEdits || loadingBypass || loadingForSession,
                         buttonStyle: [
                             styles.button,
                             isApprovedViaBypass && styles.buttonSelected,
@@ -625,7 +630,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 )}
 
                 {/* Allow for session button - only show for non-edit, non-exit-plan tools */}
-                {toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && (
+                {!onceOnly && toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && (
                     renderPermissionButton({
                         label: t('claude.permissions.yesForTool'),
                         loading: loadingForSession,
@@ -646,7 +651,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 )}
 
                 {renderPermissionButton({
-                    label: t('claude.permissions.noTellClaude'),
+                    label: onceOnly ? t('common.no') : t('claude.permissions.noTellClaude'),
                     loading: loadingButton === 'deny',
                     onPress: handleDeny,
                     testID: 'permission-deny',
@@ -663,7 +668,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                     numberOfLines: 2,
                 })}
             </ScrollView>
-            {isPending && canApprove && (
+            {isPending && hasApproveGrant && (
                 <>
                     <TouchableOpacity
                         testID="permission-note-toggle"

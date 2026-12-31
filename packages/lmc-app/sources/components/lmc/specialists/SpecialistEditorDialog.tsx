@@ -22,7 +22,7 @@ import { MissionButton, MissionField, MissionNotice, MissionSegmented } from '..
 import { showToast } from '../Toast';
 import { UtilityDialog } from '../UtilityDialog';
 import { specialistIcon } from './specialistIcons';
-import { SpecialistAvatarField } from './SpecialistAvatarField';
+import { SpecialistAvatarField, SpecialistPosterField } from './SpecialistAvatarField';
 import { SpecialistGovernanceCard } from './SpecialistGovernanceCard';
 import { businessLineLabel, memoryScopeLabel, shareTierLabel } from './specialistLabels';
 import { SpecialistPicker } from './SpecialistPicker';
@@ -122,7 +122,9 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     const [optionsError, setOptionsError] = React.useState<string | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const [busy, setBusy] = React.useState<'save' | 'rotate' | 'delete' | null>(null);
-    const [uploading, setUploading] = React.useState(false);
+    const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+    const [uploadingPoster, setUploadingPoster] = React.useState(false);
+    const uploading = uploadingAvatar || uploadingPoster;
     const [error, setError] = React.useState<string | null>(null);
     /** Both destructive steps ask once more in place. */
     const [asking, setAsking] = React.useState<'rotate' | 'delete' | null>(null);
@@ -248,7 +250,10 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                 {stored?.publishReviewStatus === 'rejected' ? <MissionNotice testID="specialist-editor-review" tone="danger" icon="close-circle-outline">{[t('lmc.specialists.reviewRejected'), stored.publishReviewNote].filter(Boolean).join(' · ')}</MissionNotice> : null}
 
                 <Section first title={t('lmc.specialists.sectionIdentity')} hint={member && !stored && options?.quota ? t('lmc.specialists.quotaUsed', { used: options.quota.used, max: options.quota.max }) : undefined}>
-                    <SpecialistAvatarField form={form} onChange={set} onBusy={setUploading} />
+                    {pair(
+                        <SpecialistAvatarField form={form} onChange={set} onBusy={setUploadingAvatar} />,
+                        <SpecialistPosterField form={form} onChange={set} onBusy={setUploadingPoster} />,
+                    )}
                     {pair(
                         <MissionField testID="specialist-name" label={t('lmc.specialists.name')} placeholder={t('lmc.specialists.namePlaceholder')} value={form.name} onChangeText={(name) => set({ name })} maxLength={SPECIALIST_LIMITS.name} />,
                         <MissionField testID="specialist-role" label={t('lmc.specialists.role')} placeholder={t('lmc.specialists.rolePlaceholder')} value={form.role} onChangeText={(role) => set({ role })} maxLength={SPECIALIST_LIMITS.role} />,
@@ -319,8 +324,14 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 </Labelled>,
                             )}
                             <Labelled label={t('lmc.specialists.permission')}>
-                                <MissionSegmented<SpecialistPermissionMode> testID="specialist-permission" value={member && cluster ? 'read-only' : form.permissionMode} onChange={(permissionMode) => set({ permissionMode })} options={[{ value: 'read-only', label: t('lmc.specialists.permissionReadOnly') }, { value: 'default', label: t('lmc.specialists.permissionDefault'), disabled: member && cluster }]} />
-                                <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>{form.permissionMode === 'read-only' || (member && cluster) ? t('lmc.specialists.permissionReadOnlyHint') : t('lmc.specialists.permissionDefaultHint')}</Text>
+                                <MissionSegmented<SpecialistPermissionMode> testID="specialist-permission" value={form.permissionMode} onChange={(permissionMode) => set({ permissionMode })} options={[
+                                    { value: 'yolo', label: t('lmc.specialists.permissionYolo') },
+                                    { value: 'read-only', label: t('lmc.specialists.permissionReadOnly') },
+                                    { value: 'default', label: t('lmc.specialists.permissionDefault') },
+                                ]} />
+                                <Text testID="specialist-permission-hint" style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                    {form.permissionMode === 'read-only' ? t('lmc.specialists.permissionReadOnlyHint') : form.permissionMode === 'yolo' ? t('lmc.specialists.permissionYoloHint') : t('lmc.specialists.permissionDefaultHint')}
+                                </Text>
                             </Labelled>
                             {member && cluster ? null : <Toggle testID="specialist-worktree" title={t('lmc.specialists.worktree')} hint={t('lmc.specialists.worktreeHint')} value={form.useWorktree} onChange={(useWorktree) => set({ useWorktree })} />}
                             {member ? null : <Toggle testID="specialist-child-workers" title={t('lmc.specialists.childWorkers')} hint={lead ? t('lmc.specialists.childWorkersHint') : t('lmc.specialists.childWorkersUnavailable')} value={form.allowChildWorkers && lead} disabled={!lead} onChange={(allowChildWorkers) => set({ allowChildWorkers })} />}

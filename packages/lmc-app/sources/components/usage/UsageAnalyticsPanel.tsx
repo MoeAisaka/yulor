@@ -6,7 +6,7 @@ import { TeamUserAnalyticsSection } from '@/components/usage/TeamUserAnalyticsSe
 import { ComputePoolsLivePanel } from '@/components/usage/ComputePoolsLivePanel';
 import { useClusterOverview } from '@/hooks/useClusterOverview';
 import { buildMachinePoolMap } from '@/utils/lmc/computePoolLive';
-import { useTeamBreakdown } from '@/components/usage/useTeamBreakdown';
+import { recordsOfIdentity, useTeamBreakdown } from '@/components/usage/useTeamBreakdown';
 import { useMachineDispatch } from '@/components/usage/MachineDispatchSection';
 import { useUsageAnalytics, type UsageQueryScope } from '@/sync/useUsageAnalytics';
 import { fetchUsageOverviewMetrics, type UsageOverviewMetricsResponse } from '@/sync/apiUsage';
@@ -21,6 +21,8 @@ import { AccountQuotaCards } from '@/components/lmc/AccountQuotaCards';
 import { usageSessionRoles } from '@/sync/usageSessionGroups';
 import { aiTrafficOf } from '@/utils/lmc/aiTraffic';
 import { t } from '@/text';
+import type { IdentityFilter } from '@/utils/lmc/accountIdentity';
+import { readIdentityBreakdown } from '@/utils/lmc/identityBreakdown';
 
 const USAGE_SCOPE_STORAGE_KEY = 'lmc:usage-view-scope:v1';
 
@@ -41,6 +43,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
     const [monthOffset, setMonthOffset] = React.useState(0);
     const [activeTab, setActiveTab] = React.useState<UsageDashboardTab>('overview');
     const [preferredScope, setPreferredScope] = React.useState<UsageQueryScope>(readInitialUsageScope);
+    const [pickedIdentity, setPickedIdentity] = React.useState<IdentityFilter>('all');
     const currentAccount = useCurrentLmcAccount();
     const sharingOverview = useAdminSharingOverview(0);
     const effectiveScope: UsageQueryScope = currentAccount.canViewTeamUsage ? preferredScope : 'mine';
@@ -54,6 +57,8 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
             }
         }
     }, []);
+    // The filter is about the team; one's own figures are one's own.
+    const identityFilter: IdentityFilter = effectiveScope === 'team' ? pickedIdentity : 'all';
     const handleSwitchToTeamOverview = React.useCallback(() => {
         handleViewScope('team');
         setActiveTab('overview');
@@ -111,7 +116,7 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
     const accountScope = currentAccount.accountId ?? '';
     const canViewDispatch = currentAccount.role === 'admin' || currentAccount.role === 'co_admin';
     // Owned here, above the tab switch: rows survive leaving and re-entering tabs and reset on account switch.
-    const teamBreakdown = useTeamBreakdown(teamRange, data.updatedAt ?? 0, currentAccount.canViewTeamUsage, accountScope);
+    const teamBreakdown = useTeamBreakdown(teamRange, data.updatedAt ?? 0, currentAccount.canViewTeamUsage, accountScope, identityFilter);
     const machineDispatch = useMachineDispatch(
         canViewDispatch ? teamRange : undefined,
         data.updatedAt ?? 0,
@@ -134,11 +139,12 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
     );
     const machineNames = Object.fromEntries(machines.map(m => [m.id, machineDisplayName(m, m.id.slice(-6))]));
     const [overviewMetrics, setOverviewMetrics] = React.useState<UsageOverviewMetricsResponse | null>(null);
+    const [metricsIdentity, setMetricsIdentity] = React.useState<IdentityFilter>('all');
     React.useEffect(() => {
         let alive = true;
-        void fetchUsageOverviewMetrics(teamRange.start, teamRange.end, effectiveScope)
+        void fetchUsageOverviewMetrics(teamRange.start, teamRange.end, effectiveScope, identityFilter)
             .then((res) => {
-                if (alive) setOverviewMetrics(res);
+                if (alive) { setOverviewMetrics(res); setMetricsIdentity(identityFilter); }
             })
             .catch(() => {
                 // Keep previous snapshot cleanly on transient errors or older servers.
@@ -146,12 +152,23 @@ export function UsageAnalyticsPanel({ onClose, renderQuota }: { onClose?: () => 
         return () => {
             alive = false;
         };
-    }, [teamRange.start, teamRange.end, effectiveScope, data.updatedAt]);
-    return <UsageDashboard {...data} period={period} onPeriod={setPeriod} onRefresh={data.refresh}
+    }, [teamRange.start, teamRange.end, effectiveScope, identityFilter, data.updatedAt]);
+    const identityBreakdown = effectiveScope === 'team'
+        ? teamBreakdown.identityBreakdown ?? (overviewMetrics?.scope === 'team' && overviewMetrics.range?.start === teamRange.start ? readIdentityBreakdown(overviewMetrics.identityBreakdown) : null)
+        : null;
+    const { identityByAccount } = teamBreakdown;
+    const records = React.useMemo(
+        () => recordsOfIdentity(data.records, identityFilter, data.sessionAccounts, identityByAccount),
+        [data.records, data.sessionAccounts, identityFilter, identityByAccount],
+    );
+    return <UsageDashboard {...data} records={records} period={period} onPeriod={setPeriod} onRefresh={data.refresh}
         activeTab={activeTab} onActiveTab={setActiveTab}
         viewScope={currentAccount.canViewTeamUsage ? effectiveScope : undefined}
         onViewScope={currentAccount.canViewTeamUsage ? handleViewScope : undefined}
-        overviewMetrics={overviewMetrics?.scope === effectiveScope ? overviewMetrics : null}
+        overviewMetrics={overviewMetrics?.scope === effectiveScope && metricsIdentity === identityFilter ? overviewMetrics : null}
+        identityFilter={identityFilter}
+        onIdentityFilter={identityBreakdown || identityFilter !== 'all' ? setPickedIdentity : undefined}
+        identityBreakdown={identityBreakdown}
         monthOffset={monthOffset} onMonth={setMonthOffset} quotaSnapshot={showQuota ? quota.snapshot : null}
         sessionNames={sessionNames}
         projectSessions={projectSessions}

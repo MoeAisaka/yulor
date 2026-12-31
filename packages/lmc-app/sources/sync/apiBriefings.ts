@@ -39,6 +39,8 @@ export interface BriefingDigitalStaff {
     status: 'active' | 'idle' | 'scheduled';
     avatarFile?: string | null;
     avatarUrl?: string | null;
+    /** The 3:4 picture for the full badge only. */
+    posterUrl?: string | null;
     askPrompt?: string;
 }
 
@@ -290,6 +292,8 @@ export interface ExecutiveTopologySummary {
     activeWindowLabel?: string;
     workstationGroups: ExecutiveTopologyWorkstationGroup[];
     throughput?: ExecutiveTopologyThroughput | null;
+    /** The digital staff's own figures, read with `readSpecialistMetrics`. Absent on older servers. */
+    specialistMetrics?: unknown;
 }
 
 export interface ExecutiveInfraProject {
@@ -393,9 +397,12 @@ export interface UsageSummaryResponse {
         members: UsageSummaryMemberOption[];
     };
     methodologyNote: string;
+    /** As on the topology summary; the people's figures above never include them. */
+    specialistMetrics?: unknown;
 }
 
 export interface ExecutiveHomeConfig {
+    specialistMetrics?: unknown;
     defaultPinnedResourceIds: string[];
     resourceMaintainerAccountId?: string | null;
     rotatingPromptBatches?: string[][];
@@ -419,6 +426,8 @@ export interface BriefingsOverviewResponse {
     resourceDeck?: ExecutiveResourceDeck;
     /** Hydrated executive console sections (efficiency, leverage, intranet servers & projects). */
     executiveHome?: ExecutiveHomeConfig | null;
+    /** The digital staff's own figures, read with `readSpecialistMetrics`. Absent on older servers. */
+    specialistMetrics?: unknown;
     /** Absent on older servers, null where no administrator chose one. */
     backdrop?: BriefingBackdrop | null;
     /** What stands in brackets after the link in a DingTalk message. Only for managers; absent on older servers. */

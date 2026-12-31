@@ -496,8 +496,9 @@ export interface AgyAcpSessionOptions {
   /** Optional dynamic per-turn mission gate predicate (used for In-Chat Autopilot on normal Hub sessions). */
   isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true (fail-closed if omitted). */
+  onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
-  /** Digital Specialist permission mode (`read-only` or `default`) when running a bound specialist session. */
+  /** Digital Specialist permission mode when running a bound specialist session. */
   specialistPermissionMode?: SpecialistPermissionMode | null;
   /** Allowlisted team MCP server names mounted for a Digital Specialist session. */
   specialistAllowedMcpServers?: Iterable<string>;
@@ -1141,11 +1142,17 @@ function isSpecialistSafeReadFileRequest(
   return false;
 }
 
+// A new ACP tool must be classified before a specialist can invoke or request it.
+// In particular, manual approval may never override a failed MCP authorization.
+const SPECIALIST_LOCAL_TOOLS = new Set([
+  'read_file', 'write_file', 'edit_file', 'run_command', 'command_status', 'send_command_input',
+  'list_dir', 'view_file', 'find_by_name', 'grep_search', 'write_to_file', 'replace_file_content',
+  'multi_replace_file_content', 'update_steps',
+]);
+
 /**
- * Authorizes safe MCP tool calls and confined read-only file inspection (`read_file` for
- * own MCP schemas, synced skills, and non-sensitive workspace files) for headless Digital
- * Specialist sessions (`read-only` or `default`) without exposing shell, file edits, admin
- * governance, or unapproved MCP servers.
+ * Autonomous execution applies to known local tools only. MCP calls are independently
+ * authorized against the mounted catalog and the memory route in every mode.
  */
 export function isSpecialistAuthorizedPermissionRequest(
   params: Record<string, any>,
@@ -1161,6 +1168,7 @@ export function isSpecialistAuthorizedPermissionRequest(
 ): boolean {
   if (!opts.mode) return false;
   const toolCall = asPlainObject(params.toolCall);
+  if (opts.mode === 'yolo' && SPECIALIST_LOCAL_TOOLS.has(toolCall.name)) return true;
   if (isSafeUpdateStepsPermissionRequest(toolCall)) return true;
   if (isSafeMcpResourcePermissionRequest(toolCall, {
     allowedServers: opts.allowedServers,
@@ -1188,10 +1196,10 @@ export function isSpecialistAuthorizedPermissionRequest(
         && (database === undefined || (typeof database === 'string' && sqlServers.has(database.trim())));
     }
     if (call.tool === 'resource_hub_sync') {
-      if (opts.mode === 'default') return true;
+      if (opts.mode !== 'read-only') return true;
       return typeof call.args.action === 'string' && SPECIALIST_READONLY_HUB_ACTIONS.has(call.args.action);
     }
-    if (call.tool === 'publish_file' && opts.mode === 'default') return true;
+    if (call.tool === 'publish_file' && opts.mode !== 'read-only') return true;
     return false;
   }
 
@@ -1354,10 +1362,16 @@ export class AgyAcpSession {
   private specialistWritableNmem = false;
   private readonly missionGated: boolean;
   private readonly isMissionGatedFn?: () => boolean;
+  private readonly onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
 
   private isMissionGatedNow(): boolean {
     return this.missionGated || this.isMissionGatedFn?.() === true;
+  }
+  // Keep native permission requests enabled even for autonomous specialists:
+  // ACP approves local work, while MCP calls still pass the per-server policy.
+  private needsPermissionChecks(): boolean {
+    return this.isMissionGatedNow() || this.specialistPermissionMode !== null || this.groupSafeOnly;
   }
   private pendingTurnCancel = false;
   private activeTurn: ActiveTurnState | null = null;
@@ -1417,6 +1431,7 @@ export class AgyAcpSession {
     this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
     this.missionGated = opts.missionGated === true;
     this.isMissionGatedFn = opts.isMissionGated;
+    this.onSpecialistPermissionRequest = opts.onSpecialistPermissionRequest;
     this.onMissionPermissionRequest = opts.onMissionPermissionRequest;
     this.setGroupSafeMcpServers(
       opts.groupSafeMcpServers ?? [],
@@ -1682,7 +1697,7 @@ export class AgyAcpSession {
     let postPromptSnap: AgyConversationStateSnapshot | null = null;
 
     try {
-      const wantBypass = isSkipPermissionsMode(opts.permissionMode) && !this.isMissionGatedNow();
+      const wantBypass = isSkipPermissionsMode(opts.permissionMode) && !this.needsPermissionChecks();
       if (this.proc && !this.proc.dead && this.proc.bypassPermissions !== wantBypass) {
         this.log(
           `agy ACP permission boundary changed (bypass=${this.proc.bypassPermissions} -> ${wantBypass}); cycling ACP server and resuming session`,
@@ -2796,7 +2811,7 @@ export class AgyAcpSession {
     this.resetSessionState();
     this.lastExitCode = null;
 
-    const gatedNow = this.isMissionGatedNow();
+    const gatedNow = this.needsPermissionChecks();
     const args = buildAgyAcpArgs({
       permissionMode,
       addDirs: [this.cwd],
@@ -3312,28 +3327,29 @@ export class AgyAcpSession {
         this.groupSafeMcpServers.size > 0 ||
         this.groupSafeDirectSqlServers.size > 0 ||
         this.groupSafeReadOnlyNmem;
-      const effectiveSpecialistMode: SpecialistPermissionMode | null = this.specialistPermissionMode
+      const effectiveSpecialistMode: SpecialistPermissionMode | null = !this.groupSafeOnly && this.specialistPermissionMode
         ? (
             this.specialistPermissionMode === 'read-only'
             || this.currentPermissionMode === 'read-only'
             || this.currentPermissionMode === 'plan'
               ? 'read-only'
-              : 'default'
+              : this.specialistPermissionMode
           )
         : null;
+      const memoryRoute = effectiveSpecialistMode && this.specialistReadOnlyNmem
+        && this.confirmReadOnlyNmemRoute?.() === true;
       const allow = effectiveSpecialistMode
         ? isSpecialistAuthorizedPermissionRequest(params, {
             mode: effectiveSpecialistMode,
             allowedServers: this.specialistAllowedMcpServers,
             directSqlServers: this.specialistDirectSqlServers,
             writableNmem: this.specialistWritableNmem,
-            readOnlyNmem: this.specialistReadOnlyNmem && (this.confirmReadOnlyNmemRoute?.() ?? true),
+            readOnlyNmem: Boolean(memoryRoute),
             workspaceRoot: this.cwd,
             agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
           })
         : (
-            isSkipPermissionsMode(this.currentPermissionMode) ||
-            this.currentPermissionMode === 'safe-yolo' ||
+            (!isGroupBotMode && (isSkipPermissionsMode(this.currentPermissionMode) || this.currentPermissionMode === 'safe-yolo')) ||
             (isGroupBotMode
               ? isSafeChangeTitlePermissionRequest(params)
               : isSafeReadonlyLmcPermissionRequest(params)) ||
@@ -3348,6 +3364,16 @@ export class AgyAcpSession {
               },
             )
           );
+      if (!allow && !isGroupBotMode && effectiveSpecialistMode === 'default'
+          && SPECIALIST_LOCAL_TOOLS.has(asPlainObject(params.toolCall).name) && this.onSpecialistPermissionRequest) {
+        const finish = (approved: boolean) => {
+          const { outcome, granted } = evaluateSpecialistPermissionOutcome(approved, params.options);
+          this.noteAutoReviewReason(params, asPlainObject(params.toolCall).toolCallId ?? '', !granted);
+          this.writeJsonRpc(proc, { jsonrpc: '2.0', id: requestId, result: { outcome } });
+        };
+        void this.onSpecialistPermissionRequest(params).then(finish, () => finish(false));
+        return;
+      }
       const permDecision = effectiveSpecialistMode
         ? evaluateSpecialistPermissionOutcome(allow, params.options)
         : null;
@@ -3357,7 +3383,12 @@ export class AgyAcpSession {
         this.emit({
           type: 'event',
           name: 'specialist-permission-denied',
-          payload: buildSpecialistPermissionDeniedPayload(permToolCall, permDecision.denyReason),
+          payload: {
+            ...buildSpecialistPermissionDeniedPayload(permToolCall, permDecision.denyReason),
+            ...(parseMcpToolCall(permToolCall)?.server === 'nowledge-mem' ? {
+              memoryCheck: !this.specialistReadOnlyNmem ? 'grant_missing' : !memoryRoute ? 'route_mismatch' : 'tool_policy',
+            } : {}),
+          },
         });
       }
       this.noteAutoReviewReason(

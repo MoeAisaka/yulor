@@ -709,12 +709,14 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
             'acct-legacy-flag': { id: 'acct-legacy-flag', role: 'member', enabled: true, approvalPending: false, displayName: '旧开关成员', department: '产品', teamLiaisonEnabled: true, executiveBriefing: true },
             'acct-member': { id: 'acct-member', role: 'member', enabled: true, approvalPending: false, displayName: '研发', department: '技术', teamLiaisonEnabled: true, executiveBriefing: false },
         };
+        actors['acct-co'] = { ...actors['acct-member'], id: 'acct-co', role: 'co_admin' };
         const auditLog: Array<{ action: string; targetId: string; after?: Record<string, unknown> }> = [];
         registerLiaisonAndExecutiveRoutes(app, {
             origin: 'https://yulor.example',
             multiAccountEnabled: () => true,
             verifyToken: async (tok) => {
                 if (tok === 'web:admin') return { userId: 'acct-admin', kind: 'web' };
+                if (tok === 'web:co') return { userId: 'acct-co', kind: 'web' };
                 if (tok === 'web:exec') return { userId: 'acct-exec-role', kind: 'web' };
                 if (tok === 'web:legacy') return { userId: 'acct-legacy-flag', kind: 'web' };
                 if (tok === 'web:member') return { userId: 'acct-member', kind: 'web' };
@@ -726,7 +728,12 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
             ownsSession: async () => false,
             isSessionLive: async () => false,
             listLiveSessionIds: async () => new Set(),
-            listExecutiveMemberSessions: async () => [
+            listExecutiveMemberSessions: async ({ identityFilter }) => [
+                ...(identityFilter === 'specialist' ? [{
+                    sessionId: 'sess-service', accountId: 'acct-service', ownerName: 'Designer', ownerRole: 'member' as const,
+                    identityKind: 'specialist' as const, badgeNumber: 11, ownerDisplayName: 'Owner', canApproveTools: false,
+                    department: 'Studio', title: 'Design', summary: null, project: null, engine: 'agy', active: true, seq: 3, updatedAt: 190,
+                }] : []),
                 {
                     sessionId: 'sess-admin-1', accountId: 'acct-admin', ownerName: '管理员', ownerRole: 'admin',
                     department: '中台', title: '管理员内部会话', summary: '机密运维', project: 'ops', engine: 'agy', active: true, seq: 12, updatedAt: 200,
@@ -761,6 +768,19 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         });
 
         // Executive role sees member sessions (with admin session filtered out!)
+        for (const role of ['admin', 'co', 'exec']) {
+            const filtered = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions&identityFilter=specialist',
+                headers: { authorization: 'Bearer web:' + role } });
+            expect(filtered.statusCode).toBe(200);
+            expect(filtered.json().sources.memberSessions.items).toEqual([expect.objectContaining({
+                identityKind: 'specialist', badgeNumber: 11, ownerDisplayName: 'Owner', canApproveTools: false,
+            })]);
+        }
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions&identityFilter=human',
+            headers: { authorization: 'Bearer web:co' } })).statusCode).toBe(403);
+        expect((await app.inject({ method: 'GET', url: '/v1/lmc/executive/member-sessions/sess-dev-1/transcript',
+            headers: { authorization: 'Bearer web:co' } })).statusCode).toBe(403);
+
         const execList = await app.inject({ method: 'GET', url: '/v1/lmc/executive/intelligence?sources=member_sessions', headers: { authorization: 'Bearer web:exec' } });
         expect(execList.statusCode).toBe(200);
         const listBody = execList.json();

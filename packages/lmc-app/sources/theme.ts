@@ -45,7 +45,7 @@ export const lightTheme = {
         textSecondary: Platform.select({ ios: '#8E8E93', default: '#52525B' }),
         textLink: '#0060F0',
         deleteAction: '#FF6B6B', // Delete/remove button color
-        warningCritical: '#FF3B30',
+        warningCritical: '#C84448', // The stop button's red (STOP_BUTTON_RED), right above it in the composer
         warning: '#8E8E93',
         success: '#34C759',
         surface: '#ffffff',
@@ -304,7 +304,7 @@ export const darkTheme = {
         textSecondary: Platform.select({ ios: '#8E8E93', default: '#B4B4BB' }),
         textLink: '#2B62CF',
         deleteAction: '#FF6B6B', // Delete/remove button color (same in both themes)
-        warningCritical: '#FF453A',
+        warningCritical: '#D4777A', // The stop button's hue, lightened so 11 px text stays readable on dark
         warning: '#8E8E93',
         success: '#32D74B',
         // Keep the established desktop palette while using the new neutral

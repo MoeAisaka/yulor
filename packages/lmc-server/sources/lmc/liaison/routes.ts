@@ -127,6 +127,13 @@ export interface ExecutiveResourceHit {
 }
 
 export interface ExecutiveMemberSessionHit {
+    identityKind?: 'human' | 'specialist';
+    specialistId?: string | null;
+    badgeNumber?: number | null;
+    specialistAvatarUrl?: string | null;
+    ownerAccountId?: string | null;
+    ownerDisplayName?: string | null;
+    canApproveTools?: boolean;
     sessionId: string;
     accountId: string;
     ownerName: string;
@@ -183,6 +190,7 @@ export interface LiaisonAndExecutiveRouteDeps {
     listExecutiveResources?: (viewer: { accountId: string; role: AccountRole; isExecutive: boolean }) => Promise<ExecutiveResourceHit[]>;
     /** Read-only cross-member session search for executives/admins (excludes admin sessions for non-admins and confidential sessions for all). */
     listExecutiveMemberSessions?: (input: {
+        identityFilter?: 'all' | 'human' | 'specialist';
         viewerAccountId: string;
         viewerRole: AccountRole;
         query?: string;
@@ -272,6 +280,7 @@ const ownerDecisionSchema = z.object({
 }).strict();
 
 const executiveIntelQuerySchema = z.object({
+    identityFilter: z.enum(['all', 'human', 'specialist']).optional(),
     q: z.string().max(160).optional(),
     department: z.string().max(64).optional(),
     member: z.string().max(64).optional(),
@@ -984,7 +993,9 @@ export function registerLiaisonAndExecutiveRoutes(
             const query = parseInput(executiveIntelQuerySchema, req.query ?? {});
             const explicitSources = query.sources !== undefined && query.sources.trim().length > 0;
             const rawTokens = explicitSources ? query.sources!.split(',').map((s) => s.trim()).filter(Boolean) : [];
-            if (!hasExecutiveAccess) {
+            const specialistOnly = actor.role === 'co_admin' && query.identityFilter !== 'human'
+                && (!explicitSources || rawTokens.every(t => t === 'member_sessions'));
+            if (!hasExecutiveAccess && !specialistOnly) {
                 if (rawTokens.includes('member_sessions') && deps.audit) {
                     await deps.audit({
                         actorId: actor.id,
@@ -1013,7 +1024,7 @@ export function registerLiaisonAndExecutiveRoutes(
             } else {
                 requestedSources = ALL_EXEC_SOURCES;
             }
-            if (explicitSources && requestedSources.has('member_sessions') && !canReadMemberSessions) {
+            if (explicitSources && requestedSources.has('member_sessions') && !canReadMemberSessions && !specialistOnly) {
                 if (deps.audit) {
                     await deps.audit({
                         actorId: actor.id,
@@ -1025,6 +1036,7 @@ export function registerLiaisonAndExecutiveRoutes(
                 throw new AccessError(403, 'executive_role_required', '跨成员会话查阅仅限管理员与正式高管角色');
             }
             const want = (name: string) => {
+                if (specialistOnly) return name === 'member_sessions';
                 if (name === 'member_sessions' && !canReadMemberSessions) return false;
                 return requestedSources.has(name);
             };
@@ -1042,6 +1054,7 @@ export function registerLiaisonAndExecutiveRoutes(
                     : Promise.resolve([]),
                 want('member_sessions') && deps.listExecutiveMemberSessions
                     ? deps.listExecutiveMemberSessions({
+                        identityFilter: specialistOnly ? 'specialist' : query.identityFilter ?? 'all',
                         viewerAccountId: actor.id,
                         viewerRole: actor.role,
                         query: q || undefined,
@@ -1278,6 +1291,8 @@ export function registerLiaisonAndExecutiveRoutes(
             // Source 8: Team Member AI Sessions (full admin sees ALL accounts & sessions unmasked; executive sees non-admin non-confidential scrubbed)
             const memberSessionItems = want('member_sessions')
                 ? rawMemberSessions
+                    .filter(s => specialistOnly ? s.identityKind === 'specialist'
+                        : !query.identityFilter || query.identityFilter === 'all' || (s.identityKind ?? 'human') === query.identityFilter)
                     .filter((s) => isFullAdmin || s.ownerRole !== 'admin')
                     .map((s) => (isFullAdmin
                         ? {
@@ -1387,7 +1402,7 @@ export function registerLiaisonAndExecutiveRoutes(
                     after: { reason, actorRole: actor.role },
                 });
             };
-            if (!isFullAdmin && actor.role !== 'executive') {
+            if (!isFullAdmin && actor.role !== 'executive' && actor.role !== 'co_admin') {
                 await recordDeniedAudit('executive_role_required');
                 throw new AccessError(403, 'executive_role_required', '跨成员会话全文查阅仅限管理员与正式高管角色');
             }
@@ -1417,6 +1432,10 @@ export function registerLiaisonAndExecutiveRoutes(
             if (!result) {
                 await recordDeniedAudit('session_not_found');
                 throw new AccessError(404, 'session_not_found', '目标会话不存在或不可查阅');
+            }
+            if (actor.role === 'co_admin' && result.session.identityKind !== 'specialist') {
+                await recordDeniedAudit('executive_role_required');
+                throw new AccessError(403, 'executive_role_required', '仅可查阅权限内的数字员工会话');
             }
             if (!isFullAdmin && result.session.ownerRole === 'admin') {
                 await recordDeniedAudit('admin_session_protected');

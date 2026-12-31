@@ -1,4 +1,5 @@
 import { lmcColors } from './lmcColors';
+import { resolveStopButtonRed } from './stopButtonRed';
 
 export type OrchestrationState = 'dispatched' | 'done' | 'blocked' | 'failed' | 'accepted' | 'rejected';
 
@@ -16,7 +17,7 @@ export function orchestrationTone(state: OrchestrationState, theme: { dark: bool
         case 'accepted': return { bg: theme.dark ? '#1D8A4D' : '#1D8A4D', fg: '#FFFFFF' };
         case 'blocked': return { bg: colors.attentionSoft, fg: colors.attention };
         case 'failed': return { bg: colors.attentionSoft, fg: theme.colors.status.error };
-        case 'rejected': return { bg: theme.colors.status.error, fg: '#FFFFFF' };
+        case 'rejected': return { bg: resolveStopButtonRed(theme.dark), fg: '#FFFFFF' };
         default: return { bg: theme.dark ? '#17243A' : '#E8F0FD', fg: colors.brand };
     }
 }

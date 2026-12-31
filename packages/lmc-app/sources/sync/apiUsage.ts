@@ -1,3 +1,4 @@
+import type { AccountIdentityFields, IdentityFilter } from '@/utils/lmc/accountIdentity';
 import { AuthCredentials } from '@/auth/tokenStorage';
 import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
@@ -151,7 +152,7 @@ export interface UsageQueryResult {
     pools?: UsagePoolRef[];
 }
 
-export interface TeamUserUsageRow {
+export interface TeamUserUsageRow extends AccountIdentityFields {
     accountId: string;
     username: string;
     adminNote?: string;
@@ -316,11 +317,14 @@ export interface TeamUsageBreakdownResponse {
     range: { start: number; end: number };
     generatedAt: number;
     truncated?: boolean;
+    /** People and digital staff apart, over the whole range whatever the filter. Absent on older servers. */
+    identityBreakdown?: unknown;
 }
 
 export async function fetchTeamUsageBreakdown(
     start: number,
     end: number,
+    identityFilter: IdentityFilter = 'all',
 ): Promise<TeamUsageBreakdownResponse> {
     return accountRequest<TeamUsageBreakdownResponse>('/v2/usage/team-breakdown', {
         method: 'POST',
@@ -328,6 +332,8 @@ export async function fetchTeamUsageBreakdown(
             start,
             end,
             tzOffsetMinutes: new Date().getTimezoneOffset(),
+            // Left out when it filters nothing, so a server without it sees the request it knows.
+            ...(identityFilter !== 'all' ? { identityFilter } : {}),
         }),
     });
 }
@@ -468,12 +474,14 @@ export interface UsageOverviewMetricsResponse {
         measuredAiHours: number[];
     };
     generatedAt: number;
+    identityBreakdown?: unknown;
 }
 
 export async function fetchUsageOverviewMetrics(
     start: number,
     end: number,
     scope: 'mine' | 'team' = 'mine',
+    identityFilter: IdentityFilter = 'all',
 ): Promise<UsageOverviewMetricsResponse> {
     return accountRequest<UsageOverviewMetricsResponse>('/v2/usage/overview-metrics', {
         method: 'POST',
@@ -481,6 +489,7 @@ export async function fetchUsageOverviewMetrics(
             start,
             end,
             ...(scope === 'team' ? { scope: 'team' } : {}),
+            ...(scope === 'team' && identityFilter !== 'all' ? { identityFilter } : {}),
         }),
     });
 }

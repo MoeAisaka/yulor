@@ -31,7 +31,9 @@ export function appendDaemonSpawnModeArgs(
   const effectivePerm = options.specialistContext
     ? (options.specialistContext.permissionMode === 'read-only' || options.permissionMode === 'read-only'
       ? (agent === 'claude' ? 'plan' : 'read-only')
-      : 'default')
+      : options.specialistContext.permissionMode === 'yolo' && !options.specialistContext.specialistChildWorker
+        ? (agent === 'claude' ? 'bypassPermissions' : 'yolo')
+        : 'default')
     : options.permissionMode;
 
   if (shouldForwardDaemonPermissionMode(agent, effectivePerm, forceExplicitDefault)) {

@@ -159,7 +159,7 @@ export interface SpawnSessionOptions {
         specialistChildWorker?: true;
         specialistId: string;
         runId: string;
-        permissionMode?: 'default' | 'read-only';
+        permissionMode?: 'default' | 'read-only' | 'yolo';
         allowedMarketplaceItemIds?: string[];
     };
     /** Internal daemon-only flag: forces forwarding `--permission-mode` even when `'default'` (e.g. bot-trigger/specialist). */

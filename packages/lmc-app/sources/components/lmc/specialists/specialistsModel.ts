@@ -129,6 +129,9 @@ export interface SpecialistForm {
     /** Set only by an upload or a removal here; left out, the stored picture stays. */
     avatarFile?: string | null;
     avatarUrl: string | null;
+    /** The 3:4 picture for the full badge, by the same rule. */
+    posterFile?: string | null;
+    posterUrl: string | null;
     enabled: boolean;
     /** Administrators only; never sent for a member. */
     isHrSpecialist: boolean;
@@ -188,6 +191,7 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
         samplePrompt: specialist?.samplePrompt ?? '',
         icon: specialist?.icon ?? 'sparkles',
         avatarUrl: specialist?.avatarUrl ?? null,
+        posterUrl: specialist?.posterUrl ?? null,
         enabled: specialist?.enabled ?? true,
         isHrSpecialist: specialist?.isHrSpecialist === true,
         ownerId: specialist?.ownerAccountId ?? me ?? '',
@@ -202,7 +206,8 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
         model: execution?.model ?? '',
         effort: execution?.effort ?? '',
         useWorktree: execution?.useWorktree ?? false,
-        permissionMode: execution?.permissionMode ?? 'default',
+        // A new one works on its own wherever it runs. One that exists keeps what it was given, and an old record without a mode asks first.
+        permissionMode: specialist ? execution?.permissionMode ?? 'default' : 'yolo',
         memoryScope: specialist?.memoryScope ?? TIER_MEMORY[current],
         allowChildWorkers: execution?.allowChildWorkers ?? false,
         itemIds: execution?.allowedMarketplaceItemIds ?? [],
@@ -237,7 +242,7 @@ export function pickMachine(form: SpecialistForm, machineId: string, machines: r
         agent: next && next.agents.length > 0 && !next.agents.includes(form.agent) ? next.agents[0] : form.agent,
     };
     if (!member) return picked;
-    if (next?.ownership === 'cluster') return { ...picked, permissionMode: 'read-only', useWorktree: false };
+    if (next?.ownership === 'cluster') return { ...picked, useWorktree: false };
     return pickTier(picked, 'exclusive');
 }
 
@@ -290,6 +295,7 @@ function sharedInput(form: SpecialistForm, before: DigitalSpecialist | null) {
             memoryScope: form.memoryScope,
             icon: form.icon,
             ...(form.avatarFile !== undefined ? { avatarFile: form.avatarFile } : {}),
+            ...(form.posterFile !== undefined ? { posterFile: form.posterFile } : {}),
             enabled: form.enabled,
             approverAccountIds: form.approverIds.filter((id) => id !== form.ownerId).slice(0, SPECIALIST_LIMITS.approvers),
         },
@@ -334,7 +340,7 @@ export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null
     };
 }
 
-/** The same from its owner: a shared host's folder and rights are not theirs to choose, so they are not sent as a choice. */
+/** The same from its owner: a shared host's folder is not theirs to choose, so it is not sent as a choice. */
 export function memberInputFrom(form: SpecialistForm, before: DigitalSpecialist | null, machines: readonly SpecialistMachineOption[]): SpecialistMemberInput {
     const { identity, execution: { directory, ...execution }, schedule } = sharedInput(form, before);
     const machine = machines.find((item) => item.id === form.machineId);
@@ -344,7 +350,7 @@ export function memberInputFrom(form: SpecialistForm, before: DigitalSpecialist 
         execution: {
             ...execution,
             ...(machine?.lockDirectory ? {} : { directory }),
-            ...(machine?.ownership === 'cluster' ? { permissionMode: 'read-only' as const, useWorktree: false } : {}),
+            ...(machine?.ownership === 'cluster' ? { useWorktree: false } : {}),
         },
         triggers: { manualEnabled: form.manual, schedule },
         delivery: { notifyOwnerOnComplete: form.notifyOwner },

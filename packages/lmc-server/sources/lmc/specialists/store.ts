@@ -359,6 +359,8 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
     if (!name || !role || !duty) return null;
     const slug = typeof obj.slug === 'string' && SPECIALIST_SLUG_RE.test(obj.slug) ? obj.slug : obj.id;
     const icon = typeof obj.icon === 'string' && VALID_ICONS.has(obj.icon) ? (obj.icon as SpecialistIcon) : 'sparkles';
+    const posterFile = typeof obj.posterFile === 'string' && SAFE_BRIEFING_ASSET_NAME_RE.test(obj.posterFile.trim())
+        ? obj.posterFile.trim() : null;
     const avatarFile = typeof obj.avatarFile === 'string' && SAFE_BRIEFING_ASSET_NAME_RE.test(obj.avatarFile.trim())
         ? obj.avatarFile.trim()
         : null;
@@ -443,6 +445,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         ...(publishReview ? { publishReview } : {}),
         icon,
         ...(avatarFile ? { avatarFile } : {}),
+        ...(posterFile ? { posterFile } : {}),
         enabled: obj.enabled !== false,
         isHrSpecialist: obj.isHrSpecialist === true,
         ...(typeof obj.accentColor === 'string' && /^#[a-fA-F0-9]{6}$/.test(obj.accentColor) ? { accentColor: obj.accentColor } : {}),
@@ -726,6 +729,20 @@ export function canAccountApproveSpecialist(
         || specialist.approverAccountIds.includes(accountId);
 }
 
+/** A read grant never implies generic approval (which also unlocks terminal and Git). */
+export function specialistToolApprover(
+    session: { id: string; accountId: string; tag?: string | null },
+    actorId: string, role: string, kind: 'permission' | 'question' = 'permission',
+): boolean {
+    if (!session.tag?.startsWith('specialist:')) return false;
+    const run = specialistStore.getRun(session.tag.slice('specialist:'.length));
+    if (!run || run.sessionId !== session.id || !['running', 'needs_approval', 'queued'].includes(run.status)) return false;
+    const spec = specialistStore.getSpecialist(run.specialistId);
+    return Boolean(spec?.enabled && spec.serviceAccountId === session.accountId
+        && (kind === 'question' || (run.executionSnapshot?.permissionMode ?? spec.execution.permissionMode) === 'default')
+        && canAccountApproveSpecialist(spec, actorId, role as AccountRole));
+}
+
 export function isSpecialistVisibleToAccount(
     specialist: DigitalSpecialist,
     accountId: string,
@@ -919,6 +936,7 @@ export const specialistStore = {
             ...(publishReview ? { publishReview } : {}),
             icon: input.icon,
             ...(input.avatarFile ? { avatarFile: input.avatarFile } : {}),
+            ...(input.posterFile ? { posterFile: input.posterFile } : {}),
             enabled: input.enabled,
             isHrSpecialist: input.isHrSpecialist === true,
             ...(input.accentColor ? { accentColor: input.accentColor } : {}),
@@ -1090,6 +1108,7 @@ export const specialistStore = {
                 : nextPublishReview,
             ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
             ...(patch.avatarFile !== undefined ? { avatarFile: patch.avatarFile } : {}),
+            ...(patch.posterFile !== undefined ? { posterFile: patch.posterFile } : {}),
             ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
             ...(patch.isHrSpecialist !== undefined ? { isHrSpecialist: patch.isHrSpecialist } : {}),
             ownerAccountId: nextOwner,
@@ -1736,6 +1755,7 @@ export const specialistStore = {
     listLiveReadingRoomSpecialists(
         nowMs = Date.now(),
         viewer?: { accountId: string; role: AccountRole; audienceCtx?: AccountAudienceContext | null },
+        includeUnlisted = false,
     ): LiveReadingRoomSpecialist[] {
         let data: StoredSpecialistsFile;
         try {
@@ -1745,7 +1765,7 @@ export const specialistStore = {
         }
         const visible = data.specialists.filter((s) =>
             s.enabled
-            && s.delivery.showInReadingRoom
+            && (includeUnlisted || s.delivery.showInReadingRoom)
             && (!viewer || isSpecialistVisibleToAccount(s, viewer.accountId, viewer.role, viewer.audienceCtx)),
         );
         const items: LiveReadingRoomSpecialist[] = visible.map((spec) => {
@@ -1772,7 +1792,9 @@ export const specialistStore = {
                 duty: spec.duty,
                 icon: spec.icon,
                 avatarFile: spec.avatarFile ?? null,
+                posterFile: spec.posterFile ?? null,
                 avatarUrl: spec.avatarFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.avatarFile)}` : null,
+                posterUrl: spec.posterFile ? `/v1/lmc/specialists/assets/${encodeURIComponent(spec.posterFile)}` : null,
                 status,
                 runs7d: stats.runs7d,
                 completed7d: stats.completed7d,

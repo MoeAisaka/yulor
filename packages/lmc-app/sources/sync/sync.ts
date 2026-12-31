@@ -199,7 +199,7 @@ type ApiSessionSnapshot = {
     shared?: boolean;
     accessVersion?: number;
     accessActions?: string[];
-};
+} & Pick<Session, 'identityKind' | 'specialistId' | 'badgeNumber' | 'specialistAvatarUrl' | 'ownerDisplayName' | 'canApproveTools'>;
 
 
 class Sync {

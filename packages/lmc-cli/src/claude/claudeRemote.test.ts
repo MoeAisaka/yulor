@@ -30,6 +30,35 @@ describe('claudeRemote', () => {
         vi.mocked(query).mockReset();
     });
 
+    it.each(['read-only', 'default', 'yolo'])('keeps specialist mode %s across the SDK boundary', async permission => {
+        let delivered = false;
+        const prompt = vi.fn(async () => ({ behavior: 'deny' as const, message: 'interactive' }));
+        vi.mocked(query).mockReturnValue({ async *[Symbol.asyncIterator]() {} } as any);
+        vi.stubEnv('LMC_SPECIALIST_ID', 'sp_12345678');
+        vi.stubEnv('LMC_SPECIALIST_RUN_ID', 'sr_1234567890');
+        vi.stubEnv('LMC_SPECIALIST_PERMISSION_MODE', permission);
+        try {
+            await claudeRemote({
+                sessionId: null, path: process.cwd(), allowedTools: [], claudeArgs: [],
+                mcpServers: { 'nowledge-mem': { command: 'fixture' } },
+                hookSettingsPath: '/tmp/happy-test-settings.json',
+                nextMessage: async () => { if (delivered) return null; delivered = true; return { message: 'fixture', mode }; },
+                onReady: vi.fn(), canCallTool: prompt, isAborted: () => false, onSessionFound: vi.fn(), onMessage: vi.fn(),
+            });
+            const opts = vi.mocked(query).mock.calls[0][0].options as any;
+            expect(opts.permissionMode).toBe(permission === 'read-only' ? 'plan' : permission === 'yolo' ? 'bypassPermissions' : 'default');
+            expect(opts.strictMcpConfig).toBe(true);
+            if (permission === 'read-only') {
+                expect(opts.disallowedTools).toContain('Bash');
+                expect((await opts.canCallTool('mcp__nowledge-mem__memory_search', {})).behavior).toBe('allow');
+                for (const name of ['Bash', 'Write', 'mcp__other__memory_search', 'mcp__nowledge-mem__memory_add']) {
+                    expect((await opts.canCallTool(name, {})).behavior).toBe('deny');
+                }
+                expect(prompt).not.toHaveBeenCalled();
+            }
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it.each([['--chrome', true], ['--no-chrome', false]] as const)('preserves %s across the remote launcher boundary', async (flag, expected) => {
         let delivered = false;
         vi.mocked(query).mockReturnValue({ async *[Symbol.asyncIterator]() {} } as any);

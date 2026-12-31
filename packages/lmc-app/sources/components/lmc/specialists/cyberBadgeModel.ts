@@ -4,7 +4,7 @@ import type { DigitalSpecialist, LiveReadingRoomSpecialist, SpecialistAccessScop
 import type { MentionableSpecialist } from '@/sync/collaborationMentionStore';
 import { t } from '@/text';
 import { triggerLabel } from './specialistIcons';
-import { businessLineLabel, memoryScopeLabel, shareTierLabel, specialistShareTier } from './specialistLabels';
+import { businessLineLabel, memoryScopeLabel, permissionLabel, shareTierLabel, specialistShareTier } from './specialistLabels';
 
 export type BadgeTone = 'active' | 'scheduled' | 'attention' | 'idle';
 export interface CyberBadge {
@@ -14,10 +14,14 @@ export interface CyberBadge {
     name: string;
     role: string;
     avatarUrl?: string | null;
+    /** A 3:4 picture that fills the front; without one the badge is printed the classic way. */
+    posterUrl?: string | null;
     /** Under the name, in capitals. */
     subtitle: string;
     status: { tone: BadgeTone; label: string };
     facts: { label: string; value: string }[];
+    /** For the back of a poster badge, which has room for what the classic print leaves out. */
+    backFacts?: { label: string; value: string }[];
 }
 
 const SUBTITLE = 'YULOR · DIGITAL STAFF';
@@ -36,7 +40,7 @@ export function badgeOfStaff(member: BriefingDigitalStaff, statusLabel: string):
         id: member.id,
         ...(typeof member.badgeNumber === 'number' ? { badgeNumber: member.badgeNumber } : {}),
         ...(scope ? { accessScope: scope } : {}),
-        name: member.name, role: member.role, avatarUrl: member.avatarUrl, subtitle: SUBTITLE,
+        name: member.name, role: member.role, avatarUrl: member.avatarUrl, posterUrl: member.posterUrl ?? null, subtitle: SUBTITLE,
         status: { tone: member.status, label: statusLabel },
         facts: filled([
             ...(scopeFact(scope) ? [scopeFact(scope)!] : []),
@@ -53,7 +57,7 @@ export function badgeOfLive(item: LiveReadingRoomSpecialist, statusLabel: string
         id: item.id,
         ...(typeof item.badgeNumber === 'number' ? { badgeNumber: item.badgeNumber } : {}),
         ...(scope ? { accessScope: scope } : {}),
-        name: item.name, role: item.role, avatarUrl: item.avatarUrl, subtitle: SUBTITLE,
+        name: item.name, role: item.role, avatarUrl: item.avatarUrl, posterUrl: item.posterUrl ?? null, subtitle: SUBTITLE,
         status: { tone: item.status === 'needs_approval' ? 'attention' : item.status === 'standby' ? 'idle' : item.status, label: statusLabel },
         facts: filled([
             ...(scopeFact(scope) ? [scopeFact(scope)!] : []),
@@ -71,7 +75,8 @@ export function badgeOfSpecialist(specialist: DigitalSpecialist, status: CyberBa
         id: specialist.id,
         ...(typeof specialist.badgeNumber === 'number' ? { badgeNumber: specialist.badgeNumber } : {}),
         accessScope: scope,
-        name: specialist.name, role: specialist.role, avatarUrl: specialist.avatarUrl, subtitle: SUBTITLE, status,
+        name: specialist.name, role: specialist.role, avatarUrl: specialist.avatarUrl, posterUrl: specialist.posterUrl ?? null, subtitle: SUBTITLE, status,
+        ...(specialist.posterUrl ? { backFacts: specialistBackFacts(specialist) } : {}),
         facts: filled([
             { label: t('lmc.specialists.accessScope'), value: shareTierLabel(specialistShareTier(specialist)) },
             ...lineFact(specialist.businessLine),
@@ -85,6 +90,26 @@ export function badgeOfSpecialist(specialist: DigitalSpecialist, status: CyberBa
     };
 }
 
+/** Everything on record, for whoever turns the badge over. */
+export function specialistBackFacts(specialist: DigitalSpecialist): CyberBadge['facts'] {
+    const { execution, triggers, stats } = specialist;
+    const kinds = ([['manual', triggers?.manualEnabled], ['schedule', triggers?.schedule?.enabled], ['webhook', triggers?.webhook?.enabled]] as const).filter(([, on]) => on).map(([kind]) => kind);
+    const items = execution?.allowedMarketplaceItemIds?.length ?? 0;
+    return filled([
+        { label: t('lmc.staffBadge.duty'), value: specialist.duty },
+        ...lineFact(specialist.businessLine),
+        { label: t('lmc.specialists.accessScope'), value: shareTierLabel(specialistShareTier(specialist)) },
+        { label: t('lmc.specialists.memoryScope'), value: specialist.memoryScope ? memoryScopeLabel(specialist.memoryScope) : '' },
+        { label: t('lmc.specialists.items'), value: items > 0 ? t('lmc.staffBadge.capabilityCount', { count: items }) : t('lmc.specialists.itemsAll') },
+        { label: t('lmc.specialists.permission'), value: execution ? permissionLabel(execution.permissionMode) : '' },
+        { label: t('lmc.specialists.machine'), value: execution?.machineName ?? '' },
+        { label: t('lmc.staffBadge.orders'), value: orders(kinds) },
+        { label: t('lmc.staffBadge.owner'), value: specialist.ownerName },
+        { label: t('lmc.staffBadge.week'), value: stats ? t('lmc.specialists.weekStats', { runs: stats.runs7d, done: stats.completed7d }) : '' },
+        sampleFact(specialist.samplePrompt),
+    ]);
+}
+
 /** From the roster behind `@`, which knows no run figures. */
 export function badgeOfMentionable(specialist: MentionableSpecialist, status: CyberBadge['status']): CyberBadge {
     const scope = specialist.accessScope ?? 'public';
@@ -92,7 +117,7 @@ export function badgeOfMentionable(specialist: MentionableSpecialist, status: Cy
         id: specialist.id,
         ...(typeof specialist.badgeNumber === 'number' ? { badgeNumber: specialist.badgeNumber } : {}),
         accessScope: scope,
-        name: specialist.name, role: specialist.role, avatarUrl: specialist.avatarUrl, subtitle: SUBTITLE, status,
+        name: specialist.name, role: specialist.role, avatarUrl: specialist.avatarUrl, posterUrl: specialist.posterUrl ?? null, subtitle: SUBTITLE, status,
         facts: filled([
             { label: t('lmc.specialists.accessScope'), value: shareTierLabel(specialist.shareTier ?? (scope === 'exclusive' ? 'exclusive' : 'public')) },
             ...lineFact(specialist.businessLine),

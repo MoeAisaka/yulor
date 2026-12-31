@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/i18n/yulor-hero-dark-de.svg" />
   <source media="(prefers-color-scheme: light)" srcset="brand/i18n/yulor-hero-light-de.svg" />
-  <img src="brand/i18n/yulor-hero-light-de.svg" alt="Yulor · 悠络 — Selbstgehosteter Workspace für Claude Code, OpenAI Codex und Antigravity" width="100%" />
+  <img src="brand/i18n/yulor-hero-light-de.svg" alt="Yulor — Selbstgehosteter Workspace für Claude Code, OpenAI Codex und Antigravity" width="100%" />
 </picture>
 
 <h3>Steuern Sie Claude Code, Codex &amp; Antigravity über alle Maschinen — aus einer selbstgehosteten Schaltzentrale.</h3>
@@ -31,12 +31,12 @@
 
 <p id="languages">
   <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.zh-TW.md">繁體中文（台灣）</a> ·
-  <a href="README.zh-HK.md">繁體中文（香港）</a> ·
-  <a href="README.zh-MO.md">繁體中文（澳門）</a> ·
-  <a href="README.zh-SG.md">简体中文（新加坡）</a><br />
-  <a href="README.ja.md">日本語</a> ·
+  <a href="README.zh-CN.md">Chinesisch (vereinfacht)</a> ·
+  <a href="README.zh-TW.md">Chinesisch (traditionell) – Taiwan</a> ·
+  <a href="README.zh-HK.md">Chinesisch (traditionell) – Hongkong</a> ·
+  <a href="README.zh-MO.md">Chinesisch (traditionell) – Macau</a> ·
+  <a href="README.zh-SG.md">Chinesisch (vereinfacht) – Singapur</a><br />
+  <a href="README.ja.md">Japanisch</a> ·
   <a href="README.fr.md">Français</a> ·
   <strong>Deutsch</strong> ·
   <a href="README.es.md">Español</a> ·
@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.229` · `Agent 1.2.369`** — Erstelle mit Cyber HR einen persönlichen digitalen Spezialisten, teile ihn mit deiner Abteilung oder beantrage die Freigabe für das gesamte Team. Im Marktplatz kannst du Spezialisten finden und über dem Eingabefeld anheften.
+> **`v2.10.230` · `Agent 1.2.370`** — Digitale Fachkräfte erhalten beidseitige Ausweise im Format 3:4 und können Ergebnisse an die Zentrale zurückmelden. Auf gemeinsam genutzten Hosts laufen autonome Aufgaben isoliert. Nutzungsberichte weisen die Nutzung von Mitgliedern und digitalen Fachkräften getrennt aus.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
@@ -353,7 +353,7 @@ Lokale HTML-Diagramme: [Architektur](docs/diagrams/architecture.html), [Sitzungs
 
 | Thema | Leitfaden |
 |---|---|
-| **Installation, Deployment &amp; Update** | [English](deploy/lmc/README.md) · [简体中文](deploy/lmc/README.zh-CN.md) |
+| **Installation, Deployment &amp; Update** | [English](deploy/lmc/README.md) · [Chinesisch (vereinfacht)](deploy/lmc/README.zh-CN.md) |
 | **Protokoll &amp; Sitzungen** | [Wire protocol](docs/protocol.md) · [Session protocol](docs/session-protocol.md) |
 | **Verschlüsselung &amp; Schlüssel** | [Encryption](docs/encryption.md) |
 | **Architektur &amp; Skalierung** | [Backend](docs/backend-architecture.md) · [CLI](docs/cli-architecture.md) · [Multi-process](docs/multi-process.md) |

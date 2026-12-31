@@ -83,6 +83,9 @@ export interface BriefingRouteDeps {
     isBriefingsAdmin?: (accountId: string) => boolean;
     listQuickAskMcpHints?: (viewer: { accountId: string; role: AccountRole }) => Promise<Array<{ serverName: string; name: string; waitLabel: string }>>;
     listMemberNames?: () => Promise<Record<string, string>>;
+    specialistMetrics?: (visible: LiveReadingRoomSpecialist[]) => Promise<{
+        activeSpecialists: number; runs7d: number; completed7d: number; failed7d: number; tokens7d: number; cost7d: number;
+    }>;
     listLiveSpecialists?: (viewer: { accountId: string; role: AccountRole }) => LiveReadingRoomSpecialist[] | Promise<LiveReadingRoomSpecialist[]>;
     getSharedKnowledgeOverview?: () => Promise<SharedKnowledgeOverview>;
     querySharedKnowledge?: (opts: {
@@ -471,6 +474,8 @@ export function registerBriefingRoutes(app: FastifyInstance<any, any, any, any>,
                 latestIssue: latestPublished,
                 issues,
                 liveSpecialists,
+                specialistMetrics: isExecutiveViewer && deps.specialistMetrics
+                    ? await deps.specialistMetrics(liveSpecialists).catch(() => null) : null,
                 sharedKnowledge,
                 backdrop: briefingStore.getBackdrop(),
                 ...(actor.canManage ? { dmLinkHint: briefingStore.getDmLinkHint() } : {}),

@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 
-export type SpecialistPermissionMode = 'default' | 'read-only';
+export type SpecialistPermissionMode = 'default' | 'read-only' | 'yolo';
 
 export interface SpecialistBirthContext {
     isHrSpecialist?: true;
@@ -50,6 +50,8 @@ export const SPECIALIST_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<strin
     'get_quota_status',
     'list_marketplace',
     'submit_handoff',
+    'submit_plan', // Interactive review is unavailable to service accounts. Use request_approval.
+    'await_plan_review',
     'manage_worktree',
     'post_review_item',
     'list_review_items',
@@ -81,14 +83,16 @@ export function isSpecialistSessionEnv(env: NodeJS.ProcessEnv = process.env): bo
     return Boolean(id && SAFE_SPECIALIST_ID_RE.test(id));
 }
 
-export function normalizeSpecialistPermissionMode(raw: unknown): SpecialistPermissionMode {
+export function normalizeSpecialistPermissionMode(raw: unknown, authorized = false): SpecialistPermissionMode {
+    if (authorized && raw === 'yolo') return 'yolo';
     return raw === 'read-only' || raw === 'plan' ? 'read-only' : 'default';
 }
 
 export function clampSpecialistPermissionModeForEngine(
     engine: 'claude' | 'codex' | 'agy',
     specialistMode: SpecialistPermissionMode,
-): 'default' | 'plan' | 'read-only' {
+): 'default' | 'plan' | 'read-only' | 'bypassPermissions' | 'yolo' {
+    if (specialistMode === 'yolo') return engine === 'claude' ? 'bypassPermissions' as const : 'yolo' as const;
     if (specialistMode === 'read-only') {
         return engine === 'claude' ? 'plan' : 'read-only';
     }
@@ -103,14 +107,14 @@ export function clampSpecialistRuntimePermissionMode(
     engine: 'claude' | 'codex' | 'agy',
     incoming: string | null | undefined,
     birth: SpecialistBirthContext,
-): 'default' | 'plan' | 'read-only' {
+): 'default' | 'plan' | 'read-only' | 'bypassPermissions' | 'yolo' {
     if (birth.permissionMode === 'read-only') {
         return engine === 'claude' ? 'plan' : 'read-only';
     }
     if (incoming === 'read-only' || incoming === 'plan') {
         return engine === 'claude' ? 'plan' : 'read-only';
     }
-    return 'default';
+    return clampSpecialistPermissionModeForEngine(engine, birth.specialistChildWorker ? 'default' : birth.permissionMode);
 }
 
 export function sanitizeSpecialistAllowedItems(raw: unknown): string[] {
@@ -133,7 +137,7 @@ export function readSpecialistBirthFromEnv(env: NodeJS.ProcessEnv = process.env)
     if (!SAFE_SPECIALIST_ID_RE.test(specialistId) || !SAFE_SPECIALIST_RUN_ID_RE.test(runId)) {
         return null;
     }
-    const permissionMode = normalizeSpecialistPermissionMode(env.LMC_SPECIALIST_PERMISSION_MODE);
+    const permissionMode = normalizeSpecialistPermissionMode(env.LMC_SPECIALIST_PERMISSION_MODE, env.LMC_SPECIALIST_CHILD_WORKER !== '1');
     const rawItems = env.LMC_SPECIALIST_ALLOWED_ITEMS?.trim();
     const allowedMarketplaceItemIds = rawItems
         ? sanitizeSpecialistAllowedItems(rawItems.split(','))
@@ -157,7 +161,7 @@ export function buildSpecialistEnvVars(ctx: SpecialistBirthContext): Record<stri
         ...(ctx.specialistChildWorker ? { LMC_SPECIALIST_CHILD_WORKER: '1' }
             : ctx.allowChildWorkers === true ? { LMC_SPECIALIST_ALLOW_CHILD_WORKERS: '1' } : {}),
         LMC_SPECIALIST_RUN_ID: ctx.runId,
-        LMC_SPECIALIST_PERMISSION_MODE: normalizeSpecialistPermissionMode(ctx.permissionMode),
+        LMC_SPECIALIST_PERMISSION_MODE: normalizeSpecialistPermissionMode(ctx.permissionMode, !ctx.specialistChildWorker),
         ...(allowed.length > 0 ? { LMC_SPECIALIST_ALLOWED_ITEMS: allowed.join(',') } : {}),
     };
 }
@@ -532,12 +536,13 @@ export interface SpecialistTurnOutputTracker {
     resetTurn: () => void;
     onToolCall: (callId?: string | null) => void;
     onToolResult: (callId?: string | null) => void;
-    onPermissionDenied: (callId?: string | null) => void;
+    onPermissionDenied: (callId?: string | null, tool?: string) => void;
     onAssistantText: (delta: string) => void;
     getSnapshot: () => {
         lastTurnAssistantText: string;
         postToolAssistantText: string;
         deniedPermissionInTurn: boolean;
+        deniedTool?: string;
         inFlightToolCalls: number;
     };
 }
@@ -545,6 +550,7 @@ export interface SpecialistTurnOutputTracker {
 export function createSpecialistTurnOutputTracker(): SpecialistTurnOutputTracker {
     let sawAnyToolCall = false;
     let deniedPermissionInTurn = false;
+    let deniedTool: string | undefined;
     let lastTurnAssistantText = '';
     let postToolAssistantText = '';
     let anonymousCallCounter = 0;
@@ -554,6 +560,7 @@ export function createSpecialistTurnOutputTracker(): SpecialistTurnOutputTracker
         resetTurn() {
             sawAnyToolCall = false;
             deniedPermissionInTurn = false;
+            deniedTool = undefined;
             lastTurnAssistantText = '';
             postToolAssistantText = '';
             anonymousCallCounter = 0;
@@ -579,7 +586,8 @@ export function createSpecialistTurnOutputTracker(): SpecialistTurnOutputTracker
                 postToolAssistantText = '';
             }
         },
-        onPermissionDenied(callId?: string | null) {
+        onPermissionDenied(callId?: string | null, tool?: string) {
+            if (tool && /^[\w.-]{1,128}(?:\/[\w.-]{1,128})?$/.test(tool)) deniedTool = tool;
             deniedPermissionInTurn = true;
             const removed = typeof callId === 'string' && callId.trim()
                 ? inFlightCallIds.delete(callId.trim())
@@ -600,6 +608,7 @@ export function createSpecialistTurnOutputTracker(): SpecialistTurnOutputTracker
                 lastTurnAssistantText,
                 postToolAssistantText,
                 deniedPermissionInTurn,
+                ...(deniedTool ? { deniedTool } : {}),
                 inFlightToolCalls: inFlightCallIds.size,
             };
         },
@@ -617,12 +626,13 @@ export async function settleSpecialistTurnOutput(
         lastTurnAssistantText: string;
         postToolAssistantText: string;
         deniedPermissionInTurn: boolean;
+        deniedTool?: string;
     },
 ): Promise<boolean> {
     if (!guard) return false;
     const postTool = state.postToolAssistantText.trim();
     if (state.deniedPermissionInTurn && !postTool) {
-        return guard.onTurnFailed('专员调用未授权工具被安全策略拦截，未产出最终结论。');
+        return guard.onTurnFailed('专员调用未授权工具' + (state.deniedTool ? '（' + state.deniedTool + '）' : '') + '被安全策略拦截，未产出最终结论。');
     }
     return guard.onTurnCompleted(postTool || state.lastTurnAssistantText);
 }
