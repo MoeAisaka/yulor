@@ -43,6 +43,16 @@ export const PLAZA_POST_MIN_CHARS = 30;
 export const PLAZA_POST_POINTS = 15;
 export const PLAZA_FEATURED_POINTS = 40;
 export const PLAZA_LIKE_POINTS = 6;
+export const LIAISON_DAILY_CAP = 3;
+export const LIAISON_PEER_DAILY_CAP = 2;
+export const LIAISON_PERIOD_CAP = 15;
+export const LIAISON_POINTS = 6;
+export const DINGTALK_SHARE_DAILY_CAP = 3;
+export const DINGTALK_SHARE_PERIOD_CAP = 15;
+export const DINGTALK_SHARE_POINTS = 5;
+export const DINGTALK_ACTIVE_MSG_DAILY_CAP = 5;
+export const DINGTALK_ACTIVE_MSG_PERIOD_CAP = 25;
+export const DINGTALK_ACTIVE_MSG_POINTS = 3;
 const DAY_MS = 86_400_000;
 
 export const LEADERBOARD_TIERS = [
@@ -218,6 +228,12 @@ export interface EcosystemScoreInput {
     plazaFeaturedCount?: number;
     /** Distinct teammate likes (excluding author, capped at 15 per post) on Plaza BBS posts. */
     plazaLikes?: number;
+    /** Effective colleague AI liaison collaborations (outgoing non-declined/expired + incoming answered; capped 3/day, 15/period). */
+    liaisonCount?: number;
+    /** Successful shares to DingTalk via the "Send to DingTalk" button (capped 3/day, 15/period). */
+    dingtalkShareCount?: number;
+    /** Human-initiated non-background-Agent DingTalk messages via Yulor (capped 5/day, 25/period). */
+    dingtalkActiveMsgCount?: number;
 }
 
 export interface EcosystemScoreParts {
@@ -228,6 +244,7 @@ export interface EcosystemScoreParts {
     likes: number;
     feedback: number;
     plaza: number;
+    collaboration: number;
 }
 
 export function computeEcosystemPoints(input: EcosystemScoreInput): { points: number; parts: EcosystemScoreParts } {
@@ -243,6 +260,9 @@ export function computeEcosystemPoints(input: EcosystemScoreInput): { points: nu
         nonNegativeInt(input.plazaLikes ?? 0),
         Math.max(plazaPostsCapped, plazaFeaturedCapped) * PLAZA_LIKES_PER_POST_CAP,
     );
+    const liaisonCapped = Math.min(nonNegativeInt(input.liaisonCount ?? 0), LIAISON_PERIOD_CAP);
+    const dingtalkShareCapped = Math.min(nonNegativeInt(input.dingtalkShareCount ?? 0), DINGTALK_SHARE_PERIOD_CAP);
+    const dingtalkActiveMsgCapped = Math.min(nonNegativeInt(input.dingtalkActiveMsgCount ?? 0), DINGTALK_ACTIVE_MSG_PERIOD_CAP);
     const parts: EcosystemScoreParts = {
         published: Math.min(nonNegativeInt(input.publishedSharedCount), PUBLISHED_SHARED_CAP) * 20,
         promoted: nonNegativeInt(input.promotedCount) * 50,
@@ -255,9 +275,12 @@ export function computeEcosystemPoints(input: EcosystemScoreInput): { points: nu
         plaza: plazaPostsCapped * PLAZA_POST_POINTS
             + plazaFeaturedCapped * PLAZA_FEATURED_POINTS
             + plazaLikesCapped * PLAZA_LIKE_POINTS,
+        collaboration: liaisonCapped * LIAISON_POINTS
+            + dingtalkShareCapped * DINGTALK_SHARE_POINTS
+            + dingtalkActiveMsgCapped * DINGTALK_ACTIVE_MSG_POINTS,
     };
     return {
-        points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes + parts.feedback + parts.plaza,
+        points: parts.published + parts.promoted + parts.subscribers + parts.invocations + parts.likes + parts.feedback + parts.plaza + parts.collaboration,
         parts,
     };
 }

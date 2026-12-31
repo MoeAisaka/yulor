@@ -6,6 +6,7 @@ import { t } from '@/text';
 import { webData, webStyle } from '../../briefings/loungeTheme';
 import { plain, stage, useHubPalette } from './hubTheme';
 import { HubChip } from './HubOpening';
+import { cleanHubLabel } from './hubModel';
 import { modelArt } from './hubWhiteModels';
 
 /** The server keeps this many on one entry, each up to 40 characters. */
@@ -16,15 +17,22 @@ export function HubLabelPicker({ known, value, onChange, testID, max = MAX_LABEL
     const c = useHubPalette();
     const [draft, setDraft] = React.useState('');
     const full = value.length >= max;
-    const toggle = (label: string) => { if (value.includes(label)) onChange(value.filter((item) => item !== label)); else if (!full) onChange([...value, label]); };
+    const toggle = (label: string) => {
+        const clean = cleanHubLabel(label);
+        if (!clean) return;
+        if (value.includes(label)) onChange(value.filter((item) => item !== label));
+        else if (value.includes(clean)) onChange(value.filter((item) => item !== clean));
+        else if (!full) onChange([...value, clean]);
+    };
     const add = () => {
-        const label = draft.trim();
+        const label = cleanHubLabel(draft);
         if (label && !value.includes(label)) toggle(label);
         setDraft('');
     };
+    const options = [...new Set([...value, ...known].map(cleanHubLabel).filter(Boolean))].slice(0, 40);
     return (
         <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {[...new Set([...value, ...known])].slice(0, 40).map((label) => <HubChip key={label} testID={`${testID}-${label}`} label={label} on={value.includes(label)} onPress={() => toggle(label)} onStage={onStage} />)}
+            {options.map((label) => <HubChip key={label} testID={`${testID}-${label}`} label={label} on={value.some((v) => cleanHubLabel(v) === label)} onPress={() => toggle(label)} onStage={onStage} />)}
             <TextInput testID={`${testID}-new`} accessibilityLabel={t('lmc.hub.addLabel')} placeholder={t('lmc.hub.addLabel')} placeholderTextColor={onStage ? stage.sub : c.mute} value={draft} maxLength={40} editable={!full} onChangeText={setDraft} onSubmitEditing={add} onBlur={add} blurOnSubmit={false}
                 style={[{ width: 128, height: 32, borderRadius: 16, paddingHorizontal: 12, borderWidth: 1, borderColor: onStage ? stage.line : c.line, fontSize: 13, color: onStage ? stage.ink : c.ink, ...plain }, webStyle({ outlineStyle: 'none' })]} />
         </View>

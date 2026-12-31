@@ -203,10 +203,30 @@ export function hubOverview(resources: readonly HubResource[], following: readon
     };
 }
 
+/** Strips stray `=` signs from tag/audience labels so `key=value` artifacts never appear in pills. */
+export function cleanHubLabel(raw: string): string {
+    return raw
+        .replace(/\s*=\s*/g, ' · ')
+        .replace(/^[·\s]+|[·\s]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 40);
+}
+
 /** Labels in use, and those that only a group or a follower knows, by how often they appear. */
 export function audienceLabels(resources: readonly HubResource[], others: readonly string[] = []): string[] {
-    const counts = new Map<string, number>(others.map((label) => [label, 0]));
-    for (const item of resources) if (!item.archived) for (const label of item.audiences) counts.set(label, (counts.get(label) ?? 0) + 1);
+    const counts = new Map<string, number>();
+    for (const label of others) {
+        const clean = cleanHubLabel(label);
+        if (clean) counts.set(clean, 0);
+    }
+    for (const item of resources) {
+        if (item.archived) continue;
+        for (const label of item.audiences) {
+            const clean = cleanHubLabel(label);
+            if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+        }
+    }
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label]) => label);
 }
 
@@ -233,4 +253,121 @@ export function topicTimeline(topic: HubTopic, resources: readonly HubResource[]
 /** One entry per line, without blanks and repeats. */
 export function linesOf(text: string, limit: number): string[] {
     return [...new Set(text.split('\n').map((item) => item.trim().slice(0, 60)).filter(Boolean))].slice(0, limit);
+}
+
+export interface SuggestedTopicCluster {
+    key: string;
+    name: string;
+    project: string;
+    resources: HubResource[];
+}
+
+const CLUSTER_STOP_WORDS = new Set([
+    '报告', '分析', '诊断', '方案', '总结', '复盘', '汇总', '周报', '月报', '日报', '数据', '情况', '评估', '建议', '指南', '说明', '文档', '版本', '专题', '项目',
+    'report', 'analysis', 'audit', 'plan', 'summary', 'review', 'data', 'guide', 'doc', 'docs', 'update', 'notes', 'page', 'html',
+]);
+
+function extractTopicClusterTokens(name: string): string[] {
+    const normalized = name
+        .replace(/\b20\d{2}[-./]?\d{1,2}(?:[-./]?\d{1,2})?\b/g, ' ')
+        .replace(/[\[\]【】()（）<>《》"'“”‘’：:，,。；;、/|·—–_-]+/g, ' ')
+        .trim();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    // Match latin/version tokens (e.g. Alpha, v2, SEO, Core) and Chinese phrases (2-6 chars)
+    const regex = /[A-Za-z][A-Za-z0-9.+-]{1,20}|[\u4e00-\u9fff]{2,8}/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(normalized)) !== null) {
+        const raw = m[0];
+        const lower = raw.toLowerCase();
+        if (CLUSTER_STOP_WORDS.has(lower) || CLUSTER_STOP_WORDS.has(raw)) continue;
+        if (lower.length < 2) continue;
+        if (!seen.has(lower)) {
+            seen.add(lower);
+            out.push(raw);
+        }
+    }
+    return out;
+}
+
+/**
+ * Detects unassigned non-archived resources in the same project that share a strong title theme
+ * (at least 2 resources), so batch-uploaded or same-subject reports can become a topic in one tap.
+ */
+export function suggestTopicClusters(
+    resources: readonly HubResource[],
+    topics: readonly HubTopic[],
+    maxClusters = 4,
+): SuggestedTopicCluster[] {
+    const assigned = new Set<string>();
+    for (const topic of topics) {
+        for (const item of topic.items) assigned.add(item.resourceId);
+    }
+    const unassigned = resources.filter((item) => !item.archived && !assigned.has(item.id) && item.topicIds.length === 0);
+    if (unassigned.length < 2) return [];
+
+    // Group strictly within the same project so domestic & overseas entries never mix.
+    const byProject = new Map<string, HubResource[]>();
+    for (const item of unassigned) {
+        const proj = item.project.trim() || 'General';
+        const list = byProject.get(proj) ?? [];
+        list.push(item);
+        byProject.set(proj, list);
+    }
+
+    const clusters: SuggestedTopicCluster[] = [];
+    const usedResourceIds = new Set<string>();
+    const existingNames = new Set(topics.map((t) => `${(t.project ?? '').trim().toLowerCase()}\0${t.name.trim().toLowerCase()}`));
+
+    for (const [project, list] of byProject.entries()) {
+        if (list.length < 2) continue;
+        const tokenMap = new Map<string, { display: string; items: HubResource[] }>();
+        for (const item of list) {
+            const tokens = extractTopicClusterTokens(item.name);
+            for (const tok of tokens) {
+                const key = tok.toLowerCase();
+                const entry = tokenMap.get(key) ?? { display: tok, items: [] };
+                entry.items.push(item);
+                tokenMap.set(key, entry);
+            }
+        }
+        // Prefer tokens shared by more items, then longer/more specific tokens.
+        const candidates = [...tokenMap.entries()]
+            .filter(([, v]) => v.items.length >= 2)
+            .sort((a, b) => b[1].items.length - a[1].items.length || b[1].display.length - a[1].display.length || a[0].localeCompare(b[0]));
+
+        for (const [tokenKey, candidate] of candidates) {
+            const fresh = candidate.items
+                .filter((item) => !usedResourceIds.has(item.id))
+                .sort((a, b) => b.updatedAt - a.updatedAt);
+            if (fresh.length < 2) continue;
+            // Refine display name if items also share a version/second token (e.g. "Alpha v2").
+            const secondTokens = new Map<string, { display: string; count: number }>();
+            for (const item of fresh) {
+                for (const t2 of extractTopicClusterTokens(item.name)) {
+                    const k2 = t2.toLowerCase();
+                    if (k2 === tokenKey) continue;
+                    const cur = secondTokens.get(k2) ?? { display: t2, count: 0 };
+                    cur.count += 1;
+                    secondTokens.set(k2, cur);
+                }
+            }
+            const sharedSecond = [...secondTokens.values()]
+                .filter((v) => v.count >= Math.ceil(fresh.length * 0.75))
+                .sort((a, b) => b.count - a.count || b.display.length - a.display.length)[0];
+            const suggestedName = sharedSecond
+                ? `${candidate.display} ${sharedSecond.display}`.slice(0, 60)
+                : candidate.display.slice(0, 60);
+            if (existingNames.has(`${project.toLowerCase()}\0${suggestedName.toLowerCase()}`)) continue;
+            for (const item of fresh) usedResourceIds.add(item.id);
+            clusters.push({
+                key: `${project}::${tokenKey}`,
+                name: suggestedName,
+                project,
+                resources: fresh,
+            });
+            if (clusters.length >= maxClusters) return clusters;
+        }
+    }
+    return clusters;
 }

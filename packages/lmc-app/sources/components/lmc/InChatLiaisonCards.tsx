@@ -1,6 +1,6 @@
 /** Colleague AI liaison inside the chat it belongs to: what came in, what was asked, and what waits for this person. */
 import * as React from 'react';
-import { Platform, StyleSheet, TextInput, View } from 'react-native';
+import { Image, Platform, StyleSheet, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
@@ -28,7 +28,8 @@ import {
     type LiaisonTranscriptItem,
     type SessionPendingLiaison,
 } from '@/utils/lmc/liaisonMessage';
-import { FoldedText, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
+import { FoldedText, LiaisonLinkText, LiaisonReportButtons, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
+import { extractLiaisonResourceIds } from './liaisonLinks';
 import { MissionButton } from './missionUi';
 import { quietPillTones } from './quietPill';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
@@ -40,6 +41,30 @@ const NO_IDS: readonly string[] = [];
 const STOCK_BODY = /^(?:Colleague declined this request\.|This liaison request expired without a reply\.|\(empty reply\))$/;
 
 const caption = (color: string, strong = false) => ({ ...uiFont.caption, color, ...Typography.default(strong ? 'semiBold' : undefined) });
+
+function InlinePersonAvatar({ name, avatarUrl, size = 18 }: { name: string; avatarUrl?: string | null; size?: number }) {
+    const [failed, setFailed] = React.useState(false);
+    const { theme } = useUnistyles();
+    const tones = quietPillTones(theme);
+    const radius = Math.round(size / 2);
+    if (avatarUrl && !failed) {
+        return (
+            <Image
+                source={{ uri: avatarUrl }}
+                onError={() => setFailed(true)}
+                accessibilityIgnoresInvertColors
+                style={{ width: size, height: size, borderRadius: radius, flexShrink: 0, backgroundColor: tones.line }}
+            />
+        );
+    }
+    return (
+        <View style={{ width: size, height: size, borderRadius: radius, flexShrink: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: tones.line }}>
+            <Text style={{ fontSize: Math.max(9, Math.round(size * 0.54)), lineHeight: size, color: tones.ink, ...Typography.default('semiBold') }}>
+                {Array.from((name || '?').trim())[0]?.toUpperCase() ?? '?'}
+            </Text>
+        </View>
+    );
+}
 
 function dividerView(item: LiaisonTranscriptItem): { label: string; body: string; context: string | null; source: string | null } {
     // The department waits inside, so that on a phone the line still says whether this is a question or a reply.
@@ -98,11 +123,16 @@ export const InChatLiaisonDivider = React.memo(function InChatLiaisonDivider({ i
             <SmoothCollapsible expanded={open} unmountWhenCollapsed>
                 <View testID="liaison-divider-body" style={{ borderWidth: HAIRLINE, borderColor: tones.line, backgroundColor: tones.fill, borderRadius: 12, paddingVertical: 10, paddingLeft: 14, paddingRight: 8, flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
                     <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
-                        <Text selectable style={{ ...uiFont.bodySm, lineHeight: 21, color: tones.ink, ...Typography.default() }}>{body}</Text>
+                        <LiaisonLinkText color={tones.ink}>{body}</LiaisonLinkText>
                         {context ? (
                             <View style={{ gap: 2 }}>
                                 <Text style={caption(tones.mute, true)}>{t('lmc.liaison.context')}</Text>
-                                <Text selectable style={{ ...uiFont.bodySm, lineHeight: 21, color: tones.ink, ...Typography.default() }}>{context}</Text>
+                                <LiaisonLinkText color={tones.ink}>{context}</LiaisonLinkText>
+                            </View>
+                        ) : null}
+                        {extractLiaisonResourceIds([body, context], 1).length > 0 ? (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                                <LiaisonReportButtons fields={[body, context]} testIDPrefix="liaison-divider" />
                             </View>
                         ) : null}
                         {item.colleague || source ? <Text testID="liaison-divider-source" style={ink}>{[item.colleague, source].filter(Boolean).join(' · ')}</Text> : null}
@@ -176,7 +206,8 @@ export const InChatLiaisonCallCard = React.memo(function InChatLiaisonCallCard({
                 onPress={() => setOpen((current) => !current)}
                 style={({ pressed }) => ({ gap: 2, borderRadius: 8, opacity: pressed ? 0.75 : 1 })}
             >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {name ? <InlinePersonAvatar name={name} avatarUrl={request?.toAvatarUrl} size={18} /> : null}
                     <Text testID="liaison-call-title" numberOfLines={1} style={{ ...caption(tones.mute), flex: 1, minWidth: 0 }}>{title}</Text>
                     {state ? (
                         <View accessibilityLiveRegion="polite" style={{ flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -199,6 +230,11 @@ export const InChatLiaisonCallCard = React.memo(function InChatLiaisonCallCard({
                 <View style={{ gap: 2 }}>
                     <Text style={caption(tones.mute)}>{t('lmc.liaison.digest')}</Text>
                     <FoldedText lines={2} color={tones.ink} actionColor={tones.ink}>{digest}</FoldedText>
+                </View>
+            ) : null}
+            {extractLiaisonResourceIds([subject, question, answer, digest], 1).length > 0 ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 2 }}>
+                    <LiaisonReportButtons fields={[subject, question, answer, digest]} testIDPrefix="liaison-call" />
                 </View>
             ) : null}
             {waiting && own && call.requestId ? (
@@ -305,7 +341,7 @@ function ApprovalCard({ item, more, sessionId, maxWidth, onHold }: { item: Sessi
             <View style={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10, borderRadius: 14, borderWidth: HAIRLINE, borderColor: tones.line, backgroundColor: tones.fill }}>
                 <View style={{ gap: 2 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name="people-outline" size={14} color={tones.mute} />
+                        <InlinePersonAvatar name={name} avatarUrl={request.fromAvatarUrl} size={20} />
                         <Text testID="liaison-approval-from" numberOfLines={1} style={{ ...caption(tones.mute), flex: 1, minWidth: 0 }}>{from}</Text>
                         {more > 0 ? (
                             <Pressable testID="liaison-approval-more" accessibilityRole="link" onPress={openHub} hitSlop={8} style={{ flexShrink: 0, borderRadius: 6 }}>

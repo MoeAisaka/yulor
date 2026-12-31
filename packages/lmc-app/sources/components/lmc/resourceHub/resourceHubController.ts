@@ -93,6 +93,73 @@ export async function openResourceCenter(native: boolean): Promise<void> {
     await loadResourceHubConfig().then((config) => openHubResource(config.webUrl), () => showToast(t('lmc.resourceHub.openFailed'), 'error'));
 }
 
+/** Canonical shareable URL for a resource hub entry (resolves app-relative `/resources/<id>` against current origin). */
+export function canonicalHubResourceUrl(resourceUrl: string): string {
+    const raw = resourceUrl.trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith('/') && typeof window !== 'undefined' && window.location?.origin) {
+        return `${window.location.origin}${raw}`;
+    }
+    return raw;
+}
+
+/** Always opens a resource hub entry in a new browser tab on Web (falling back gracefully elsewhere). */
+export async function openHubResourceInNewTab(resourceUrl: string): Promise<void> {
+    const own = hubResourceIdOf(resourceUrl, typeof window !== 'undefined' ? window.location?.origin : undefined);
+    if (own) {
+        const absolute = canonicalHubResourceUrl(`/resources/${own}`);
+        if (Platform.OS === 'web' && !isTauri() && typeof window !== 'undefined') {
+            // Note: with `noopener,noreferrer`, modern browsers intentionally return `null` even when the new tab opens.
+            // Never fall back to `router.push` on a null return value, or one click would trigger two navigations.
+            window.open(absolute, '_blank', 'noopener,noreferrer');
+            return;
+        }
+        router.push({ pathname: '/resources/[id]', params: { id: own } });
+        return;
+    }
+    await openHubResource(resourceUrl);
+}
+
+/** Copies the canonical shareable resource URL to the clipboard with toast confirmation. */
+export async function copyHubResourceUrl(resourceUrl: string): Promise<boolean> {
+    const url = canonicalHubResourceUrl(resourceUrl);
+    if (!url) {
+        showToast(t('lmc.resourceHub.openFailed'), 'error');
+        return false;
+    }
+    try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(url);
+            showToast(t('lmc.resourceHub.linkCopied'), 'success');
+            return true;
+        }
+    } catch {
+        // Fall through to execCommand fallback on Web
+    }
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        try {
+            const area = document.createElement('textarea');
+            area.value = url;
+            area.setAttribute('readonly', 'true');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(area);
+            if (ok) {
+                showToast(t('lmc.resourceHub.linkCopied'), 'success');
+                return true;
+            }
+        } catch {
+            // ignore
+        }
+    }
+    showToast(t('lmc.resourceHub.copyLinkFailed'), 'error');
+    return false;
+}
+
 /** Opens an entry signed in. The tab opens during the press itself, or browsers would block it. */
 export async function openHubResource(resourceUrl: string): Promise<void> {
     const own = hubResourceIdOf(resourceUrl, typeof window !== 'undefined' ? window.location?.origin : undefined);

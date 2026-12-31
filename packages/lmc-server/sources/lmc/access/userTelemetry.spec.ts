@@ -356,4 +356,36 @@ describe('userTelemetry', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it('fails closed on corrupt or unreadable existing ledger file instead of overwriting it with empty data', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'lmc-corrupt-ledger-'));
+        try {
+            process.env.DATA_DIR = dir;
+            const ledgerPath = join(dir, 'lmc-account-traffic.json');
+            const sentinel = '{"corrupt_but_must_not_be_clobbered": true';
+            writeFileSync(ledgerPath, sentinel, { mode: 0o600 });
+            resetUserTelemetryForTests();
+            const now = Date.now();
+
+            recordAccountAiTraffic({ accountId: 'u_guard', provider: 'openai', upBytes: 1024, downBytes: 512, occurredAt: now });
+            recordAccountTraffic({ accountId: 'u_guard', rxBytes: 64, txBytes: 128, countRequest: true, now });
+
+            // Both sync and async flush must refuse to overwrite the existing unreadable/corrupt file
+            flushUserTrafficLedger(now);
+            await flushUserTrafficLedgerAsync(now);
+            expect(readFileSync(ledgerPath, 'utf8')).toBe(sentinel);
+
+            // Once the corrupt file is explicitly removed, consecutive sync & async flushes recover and persist cumulatively.
+            rmSync(ledgerPath, { force: true });
+            flushUserTrafficLedger(now + 1_000);
+            recordAccountAiTraffic({ accountId: 'u_guard', provider: 'openai', upBytes: 2048, downBytes: 1024, occurredAt: now + 2_000 });
+            await flushUserTrafficLedgerAsync(now + 2_000);
+            resetUserTelemetryForTests();
+            const recovered = queryAccountTrafficRange('u_guard', now - 3_600_000, now + 3_600_000);
+            expect(recovered.aiUpBytes).toBe(3072);
+            expect(recovered.aiDownBytes).toBe(1536);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });

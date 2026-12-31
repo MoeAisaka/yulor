@@ -40,6 +40,8 @@ vi.mock('@/sync/apiLiaison', () => ({
     decideLiaison: state.decide, cancelLiaison: state.cancel, sendLiaisonRequest: state.send, updateLiaisonPrefs: state.prefs, fetchLiaisonDirectory: state.directory, fetchLiaisonRequest: state.one, refreshLiaison: vi.fn(),
 }));
 vi.mock('@/sync/storage', () => ({ useAllSessions: () => state.sessions, useSetting: () => ['locked'] }));
+vi.mock('@/sync/apiNativeHub', () => ({ useNativeHubStore: (sel: any) => sel({ library: { resources: [{ id: 'res_demo1234', name: 'Demo SEO Audit' }] } }) }));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/modal', () => ({ Modal: { hideAll: () => { state.steps.push('hide'); } } }));
 vi.mock('@/hooks/useNavigateToSession', () => ({ useNavigateToSession: () => (id: string) => { state.steps.push(`open ${id}`); } }));
 vi.mock('@/text', () => ({ t: (key: string, args?: any) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));

@@ -35,7 +35,8 @@ import { useAllSessions, useSetting } from '@/sync/storage';
 import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { getSessionName } from '@/utils/sessionUtils';
-import { FoldedText, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
+import { FoldedText, LiaisonReportButtons, isLiaisonOpen, liaisonAnswerLabel, liaisonErrorText, liaisonStatusView } from './liaisonUi';
+import { extractLiaisonResourceIds } from './liaisonLinks';
 import { MissionBadge, MissionButton, MissionField, MissionNotice } from './missionUi';
 import { SettingsSegmentedControl } from './settings/settingsPrimitives';
 import { showToast } from './Toast';
@@ -242,9 +243,15 @@ function RequestCard({ request, outgoing, focused, onOpenSession }: { request: L
     const [cancelling, setCancelling] = React.useState(false);
     const status = liaisonStatusView(request.status);
     const name = outgoing ? request.toDisplayName : request.fromDisplayName;
+    const avatarUrl = outgoing ? request.toAvatarUrl : request.fromAvatarUrl;
     const department = outgoing ? request.toDepartment : request.fromDepartment;
     const waiting = !outgoing && request.status === 'awaiting_owner_approval';
     const canCancel = outgoing && isLiaisonOpen(request.status);
+    const reportFields = React.useMemo(
+        () => [request.subject, request.question, request.contextSnippet, request.answer, request.fallbackDigest],
+        [request.subject, request.question, request.contextSnippet, request.answer, request.fallbackDigest],
+    );
+    const hasReports = React.useMemo(() => extractLiaisonResourceIds(reportFields, 1).length > 0, [reportFields]);
     const handleCancel = async () => {
         if (cancelling) return;
         setCancelling(true);
@@ -259,7 +266,7 @@ function RequestCard({ request, outgoing, focused, onOpenSession }: { request: L
     return (
         <View testID={`liaison-request-${request.id}`} style={{ gap: 10, padding: 14, borderRadius: uiRadius.card, borderWidth: 1, borderColor: focused ? colors.brandInk : colors.border, backgroundColor: theme.colors.surface }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <PersonMark name={name} />
+                <PersonMark name={name} avatarUrl={avatarUrl} />
                 <View style={{ flex: 1, minWidth: 0 }}>
                     <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>{outgoing ? t('lmc.liaison.to', { name }) : name}</Text>
                     <Text numberOfLines={2} style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
@@ -278,8 +285,8 @@ function RequestCard({ request, outgoing, focused, onOpenSession }: { request: L
                 ? <Quoted testID={`liaison-answer-${request.id}`} label={liaisonAnswerLabel(request.answerSource)} lines={6}>{request.answer}</Quoted>
                 : request.fallbackDigest ? <Quoted label={t('lmc.liaison.digest')}>{request.fallbackDigest}</Quoted> : null}
             {waiting ? <DecisionBar request={request} /> : null}
-            {canCancel || onOpenSession ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {canCancel || onOpenSession || hasReports ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                     {onOpenSession ? (
                         <Pressable
                             testID={`liaison-open-session-${request.id}`}
@@ -292,6 +299,7 @@ function RequestCard({ request, outgoing, focused, onOpenSession }: { request: L
                             <Ionicons name="arrow-forward" size={13} color={theme.colors.textSecondary} />
                         </Pressable>
                     ) : null}
+                    {hasReports ? <LiaisonReportButtons fields={reportFields} testIDPrefix={`liaison-open-${request.id}`} /> : null}
                     <View style={{ flex: 1 }} />
                     {canCancel ? <MissionButton testID={`liaison-cancel-outgoing-${request.id}`} label={t('common.cancel')} busy={cancelling} onPress={() => void handleCancel()} /> : null}
                 </View>

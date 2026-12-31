@@ -122,6 +122,7 @@ export interface HubTopicItem { resourceId: string; day: string; stage?: string;
 export interface HubTopic {
     id: string;
     name: string;
+    project?: string;
     note: string;
     /** The one entry the rest of the topic defers to. */
     leadResourceId?: string;
@@ -749,8 +750,8 @@ const putTopic = (topic: HubTopic) => {
     return topic;
 };
 type TopicAnswer = { topic: HubTopic };
-export const createHubTopic = async (input: { name: string; note: string }) => putTopic((await hubRequest<TopicAnswer>('/topics', { method: 'POST', body: input })).topic);
-export const updateHubTopic = async (id: string, input: { name?: string; note?: string; leadResourceId?: string | null }) => putTopic((await hubRequest<TopicAnswer>(`/topics/${at(id)}`, { method: 'PATCH', body: input })).topic);
+export const createHubTopic = async (input: { name: string; project?: string | null; note: string; items?: Array<{ resourceId: string; day?: string; stage?: string }> }) => putTopic((await hubRequest<TopicAnswer>('/topics', { method: 'POST', body: input })).topic);
+export const updateHubTopic = async (id: string, input: { name?: string; project?: string | null; note?: string; leadResourceId?: string | null }) => putTopic((await hubRequest<TopicAnswer>(`/topics/${at(id)}`, { method: 'PATCH', body: input })).topic);
 export const deleteHubTopic = async (id: string) => {
     await hubRequest(`/topics/${at(id)}`, { method: 'DELETE' });
     useNativeHubStore.setState(({ library }) => ({ library: library && { ...library, topics: library.topics.filter((item) => item.id !== id) } }));

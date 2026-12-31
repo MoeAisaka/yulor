@@ -123,6 +123,10 @@ describe('publish dialog', () => {
         expect(body).toMatchObject({ sessionId: 's1', messageId: 'm1', kind: 'hosted_html', name: 'Weekly report', project: 'Web', filename: 'report.html', htmlBase64: btoa('<html>hi</html>'), sourceAssetId: FILE, topicId: 't1', topicName: 'Launch', autoSyncEnabled: false });
         expect(body.requestId.length).toBeGreaterThanOrEqual(8);
         expect(body).not.toHaveProperty('readScope');
+        expect($('resource-hub-success')).toBeTruthy();
+        expect($('resource-hub-success-open')).toBeTruthy();
+        expect($('resource-hub-success-copy')).toBeTruthy();
+        await press('resource-hub-success-done');
         expect(onClose).toHaveBeenCalled();
     });
 
@@ -186,6 +190,8 @@ describe('publish dialog', () => {
         await press('resource-hub-overwrite');
         expect(sent('/update')[2]).toMatchObject({ forceOverwrite: true, expectedRevision: 'rev-5', description: 'Mine' });
         expect(new Set(sent('/update').map((body: any) => body.requestId)).size).toBe(3);
+        expect($('resource-hub-success')).toBeTruthy();
+        await press('resource-hub-success-done');
         expect(onClose).toHaveBeenCalled();
     });
 

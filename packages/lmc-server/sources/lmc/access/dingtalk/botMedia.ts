@@ -27,9 +27,14 @@ export const BOT_MEDIA_MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const BOT_MEDIA_MAX_TURN_BYTES = 30 * 1024 * 1024;
 export const BOT_MEDIA_NAME_MAX = 120;
 const DOWNLOAD_CODE_MAX = 2_048;
-const MEDIA_HOST_SUFFIXES = ['dingtalk.com', 'dingtalkapps.com', 'aliyuncs.com'] as const;
+const MEDIA_HOST_SUFFIXES = ['dingtalk.com', 'dingtalkapps.com', 'dingtalk.cn', 'dingtalk.io', 'aliyuncs.com', 'alicdn.com'] as const;
 
-export type BotInboundMedia = { kind: 'picture' | 'file'; downloadCode: string; fileName: string | null };
+export type BotInboundMedia = {
+    kind: 'picture' | 'file';
+    downloadCode: string;
+    fallbackDownloadCode?: string | null;
+    fileName: string | null;
+};
 export type BotMediaFile = { name: string; mimeType: string; bytes: Uint8Array; image?: { width: number; height: number } };
 
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -45,18 +50,46 @@ export function extractBotInboundMedia(payload: Record<string, unknown>): { medi
     const content = object(payload.content);
     const found: BotInboundMedia[] = [];
     if (payload.msgtype === 'picture') {
-        const downloadCode = code(content?.downloadCode) ?? code(content?.pictureDownloadCode);
-        if (downloadCode) found.push({ kind: 'picture', downloadCode, fileName: null });
+        const primary = code(content?.downloadCode) ?? code(content?.pictureDownloadCode);
+        const secondary = code(content?.pictureDownloadCode);
+        if (primary) {
+            found.push({
+                kind: 'picture',
+                downloadCode: primary,
+                ...(secondary && secondary !== primary ? { fallbackDownloadCode: secondary } : {}),
+                fileName: null,
+            });
+        }
     } else if (payload.msgtype === 'file') {
         const downloadCode = code(content?.downloadCode);
         if (downloadCode) found.push({ kind: 'file', downloadCode, fileName: typeof content?.fileName === 'string' ? content.fileName : null });
-    } else if (payload.msgtype === 'richText' && Array.isArray(content?.richText)) {
-        for (const run of content.richText) {
-            const item = object(run);
-            const downloadCode = item && (item.type === 'picture' || item.type === undefined)
-                ? (code(item.downloadCode) ?? code(item.pictureDownloadCode))
+    } else if (payload.msgtype === 'richText') {
+        const runs = Array.isArray(content?.richText)
+            ? content.richText
+            : Array.isArray(payload.richText)
+                ? payload.richText
                 : null;
-            if (downloadCode) found.push({ kind: 'picture', downloadCode, fileName: null });
+        if (runs) {
+            for (const run of runs) {
+                const item = object(run);
+                const isPictureRun = Boolean(item) && (
+                    item!.type === 'picture'
+                    || item!.type === 'image'
+                    || item!.type === 'img'
+                    || item!.type === undefined
+                );
+                if (!isPictureRun || !item) continue;
+                const primary = code(item.downloadCode) ?? code(item.pictureDownloadCode);
+                const secondary = code(item.pictureDownloadCode);
+                if (primary) {
+                    found.push({
+                        kind: 'picture',
+                        downloadCode: primary,
+                        ...(secondary && secondary !== primary ? { fallbackDownloadCode: secondary } : {}),
+                        fileName: null,
+                    });
+                }
+            }
         }
     }
     return { media: found.slice(0, BOT_MEDIA_MAX_FILES), truncated: found.length > BOT_MEDIA_MAX_FILES };
@@ -249,7 +282,11 @@ export async function downloadBotInboundMedia(deps: { fetch: FetchLike; getAppTo
     let total = 0;
     if (!input.robotCode) return { files, failures: input.media.map(() => 'unavailable' as const) };
     for (const [index, item] of input.media.slice(0, BOT_MEDIA_MAX_FILES).entries()) {
-        const result = await downloadOne(deps, { downloadCode: item.downloadCode, robotCode: input.robotCode, budgetBytes: BOT_MEDIA_MAX_TURN_BYTES - total });
+        const budgetBytes = BOT_MEDIA_MAX_TURN_BYTES - total;
+        let result = await downloadOne(deps, { downloadCode: item.downloadCode, robotCode: input.robotCode, budgetBytes });
+        if ('failure' in result && result.failure === 'unavailable' && item.fallbackDownloadCode && item.fallbackDownloadCode !== item.downloadCode) {
+            result = await downloadOne(deps, { downloadCode: item.fallbackDownloadCode, robotCode: input.robotCode, budgetBytes });
+        }
         if ('failure' in result) {
             failures.push(result.failure);
             continue;

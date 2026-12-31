@@ -229,6 +229,7 @@ const ReorderTopicsBodySchema = z.object({
 
 const CreateTopicBodySchema = z.object({
     name: z.string().trim().min(1).max(80),
+    project: z.string().trim().max(60).nullable().optional(),
     note: z.string().trim().max(400).optional(),
     items: z.array(z.object({
         resourceId: z.string().regex(NATIVE_ID_RE),
@@ -239,6 +240,7 @@ const CreateTopicBodySchema = z.object({
 
 const PatchTopicBodySchema = z.object({
     name: z.string().trim().min(1).max(80).optional(),
+    project: z.string().trim().max(60).nullable().optional(),
     note: z.string().trim().max(400).optional(),
     leadResourceId: z.string().regex(NATIVE_ID_RE).nullable().optional(),
 }).strict();

@@ -92,7 +92,14 @@ export const HubOverviewView = React.memo(function HubOverviewView({ library, wi
                                     <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 20, color: c.sub, ...plain }}>{item.name}</Text>
                                 </Pressable>
                                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                    <HubWhen at={item.updatedAt} />
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>
+                                        {[item.project, item.ownerName].filter(Boolean).length > 0 ? (
+                                            <Text testID={`hub-highlight-meta-${item.id}`} numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 18, color: c.mute, ...plain }}>
+                                                {[item.project, item.ownerName].filter(Boolean).join(' · ')}
+                                            </Text>
+                                        ) : null}
+                                        <HubWhen at={item.updatedAt} />
+                                    </View>
                                     <HubOpening id={`highlight-${item.id}`} name={item.name} openLabel={isHubApp(item) ? (isChineseLanguage(getCurrentLanguage()) ? '打开应用' : 'Open app') : undefined} asking={asking === item.id} onAsk={() => onAsk(item)} onOpen={() => onOpen(item, view.highlights)} />
                                 </View>
                             </View>

@@ -65,10 +65,11 @@ const pictures = (...codes: string[]): BotInboundMedia[] => codes.map((downloadC
 
 describe('what a robot message carries', () => {
     it('finds pictures, files and the pictures of a rich-text message, and nothing else', () => {
-        expect(extractBotInboundMedia({ msgtype: 'picture', content: { downloadCode: 'a', pictureDownloadCode: 'b' } })).toEqual({ media: [{ kind: 'picture', downloadCode: 'a', fileName: null }], truncated: false });
+        expect(extractBotInboundMedia({ msgtype: 'picture', content: { downloadCode: 'a', pictureDownloadCode: 'b' } })).toEqual({ media: [{ kind: 'picture', downloadCode: 'a', fallbackDownloadCode: 'b', fileName: null }], truncated: false });
         expect(extractBotInboundMedia({ msgtype: 'file', content: { downloadCode: 'f', fileName: 'plan.pdf' } }).media).toEqual([{ kind: 'file', downloadCode: 'f', fileName: 'plan.pdf' }]);
         expect(extractBotInboundMedia({ msgtype: 'file', content: { downloadCode: 'f', fileName: 42 } }).media).toEqual([{ kind: 'file', downloadCode: 'f', fileName: null }]);
-        expect(extractBotInboundMedia({ msgtype: 'richText', content: { richText: [{ text: 'hi' }, { type: 'picture', downloadCode: 'p1' }, null, 'x', { type: 'picture' }, { type: 'file', downloadCode: 'no' }, { type: 'picture', downloadCode: 'p2' }] } }).media.map((item) => item.downloadCode)).toEqual(['p1', 'p2']);
+        expect(extractBotInboundMedia({ msgtype: 'richText', content: { richText: [{ text: 'hi' }, { type: 'picture', downloadCode: 'p1' }, null, 'x', { type: 'picture' }, { type: 'file', downloadCode: 'no' }, { type: 'image', pictureDownloadCode: 'p2' }] } }).media.map((item) => item.downloadCode)).toEqual(['p1', 'p2']);
+        expect(extractBotInboundMedia({ msgtype: 'richText', richText: [{ text: 'top' }, { type: 'picture', downloadCode: 'top1', pictureDownloadCode: 'top2' }] }).media).toEqual([{ kind: 'picture', downloadCode: 'top1', fallbackDownloadCode: 'top2', fileName: null }]);
         for (const payload of [
             { msgtype: 'text', text: { content: 'hello' }, content: { downloadCode: 'x' } },
             { msgtype: 'audio', content: { downloadCode: 'voice', recognition: 'hi' } },
@@ -99,6 +100,9 @@ describe('download URL guard', () => {
             'https://down.dingtalk.com/media/abc?sig=1',
             'https://dingtalk.com/x',
             'https://static.dingtalkapps.com/a/b',
+            'https://cdn.dingtalk.cn/a/b',
+            'https://media.dingtalk.io/a/b',
+            'https://img.alicdn.com/tfs/pic.png',
             'https://bucket.oss-cn-hangzhou.aliyuncs.com/key?Expires=1&Signature=s',
             'https://DOWN.DINGTALK.COM:443/x',
             'https://down.dingtalk.com./x',
@@ -294,6 +298,14 @@ describe('downloading the files of a single-chat message', () => {
         expect(result.failures).toEqual(['unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
         const last = await downloadBotInboundMedia(fake.deps, { media: pictures('ok'), robotCode: 'r' });
         expect(last.files).toHaveLength(1);
+
+        // Falls back to pictureDownloadCode when primary downloadCode returns unavailable.
+        const fallbackRes = await downloadBotInboundMedia(fake.deps, {
+            media: [{ kind: 'picture', downloadCode: 'refused', fallbackDownloadCode: 'ok', fileName: null }],
+            robotCode: 'r',
+        });
+        expect(fallbackRes.failures).toEqual([]);
+        expect(fallbackRes.files).toHaveLength(1);
 
         const throwing: FetchLike = async () => { throw new Error('https://down.dingtalk.com/media/a?token=TEST-secret-token'); };
         await expect(downloadBotInboundMedia({ fetch: throwing, getAppToken: async () => 't' }, { media: pictures('a'), robotCode: 'r' })).resolves.toEqual({ files: [], failures: ['unavailable'] });

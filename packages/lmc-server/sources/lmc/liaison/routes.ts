@@ -11,6 +11,7 @@ import {
     scrubLiaisonText,
     teamLiaisonStore,
     type LiaisonRequestKind,
+    type LiaisonRequestPublicView,
     type LiaisonRequestRecord,
     type OpenWorkDigestRecord,
 } from './store';
@@ -365,10 +366,31 @@ export function registerLiaisonAndExecutiveRoutes(
         flushStaleResults(res);
     };
 
-    const buildAdminAllowedLookup = async (): Promise<(accountId: string) => boolean> => {
+    const loadMemberDirectoryMap = async (): Promise<Map<string, LiaisonMemberDirectoryItem>> => {
         const members = await deps.listMembers().catch(() => []);
-        const map = new Map(members.map((m) => [m.accountId, m.teamLiaisonEnabled]));
-        return (accountId: string) => map.get(accountId) === true;
+        return new Map(members.map((m) => [m.accountId, m]));
+    };
+
+    const hydrateRequestView = <T extends LiaisonRequestPublicView>(
+        view: T,
+        memberById: ReadonlyMap<string, LiaisonMemberDirectoryItem>,
+    ): T & { fromAvatarUrl: string | null; toAvatarUrl: string | null } => {
+        const fromMember = memberById.get(view.fromAccountId);
+        const toMember = memberById.get(view.toAccountId);
+        return {
+            ...view,
+            ...(fromMember?.displayName ? { fromDisplayName: fromMember.displayName } : {}),
+            ...(fromMember?.department ? { fromDepartment: fromMember.department } : {}),
+            ...(toMember?.displayName ? { toDisplayName: toMember.displayName } : {}),
+            ...(toMember?.department ? { toDepartment: toMember.department } : {}),
+            fromAvatarUrl: fromMember?.avatarUrl ?? null,
+            toAvatarUrl: toMember?.avatarUrl ?? null,
+        };
+    };
+
+    const buildAdminAllowedLookup = async (): Promise<(accountId: string) => boolean> => {
+        const memberById = await loadMemberDirectoryMap();
+        return (accountId: string) => memberById.get(accountId)?.teamLiaisonEnabled === true;
     };
 
     const screenLiaisonPrompt = (
@@ -389,14 +411,21 @@ export function registerLiaisonAndExecutiveRoutes(
         }
     };
 
-    const viewRequest = async (rec: LiaisonRequestRecord, viewerAccountId: string) => {
+    const viewRequest = async (
+        rec: LiaisonRequestRecord,
+        viewerAccountId: string,
+        memberById?: ReadonlyMap<string, LiaisonMemberDirectoryItem>,
+    ) => {
         const targetPrefs = store.getPrefs(rec.toAccountId);
         // Fail-closed when loadActor fails or returns null so a requester never sees fallbackDigest on lookup error.
-        const targetAdminAllowed = viewerAccountId === rec.toAccountId
-            ? true
-            : await deps.loadActor(rec.toAccountId)
-                .then((targetActor) => Boolean(targetActor && targetActor.enabled && targetActor.teamLiaisonEnabled))
-                .catch(() => false);
+        const [targetAdminAllowed, directoryMap] = await Promise.all([
+            viewerAccountId === rec.toAccountId
+                ? Promise.resolve(true)
+                : deps.loadActor(rec.toAccountId)
+                    .then((targetActor) => Boolean(targetActor && targetActor.enabled && targetActor.teamLiaisonEnabled))
+                    .catch(() => false),
+            memberById ? Promise.resolve(memberById) : loadMemberDirectoryMap(),
+        ]);
         const digestSid = rec.fallbackDigestSessionId ?? rec.targetSessionId;
         const hasOpenDigest = Boolean(
             targetAdminAllowed
@@ -405,7 +434,7 @@ export function registerLiaisonAndExecutiveRoutes(
             && targetPrefs.enabled
             && targetPrefs.shareWorkDigest,
         );
-        return presentLiaisonRequestForViewer(rec, viewerAccountId, { hasOpenDigest });
+        return hydrateRequestView(presentLiaisonRequestForViewer(rec, viewerAccountId, { hasOpenDigest }), directoryMap);
     };
 
     async function applyOwnerDecisionForActor(
@@ -806,12 +835,17 @@ export function registerLiaisonAndExecutiveRoutes(
             const actor = await requireActor(req);
             sweepAndFlush();
             const query = parseInput(listRequestsQuerySchema, req.query ?? {});
-            const isAccountAdminAllowed = await buildAdminAllowedLookup();
-            return store.listRequestsForAccount(actor.id, {
+            const memberById = await loadMemberDirectoryMap();
+            const isAccountAdminAllowed = (accountId: string) => memberById.get(accountId)?.teamLiaisonEnabled === true;
+            const list = store.listRequestsForAccount(actor.id, {
                 direction: query.direction ?? 'all',
                 limit: query.limit ?? 50,
                 isAccountAdminAllowed,
             });
+            return {
+                ...list,
+                items: list.items.map((item) => hydrateRequestView(item, memberById)),
+            };
         });
 
         scope.get<{ Params: { id: string } }>('/v1/lmc/liaison/requests/:id', async (req) => {
@@ -850,7 +884,8 @@ export function registerLiaisonAndExecutiveRoutes(
             if (!(await deps.ownsSession(actor.id, query.sessionId))) {
                 throw new AccessError(404, 'not_found', '会话不存在或不属于当前账号');
             }
-            const isAccountAdminAllowed = await buildAdminAllowedLookup();
+            const memberById = await loadMemberDirectoryMap();
+            const isAccountAdminAllowed = (accountId: string) => memberById.get(accountId)?.teamLiaisonEnabled === true;
             const res = store.claimSessionInbox(
                 actor.id,
                 query.sessionId,
@@ -859,8 +894,8 @@ export function registerLiaisonAndExecutiveRoutes(
             );
             flushStaleResults(res);
             return {
-                inboundTasks: res.inboundTasks,
-                outboundReplies: res.outboundReplies,
+                inboundTasks: res.inboundTasks.map((item) => hydrateRequestView(item, memberById)),
+                outboundReplies: res.outboundReplies.map((item) => hydrateRequestView(item, memberById)),
                 digestPresent: res.digestPresent,
                 needsRepublish: res.needsRepublish,
             };

@@ -6,6 +6,7 @@ import { AccessError, type AccountRole } from '../access/policy';
 import { parseRuntimeScope } from '../access/runtimeScope';
 import { readBriefingAssetFile, SAFE_BRIEFING_ASSET_NAME_RE } from '../briefings/assets';
 import {
+    buildGenericWebhookReplayKeys,
     frameExternalWebhookPrompt,
     normalizeWebhookPayload,
     renderTriggerPrompt,
@@ -134,7 +135,7 @@ export interface SpecialistRouteDeps {
 
 const RATE_WINDOW_MS = 60_000;
 const WEBHOOK_RATE_MAX = 30;
-const WEBHOOK_REPLAY_TTL_MS = 10 * 60_000;
+const WEBHOOK_REPLAY_TTL_MS = 15 * 60_000;
 
 function bearer(req: FastifyRequest): string | null {
     const h = req.headers.authorization;
@@ -340,26 +341,34 @@ export function registerSpecialistRoutes(
         }
     };
 
-    const claimWebhookReplayKey = (replayKey: string | null): boolean => {
-        if (!replayKey) return true;
+    const claimWebhookReplayKeys = (replayKeys: readonly string[]): boolean => {
+        const uniqueKeys = [...new Set(replayKeys.filter((k) => Boolean(k)))];
+        if (uniqueKeys.length === 0) return true;
         const nowMs = now();
-        if (seenWebhookNonces.size > 2000) {
+        if (seenWebhookNonces.size > 2000 || seenWebhookNonces.size + uniqueKeys.length > 10_000) {
             for (const [k, exp] of seenWebhookNonces) {
                 if (exp <= nowMs) seenWebhookNonces.delete(k);
             }
         }
-        const existingExp = seenWebhookNonces.get(replayKey);
-        if (existingExp && existingExp > nowMs) return false;
-        if (seenWebhookNonces.size >= 10_000) {
-            const oldest = seenWebhookNonces.keys().next().value;
-            if (oldest !== undefined) seenWebhookNonces.delete(oldest);
+        // Check every key before claiming any so a rejected replay never burns an unrelated idempotency key.
+        let newCount = 0;
+        for (const key of uniqueKeys) {
+            const existingExp = seenWebhookNonces.get(key);
+            if (existingExp && existingExp > nowMs) return false;
+            if (!seenWebhookNonces.has(key)) newCount += 1;
         }
-        seenWebhookNonces.set(replayKey, nowMs + WEBHOOK_REPLAY_TTL_MS);
+        // Fail closed when full of unexpired replay keys rather than evicting live anti-replay entries early.
+        if (seenWebhookNonces.size + newCount > 10_000) return false;
+        for (const key of uniqueKeys) {
+            seenWebhookNonces.set(key, nowMs + WEBHOOK_REPLAY_TTL_MS);
+        }
         return true;
     };
 
-    const releaseWebhookReplayKey = (replayKey: string | null): void => {
-        if (replayKey) seenWebhookNonces.delete(replayKey);
+    const releaseWebhookReplayKeys = (replayKeys: readonly string[]): void => {
+        for (const key of replayKeys) {
+            if (key) seenWebhookNonces.delete(key);
+        }
     };
 
     const stopSessionBestEffort = async (machineId: string | null | undefined, sessionId: string | null | undefined): Promise<void> => {
@@ -1334,22 +1343,25 @@ export function registerSpecialistRoutes(
                     secret: hook.secret,
                     rawBody,
                     headers: req.headers as Record<string, unknown>,
+                    nowMs: now(),
                 });
                 if (!sig.ok) {
                     return reply.code(401).send({ error: sig.reason || 'Signature verification failed' });
                 }
 
                 const headersObj = req.headers as Record<string, unknown>;
-                let replayKey: string | null = null;
+                const replayKeys: string[] = [];
                 if (hook.provider === 'dingtalk') {
                     const ts = headerString(headersObj, 'timestamp');
                     const sign = headerString(headersObj, 'sign');
-                    if (ts && sign) replayKey = `sp-dt:${spec.id}:${ts}:${sign}`;
+                    if (ts && sign) replayKeys.push(`sp-dt:${spec.id}:${ts}:${sign}`);
                 } else if (hook.provider === 'github') {
                     const delivery = headerString(headersObj, 'x-github-delivery');
-                    if (delivery) replayKey = `sp-gh:${spec.id}:${delivery}`;
+                    if (delivery) replayKeys.push(`sp-gh:${spec.id}:${delivery}`);
+                } else if (hook.provider === 'generic') {
+                    replayKeys.push(...buildGenericWebhookReplayKeys('sp-gen', spec.id, headersObj));
                 }
-                if (!claimWebhookReplayKey(replayKey)) {
+                if (!claimWebhookReplayKeys(replayKeys)) {
                     return reply.code(409).send({ error: 'Duplicate webhook delivery (replay rejected)' });
                 }
 
@@ -1373,14 +1385,14 @@ export function registerSpecialistRoutes(
                         }, now()),
                     );
                 } catch (err) {
-                    // Release replay key on 429 busy / failure so legitimate provider retries are accepted.
-                    releaseWebhookReplayKey(replayKey);
+                    // Release replay keys on 429 busy / failure so legitimate provider retries are accepted.
+                    releaseWebhookReplayKeys(replayKeys);
                     throw err;
                 }
 
                 const dispatched = await dispatchCreatedRun(created.specialist, created.run, event);
                 if (dispatched.status === 'failed') {
-                    releaseWebhookReplayKey(replayKey);
+                    releaseWebhookReplayKeys(replayKeys);
                 }
                 const sessionUrl = dispatched.sessionId
                     ? `${deps.origin.replace(/\/+$/, '')}/session/${dispatched.sessionId}`

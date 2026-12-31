@@ -239,6 +239,24 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                 void runAction(() => copySavedFileLink(id));
             },
         },
+        ...(hubAction?.published && hubAction.openInHub ? [{
+            key: 'resource-hub-open',
+            icon: 'open-outline' as const,
+            label: zh ? '在资源中心打开' : 'Open in Resource Hub',
+            onPress: () => {
+                setMenuAnchor(null);
+                hubAction.openInHub?.();
+            },
+        }] : []),
+        ...(hubAction?.published && hubAction.copyHubLink ? [{
+            key: 'resource-hub-copy-link',
+            icon: 'copy-outline' as const,
+            label: zh ? '复制资源链接' : 'Copy resource link',
+            onPress: () => {
+                setMenuAnchor(null);
+                hubAction.copyHubLink?.();
+            },
+        }] : []),
         ...(hubAction ? [{
             key: 'resource-hub',
             icon: hubAction.published ? 'cloud-done-outline' as const : 'cloud-upload-outline' as const,
@@ -464,6 +482,59 @@ export function SavedFileCard({ id, name, size, onOpen, inline = false, sessionI
                     </Pressable>
                 </View>
             </View>
+            {hubAction?.published && hubAction.resourceUrl ? (
+                <View
+                    testID={`saved-file-hub-bar-${id}`}
+                    {...({ dataSet: { lmcCopyIgnore: 'true', imageExportIgnore: 'true' } } as object)}
+                    style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 7,
+                        borderTopWidth: 1,
+                        borderTopColor: theme.colors.divider,
+                        backgroundColor: theme.colors.surfaceHigh,
+                    }}
+                >
+                    <Ionicons name="cloud-done-outline" size={13} color={theme.colors.textSecondary} />
+                    <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                        {zh ? '已发布到资源中心' : 'Published to Resource Hub'}
+                    </Text>
+                    <View style={{ flex: 1 }} />
+                    {hubAction.openInHub ? (
+                        <Pressable
+                            testID={`saved-file-hub-open-${id}`}
+                            interaction="control"
+                            accessibilityRole="link"
+                            accessibilityLabel={zh ? '在资源中心打开' : 'Open in Resource Hub'}
+                            onPress={hubAction.openInHub}
+                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: pressed ? 0.65 : 1 })}
+                        >
+                            <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', color: theme.colors.text }}>
+                                {zh ? '在资源中心打开' : 'Open in Hub'}
+                            </Text>
+                            <Ionicons name="open-outline" size={12} color={theme.colors.text} />
+                        </Pressable>
+                    ) : null}
+                    {hubAction.copyHubLink ? (
+                        <Pressable
+                            testID={`saved-file-hub-copy-${id}`}
+                            interaction="control"
+                            accessibilityRole="button"
+                            accessibilityLabel={zh ? '复制资源链接' : 'Copy resource link'}
+                            onPress={hubAction.copyHubLink}
+                            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: pressed ? 0.65 : 1 })}
+                        >
+                            <Ionicons name="copy-outline" size={12} color={theme.colors.textSecondary} />
+                            <Text style={{ fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary }}>
+                                {zh ? '复制资源链接' : 'Copy link'}
+                            </Text>
+                        </Pressable>
+                    ) : null}
+                </View>
+            ) : null}
             </View>
 
             <Modal

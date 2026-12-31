@@ -98,7 +98,7 @@ describe('leaderboard scoring', () => {
 
         expect(computeEcosystemPoints({ publishedSharedCount: 20, promotedCount: 2, uniqueSubscribers: 4, effectiveInvocations: 9, receivedLikes: 3 })).toEqual({
             points: 300 + 100 + 60 + 36 + 36,
-            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36, feedback: 0, plaza: 0 },
+            parts: { published: 300, promoted: 100, subscribers: 60, invocations: 36, likes: 36, feedback: 0, plaza: 0, collaboration: 0 },
         });
         expect(computeEcosystemPoints({
             publishedSharedCount: 0,
@@ -111,8 +111,77 @@ describe('leaderboard scoring', () => {
             feedbackSupporters: 3,
         })).toEqual({
             points: 4 * 15 + 2 * 8 + 3 * 2,
-            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 82, plaza: 0 },
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 82, plaza: 0, collaboration: 0 },
         });
+        expect(computeEcosystemPoints({
+            publishedSharedCount: 0,
+            promotedCount: 0,
+            uniqueSubscribers: 0,
+            effectiveInvocations: 0,
+            receivedLikes: 0,
+            liaisonCount: 20,
+            dingtalkShareCount: 20,
+            dingtalkActiveMsgCount: 30,
+        })).toEqual({
+            points: 15 * 6 + 15 * 5 + 25 * 3,
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 0, collaboration: 240 },
+        });
+        // Collaboration anti-gaming caps in board scoring:
+        // - Liaison: max 2 per peer/day, max 3/day, ignores declined/expired/self
+        // - DingTalk share: max 3/day
+        // - Human-initiated DingTalk active messages (dingtalk_dm/dingtalk_group/active_dm): max 5/day, ignores yulor_web
+        const collabNow = Date.UTC(2026, 11, 31, 12, 0, 0);
+        const collabBoard = buildLeaderboardBoard({
+            period: 'week',
+            tzOffsetMinutes: 0,
+            nowMs: collabNow,
+            members: [
+                { id: 'acct_a', displayName: 'A', department: null },
+                { id: 'acct_b', displayName: 'B', department: null },
+                { id: 'acct_c', displayName: 'C', department: null },
+            ],
+            usageEvents: [
+                // 6 dingtalk_dm events same day -> capped at 5
+                ...Array.from({ length: 6 }, (_, i) => ({
+                    accountId: 'acct_a',
+                    timestampMs: collabNow - (i + 1) * 60_000,
+                    tokens: 1000,
+                    channel: 'dingtalk_dm',
+                })),
+                // yulor_web never counts toward dingtalkActiveMsgCount
+                { accountId: 'acct_b', timestampMs: collabNow - 60_000, tokens: 1000, channel: 'yulor_web' },
+            ],
+            communityItems: [],
+            liaisonItems: [
+                // 3 requests from A -> B same day (peer cap = 2)
+                { fromAccountId: 'acct_a', toAccountId: 'acct_b', status: 'answered', answerSource: 'ai_auto_readonly', createdAt: collabNow - 300_000, updatedAt: collabNow - 290_000, resolvedAt: collabNow - 290_000 },
+                { fromAccountId: 'acct_a', toAccountId: 'acct_b', status: 'answered', answerSource: 'ai_auto_readonly', createdAt: collabNow - 200_000, updatedAt: collabNow - 190_000, resolvedAt: collabNow - 190_000 },
+                { fromAccountId: 'acct_a', toAccountId: 'acct_b', status: 'answered', answerSource: 'ai_auto_readonly', createdAt: collabNow - 100_000, updatedAt: collabNow - 90_000, resolvedAt: collabNow - 90_000 },
+                // 1 request from A -> C same day (reaches daily cap = 3)
+                { fromAccountId: 'acct_a', toAccountId: 'acct_c', status: 'pending_auto', answerSource: null, createdAt: collabNow - 50_000, updatedAt: collabNow - 50_000, resolvedAt: null },
+                // declined / self ignored
+                { fromAccountId: 'acct_c', toAccountId: 'acct_b', status: 'declined', answerSource: 'owner_declined', createdAt: collabNow - 40_000, updatedAt: collabNow - 30_000, resolvedAt: collabNow - 30_000 },
+                { fromAccountId: 'acct_c', toAccountId: 'acct_c', status: 'answered', answerSource: 'owner_manual', createdAt: collabNow - 20_000, updatedAt: collabNow - 10_000, resolvedAt: collabNow - 10_000 },
+            ],
+            dingtalkAuditEvents: [
+                // 4 shares by A same day -> capped at 3
+                ...Array.from({ length: 4 }, (_, i) => ({ accountId: 'acct_a', kind: 'share' as const, timestampMs: collabNow - (i + 1) * 10_000 })),
+                // 1 manual briefing DM by B
+                { accountId: 'acct_b', kind: 'active_dm' as const, timestampMs: collabNow - 15_000 },
+            ],
+            invocations: new Map(),
+            knowledge: { updatedAt: null, accounts: {} },
+        });
+        const entryA = collabBoard.entries.find((e) => e.accountId === 'acct_a')!;
+        const entryB = collabBoard.entries.find((e) => e.accountId === 'acct_b')!;
+        const entryC = collabBoard.entries.find((e) => e.accountId === 'acct_c')!;
+        expect(entryA.inputs.ecosystem.liaisonCount).toBe(3);
+        expect(entryA.inputs.ecosystem.dingtalkShareCount).toBe(3);
+        expect(entryA.inputs.ecosystem.dingtalkActiveMsgCount).toBe(5);
+        expect(entryA.parts.ecosystem.collaboration).toBe(3 * 6 + 3 * 5 + 5 * 3);
+        expect(entryB.inputs.ecosystem.liaisonCount).toBe(2); // answered 2 from A (peer cap = 2)
+        expect(entryB.inputs.ecosystem.dingtalkActiveMsgCount).toBe(1);
+        expect(entryC.inputs.ecosystem.liaisonCount).toBe(0); // declined & self ignored
         // Plaza BBS scoring: quality posts (+15, cap 12), featured (+40, cap 10), peer likes (+6, cap 15/post)
         expect(computeEcosystemPoints({
             publishedSharedCount: 0,
@@ -125,7 +194,7 @@ describe('leaderboard scoring', () => {
             plazaLikes: 5,
         })).toEqual({
             points: 2 * 15 + 1 * 40 + 5 * 6,
-            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 100 },
+            parts: { published: 0, promoted: 0, subscribers: 0, invocations: 0, likes: 0, feedback: 0, plaza: 100, collaboration: 0 },
         });
         // Period feedback cap (10 items) prioritizes resolved (+15) before adopted (+8)
         expect(computeEcosystemPoints({
@@ -317,10 +386,13 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
                 plazaPostsCount: 0,
                 plazaFeaturedCount: 0,
                 plazaLikes: 0,
+                liaisonCount: 0,
+                dingtalkShareCount: 0,
+                dingtalkActiveMsgCount: 1,
             },
         });
-        // usage: 24 + round(0.075*10)=1 + round(3*0.15)=0 + round(log10(2)*18)=5 + 15; ecosystem: 20 + 50 + 15 + 12 + 12
-        expect(alice).toMatchObject({ usagePoints: 45, knowledgePoints: 0, ecosystemPoints: 109, totalPoints: 154, rank: 1 });
+        // usage: 24 + round(0.075*10)=1 + round(3*0.15)=0 + round(log10(2)*18)=5 + 15; ecosystem: 20 + 50 + 15 + 12 + 12 + 3 (1 dingtalk_dm active msg)
+        expect(alice).toMatchObject({ usagePoints: 45, knowledgePoints: 0, ecosystemPoints: 112, totalPoints: 157, rank: 1 });
         expect(alice.tier).toEqual({ level: 2, key: 'practitioner', minPoints: 100, nextMinPoints: 300 });
         const bob = board.entries.find((e) => e.accountId === 'acct_bob')!;
         // knowledge score uses smoothed purity and the volume cap
@@ -331,7 +403,7 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
 
         const forBob = presentLeaderboard(board, { accountId: 'acct_bob', canSeeAllInputs: false }, 'dept-eng');
         expect(forBob.entries.map((e) => [e.displayName, e.rank, e.isMe, 'inputs' in e])).toEqual([['Alice', 1, false, false], ['Lead', 2, false, false]]);
-        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12, feedback: 0, plaza: 0 });
+        expect(forBob.entries[0].parts.ecosystem).toEqual({ published: 20, promoted: 50, subscribers: 15, invocations: 12, likes: 12, feedback: 0, plaza: 0, collaboration: 3 });
         expect(forBob.me).toMatchObject({ accountId: 'acct_bob', rank: 2, isMe: true, inputs: { knowledge: { businessMemories: 4 } } });
         expect(forBob.departments).toEqual([
             { topDeptId: 'dept-eng', topDeptName: 'Engineering', memberCount: 2 },
@@ -466,6 +538,9 @@ describe('leaderboard board, knowledge snapshots and routes', () => {
             plazaPostsCount: 0,
             plazaFeaturedCount: 0,
             plazaLikes: 0,
+            liaisonCount: 0,
+            dingtalkShareCount: 0,
+            dingtalkActiveMsgCount: 0,
         });
         expect(body.me).toEqual(alice);
         expect(body.entries.slice(1).every((e: any) => e.inputs !== undefined && e.isMe === false)).toBe(true);

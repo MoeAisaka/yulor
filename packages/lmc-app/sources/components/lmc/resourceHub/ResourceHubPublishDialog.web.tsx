@@ -16,6 +16,7 @@ import {
     type ResourceHubConfig,
     type ResourceHubLiveResource,
     type ResourceHubMatch,
+    type ResourceHubPublication,
 } from '@/sync/apiResourceHub';
 import { getDateLocale, isChineseLanguage, t } from '@/text';
 import { fileSize } from '@/utils/fileSize';
@@ -24,7 +25,7 @@ import { MissionButton, MissionField, MissionNotice, MissionSegmented } from '..
 import { showToast } from '../Toast';
 import { UtilityDialog } from '../UtilityDialog';
 import { HUB_DESCRIPTION_MAX, HUB_NAME_MAX, buildHubPrefill, type HubTarget } from './resourceHubExtract';
-import { openHubResource } from './resourceHubController';
+import { canonicalHubResourceUrl, copyHubResourceUrl, openHubResource, openHubResourceInNewTab } from './resourceHubController';
 import {
     EMPTY_FIELDS,
     canTakeOver,
@@ -309,7 +310,13 @@ function PublishForm({ request, targets, config, onClose }: { request: HubDialog
     const [stage, setStage] = React.useState<Stage | null>(null);
     const [error, setError] = React.useState('');
     const [conflict, setConflict] = React.useState<{ live?: ResourceHubLiveResource; revision?: string } | null>(null);
+    const [publishedResult, setPublishedResult] = React.useState<{ publication: ResourceHubPublication; updated: boolean } | null>(null);
+    const [copiedLink, setCopiedLink] = React.useState(false);
     const [duplicates, setDuplicates] = React.useState<Duplicates | null>(null);
+    React.useEffect(() => {
+        setPublishedResult(null);
+        setCopiedLink(false);
+    }, [request]);
     const requestIds = React.useRef<HubSubmission['requestIds']>(new Map());
     const files = React.useRef<HubSubmission['files']>(new Map());
     const checks = React.useRef(new Map<string, Promise<Duplicates>>());
@@ -367,8 +374,13 @@ function PublishForm({ request, targets, config, onClose }: { request: HubDialog
                 requestIds: requestIds.current, files: files.current,
                 onStage: (next) => { if (mounted.current) setStage(next); },
             });
-            showToast(activeEntry ? t('lmc.resourceHub.updatedToast', { name: publication.name }) : t('lmc.resourceHub.publishedToast', { name: publication.name }), 'success');
-            if (mounted.current) onClose?.();
+            const wasUpdate = Boolean(activeEntry);
+            showToast(wasUpdate ? t('lmc.resourceHub.updatedToast', { name: publication.name }) : t('lmc.resourceHub.publishedToast', { name: publication.name }), 'success');
+            if (mounted.current) {
+                setConflict(null);
+                setCopiedLink(false);
+                setPublishedResult({ publication, updated: wasUpdate });
+            }
         } catch (cause) {
             if (!mounted.current) showToast(hubFailure(cause), 'error');
             else if (isRevisionConflict(cause)) setConflict({ live: cause.liveResource, revision: cause.liveRevision });
@@ -381,6 +393,57 @@ function PublishForm({ request, targets, config, onClose }: { request: HubDialog
     const stageText = stage === 'checking' ? t('lmc.resourceHub.checking') : stage === 'reading' ? t('lmc.resourceHub.reading') : stage === 'sending' ? t('lmc.resourceHub.sending') : '';
     const errorNotice = error ? <View style={{ paddingHorizontal: 20, paddingBottom: 12 }}><MissionNotice testID="resource-hub-error" tone="danger" icon="alert-circle-outline">{error}</MissionNotice></View> : null;
     const progress = stage ? <Hint testID="resource-hub-stage">{stageText}</Hint> : null;
+
+    if (publishedResult) {
+        const { publication, updated } = publishedResult;
+        const shareUrl = canonicalHubResourceUrl(publication.resourceUrl);
+        const tones = uiTones(theme);
+        return (
+            <>
+                <View testID="resource-hub-success" style={{ paddingHorizontal: 20, paddingVertical: 20, gap: 14 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                        <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: tones.success.bg, alignItems: 'center', justifyContent: 'center' }}>
+                            <Ionicons name="checkmark-circle-outline" size={20} color={tones.success.fg} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <Text style={{ ...uiFont.bodySm, color: theme.colors.text, ...Typography.default('semiBold') }}>
+                                {updated ? t('lmc.resourceHub.updatedToast', { name: publication.name }) : t('lmc.resourceHub.publishedToast', { name: publication.name })}
+                            </Text>
+                            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {t('lmc.resourceHub.successHint')}
+                            </Text>
+                        </View>
+                    </View>
+                    {shareUrl ? (
+                        <View style={{ borderRadius: uiRadius.control, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.subtle, paddingHorizontal: 12, paddingVertical: 10, gap: 4 }}>
+                            <Text style={{ ...uiFont.caption, color: theme.colors.textSecondary, ...Typography.default('semiBold') }}>{t('lmc.resourceHub.resourceLink')}</Text>
+                            <Text testID="resource-hub-success-url" selectable numberOfLines={2} style={{ ...uiFont.caption, color: theme.colors.text, ...Typography.default() }}>{shareUrl}</Text>
+                        </View>
+                    ) : null}
+                </View>
+                <Footer>
+                    <MissionButton
+                        testID="resource-hub-success-copy"
+                        icon={copiedLink ? 'checkmark-outline' : 'copy-outline'}
+                        label={copiedLink ? t('lmc.resourceHub.linkCopiedShort') : t('lmc.resourceHub.copyResourceLink')}
+                        onPress={() => {
+                            void copyHubResourceUrl(publication.resourceUrl).then((ok) => {
+                                if (ok && mounted.current) setCopiedLink(true);
+                            });
+                        }}
+                    />
+                    <MissionButton
+                        testID="resource-hub-success-open"
+                        kind="primary"
+                        icon="open-outline"
+                        label={t('lmc.resourceHub.openNow')}
+                        onPress={() => { void openHubResourceInNewTab(publication.resourceUrl); }}
+                    />
+                    <MissionButton testID="resource-hub-success-done" label={t('lmc.hub.done')} onPress={() => onClose?.()} />
+                </Footer>
+            </>
+        );
+    }
 
     if (conflict && activeEntry) return (
         <>

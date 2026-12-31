@@ -271,8 +271,21 @@ export const HubReader = React.memo(function HubReader({ resource, list, from, e
                         </>
                     )}
                     <Rule />
-                    {roomy && resource.hosted ? <DockButton testID="hub-reader-fold" icon="chevron-down" label={t('lmc.hub.foldBar')} hidden={folded} onPress={() => { setPanel(null); held.current = false; setFolded(true); }} /> : null}
-                    <DockButton testID="hub-reader-close" icon="close" label={t('lmc.hub.closeReader')} hidden={folded} onPress={leave} />
+                    {roomy && resource.hosted ? (
+                        <>
+                            <DockButton testID="hub-reader-fold" icon="chevron-down" label={t('lmc.hub.foldBar')} hidden={folded} onPress={() => { setPanel(null); held.current = false; setFolded(true); }} />
+                            <Rule />
+                        </>
+                    ) : null}
+                    <DockButton
+                        testID="hub-reader-close"
+                        icon="arrow-back-outline"
+                        text={wide ? t('lmc.hub.backToHub') : roomy ? t('lmc.hub.backToHubShort') : undefined}
+                        textMaxWidth={128}
+                        label={t('lmc.hub.backToHub')}
+                        hidden={folded}
+                        onPress={leave}
+                    />
                 </View>
             </View>
             {isWeb || folded ? (

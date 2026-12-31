@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
     hub: vi.fn(),
 }));
 const theme = vi.hoisted(() => ({ dark: false, colors: { surface: '#FFFFFF', text: '#18181B', textSecondary: '#8E8E93', status: {} } }));
-vi.mock('react-native', () => ({ View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' }, StyleSheet: { hairlineWidth: 1 } }));
+vi.mock('react-native', () => ({ Image: 'Image', View: 'View', TextInput: 'TextInput', Platform: { OS: 'web' }, StyleSheet: { hairlineWidth: 1 } }));
 vi.mock('react-native-unistyles', () => ({ useUnistyles: () => ({ theme }) }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
@@ -38,6 +38,8 @@ vi.mock('@/sync/apiLiaison', () => ({
     cancelLiaison: state.cancel,
 }));
 vi.mock('@/sync/storage', () => ({ useSession: (id: string) => state.sessions[id] ?? null, useAllSessions: () => Object.values(state.sessions), useSetting: () => ['locked'] }));
+vi.mock('@/sync/apiNativeHub', () => ({ useNativeHubStore: (sel: any) => sel({ library: null }) }));
+vi.mock('@/utils/openExternalUrl', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/text', async () => {
     const { en } = await import('@/text/translations/en');
     return { getDateLocale: () => 'en-US', t: (key: string, params: any) => { const value = key.split('.').reduce((at: any, part) => at[part], en as any); return typeof value === 'function' ? value(params) : value; } };

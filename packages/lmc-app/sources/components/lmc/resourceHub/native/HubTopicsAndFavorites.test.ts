@@ -112,6 +112,7 @@ vi.mock('@/sync/apiNativeHub', async () => {
         useNativeHubStore: store,
         useWatchHubLibrary: () => {},
         loadHubLibrary: mocks.loadHubLibrary,
+        createHubTopic: vi.fn(async (input: any) => ({ id: 't_created', ...input, items: [], createdBy: 'u1', createdByName: 'U1', createdAt: 1, updatedAt: 1, canManage: true })),
         reorderHubTopics: mocks.reorderHubTopics,
         setHubTopicSubscription: mocks.setHubTopicSubscription,
         deleteHubTopic: mocks.deleteHubTopic,
@@ -322,5 +323,40 @@ describe('HubLibraryPage conditional Favorites first & default tab', () => {
             root.render(React.createElement(HubLibraryPage));
         });
         expect($('hub-segments-view')!.getAttribute('data-value')).toBe('favorites');
+    });
+
+    it('groups topics by project without equals-like drag icons and suggests same-project unassigned topic clusters', async () => {
+        const { cleanHubLabel, suggestTopicClusters } = await import('./hubModel');
+        expect(cleanHubLabel('team=growth')).toBe('team · growth');
+        expect(cleanHubLabel('=SEO=')).toBe('SEO');
+
+        const rA = makeResource('r_a', { name: 'Alpha v2 SEO Audit', project: 'Overseas', topicIds: [] });
+        const rB = makeResource('r_b', { name: 'Alpha v2 Crawl Health', project: 'Overseas', topicIds: [] });
+        const rC = makeResource('r_c', { name: 'Alpha v2 Domestic Report', project: 'Domestic', topicIds: [] });
+        const clusters = suggestTopicClusters([rA, rB, rC], []);
+        expect(clusters).toHaveLength(1);
+        expect(clusters[0].project).toBe('Overseas');
+        expect(clusters[0].resources.map((r) => r.id).sort()).toEqual(['r_a', 'r_b']);
+
+        const tOverseas = makeTopic('t_ov', 'Overseas Growth', [rA.id]);
+        tOverseas.project = 'Overseas';
+        const tDomestic = makeTopic('t_dom', 'Domestic Search', [rC.id]);
+        tDomestic.project = 'Domestic';
+
+        mocks.useNativeHubStore.setState({
+            library: makeLibrary([rA, rB, rC], [tOverseas, tDomestic]),
+            error: null,
+        });
+        await act(async () => {
+            root.render(React.createElement(HubLibraryPage));
+        });
+        await act(async () => { $('hub-view-topics')!.click(); });
+
+        expect($('hub-topics-project-bar')).not.toBeNull();
+        expect($('hub-topic-project-badge-t_ov')?.textContent).toBe('Overseas');
+        // Filter strictly by Overseas -> Domestic topic is hidden
+        await act(async () => { $('hub-topics-project-Overseas')!.click(); });
+        expect($('hub-topic-t_ov')).not.toBeNull();
+        expect($('hub-topic-t_dom')).toBeNull();
     });
 });

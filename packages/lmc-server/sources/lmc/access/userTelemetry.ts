@@ -142,6 +142,7 @@ let accountFineRingStartedAtMs: number | null = null;
 let loadedLegacyHourlyWithoutAccountFineRing = false;
 
 let loadedLedgerPath: string | null = null;
+let ledgerLoadFailed = false;
 let ledgerDirty = false;
 let dirtyVersion = 0;
 let flushGeneration = 0;
@@ -258,12 +259,16 @@ function ensureLedgerLoaded(): void {
     accountFineRingStartedAtMs = null;
     loadedLegacyHourlyWithoutAccountFineRing = false;
     ledgerDirty = false;
+    ledgerLoadFailed = false;
     dirtyVersion = 0;
     loadedLedgerPath = targetPath;
     if (!targetPath || !existsSync(targetPath)) return;
     try {
         const raw = JSON.parse(readFileSync(targetPath, 'utf8')) as Partial<StoredTrafficLedgerFile>;
-        if (!raw || typeof raw !== 'object' || !raw.accounts || typeof raw.accounts !== 'object') return;
+        if (!raw || typeof raw !== 'object' || !raw.accounts || typeof raw.accounts !== 'object') {
+            ledgerLoadFailed = true;
+            return;
+        }
         for (const [accountId, hoursObj] of Object.entries(raw.accounts)) {
             if (!accountId || !hoursObj || typeof hoursObj !== 'object') continue;
             const accountMap = new Map<number, HourlyAccountTrafficBucket>();
@@ -365,7 +370,9 @@ function ensureLedgerLoaded(): void {
             loadedLegacyHourlyWithoutAccountFineRing = hourlyLedger.size > 0;
         }
     } catch {
-        // Corrupt or unreadable ledger degrades gracefully to empty in-memory buckets.
+        // Fail closed on disk overwrite: keep serving in-memory telemetry, but refuse to clobber
+        // an existing unreadable/corrupt ledger file on disk until the underlying file issue is fixed.
+        ledgerLoadFailed = true;
     }
 }
 
@@ -589,6 +596,11 @@ export function flushUserTrafficLedgerAsync(now = Date.now()): Promise<void> {
     if (asyncFlushInFlight) return asyncFlushInFlight;
     const targetPath = loadedLedgerPath;
     if (!targetPath || !ledgerDirty) return Promise.resolve();
+    if (ledgerLoadFailed) {
+        if (existsSync(targetPath)) return Promise.resolve();
+        // The unreadable/corrupt file was explicitly removed; recover cleanly so future flushes persist.
+        ledgerLoadFailed = false;
+    }
 
     const startGen = flushGeneration;
     const writtenVersion = dirtyVersion;
@@ -634,6 +646,11 @@ export function flushUserTrafficLedger(now = Date.now()): void {
     }
     const targetPath = loadedLedgerPath;
     if (!targetPath || !ledgerDirty) return;
+    if (ledgerLoadFailed) {
+        if (existsSync(targetPath)) return;
+        // The unreadable/corrupt file was explicitly removed; recover cleanly so future flushes persist.
+        ledgerLoadFailed = false;
+    }
     // Invalidate any in-flight background async flush so it cannot overwrite this newer sync flush.
     flushGeneration += 1;
     const serialized = JSON.stringify(buildSerializedLedgerPayload(now));

@@ -183,7 +183,7 @@ vi.mock('@/text', () => ({
     }[key] ?? key),
 }));
 
-import { AccountMenu, AccountMenuLayer, useAccountMenu } from './AccountMenu';
+import { AccountMenu, AccountMenuLayer, openAccountMenu, useAccountMenu } from './AccountMenu';
 import { measureUntransformedElementRect } from './PopoverPresence';
 import AccountSettings from '@/app/(app)/settings/account';
 import { AboutPane } from './settings/AboutPane';
@@ -487,12 +487,85 @@ describe('AccountMenu and Settings consolidation', () => {
             origin: 'bottom-left',
         });
         expect(desktopCard.props.dataSet.flush).toBeUndefined();
+        expect(desktopCard.props.pointerEvents).toBe('auto');
+
+        // Desktop web keeps the viewport overlay non-blocking (`box-none`, no scrim) so scrolling the main pane still works.
+        const desktopLayer = tree.root.findByProps({ testID: 'account-menu-web-layer' });
+        expect(desktopLayer.props.pointerEvents).toBe('box-none');
+        expect(tree.root.findAllByProps({ testID: 'account-menu-scrim' })).toHaveLength(0);
+        const desktopScroll = tree.root.findByProps({ testID: 'account-menu-scroll' });
+        const desktopScrollStyle = Object.assign({}, ...desktopScroll.props.style.filter(Boolean));
+        expect(desktopScrollStyle.overscrollBehavior).toBe('contain');
+
+        // Phone flush drawer retains its scrim and pointer-catching layer.
+        await act(async () => {
+            useAccountMenu.getState().open({ x: 12, y: 660, width: 310, panelTop: 96, cardRadius: 24 });
+        });
+        expect(tree.root.findByProps({ testID: 'account-menu-web-layer' }).props.pointerEvents).toBe('auto');
+        expect(tree.root.findAllByProps({ testID: 'account-menu-scrim' }).length).toBeGreaterThan(0);
+
+        // openAccountMenu toggles desktop menu closed on second trigger press.
+        await act(async () => {
+            useAccountMenu.getState().close();
+            openAccountMenu({ x: 12, y: 700, width: 280, cardRadius: 16 });
+        });
+        expect(useAccountMenu.getState().anchor).not.toBeNull();
+        await act(async () => {
+            openAccountMenu({ x: 12, y: 700, width: 280, cardRadius: 16 });
+        });
+        expect(useAccountMenu.getState().anchor).toBeNull();
 
         await act(async () => {
             useAccountMenu.getState().close();
             tree.unmount();
         });
         vi.unstubAllGlobals();
+    });
+
+    it('dismisses desktop web account menu on outside pointerdown without blocking trigger toggles or inside clicks', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const listeners: Record<string, Array<(e: any) => void>> = {};
+        const prevDoc = (globalThis as any).document;
+        const prevPointerEvent = (globalThis as any).PointerEvent;
+        (globalThis as any).PointerEvent = function PointerEvent() {};
+        (globalThis as any).document = {
+            head: { querySelector: () => ({}) },
+            addEventListener: (type: string, fn: (e: any) => void) => {
+                (listeners[type] ||= []).push(fn);
+            },
+            removeEventListener: (type: string, fn: (e: any) => void) => {
+                listeners[type] = (listeners[type] || []).filter((f) => f !== fn);
+            },
+        };
+        try {
+            useAccountMenu.getState().close();
+            let tree: any;
+            await act(async () => {
+                useAccountMenu.getState().open({ x: 12, y: 700, width: 280, cardRadius: 16 });
+                tree = create(React.createElement(AccountMenuLayer));
+            });
+            expect(listeners.pointerdown?.length).toBe(1);
+
+            // Pointerdown on the trigger button lets onPress toggle closed cleanly.
+            const triggerNode = { closest: (sel: string) => sel === '[data-account-menu-trigger="true"]' ? {} : null };
+            await act(async () => {
+                listeners.pointerdown[0]({ target: triggerNode });
+            });
+            expect(useAccountMenu.getState().anchor).not.toBeNull();
+
+            // Pointerdown on the right-hand chat pane closes the menu cleanly.
+            const outsideNode = { closest: () => null };
+            await act(async () => {
+                listeners.pointerdown[0]({ target: outsideNode });
+            });
+            expect(useAccountMenu.getState().anchor).toBeNull();
+
+            await act(async () => { tree.unmount(); });
+        } finally {
+            (globalThis as any).document = prevDoc;
+            (globalThis as any).PointerEvent = prevPointerEvent;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('reads settled phone drawer bounds ignoring in-flight slide-in translateX', () => {

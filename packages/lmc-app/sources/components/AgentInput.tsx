@@ -84,6 +84,7 @@ import type { SessionMarketplaceSummaryProp } from './lmc/ComposerMarketplacePop
 import { ComposerPromptAssistant } from './lmc/ComposerPromptAssistant';
 import { ComposerAutopilotButton } from './lmc/ComposerAutopilotButton';
 import { ComposerPlusSheet } from './lmc/ComposerPlusSheet';
+import { ComposerSpecialistQuickBar, appendComposerMentionToken } from './lmc/ComposerSpecialistQuickBar';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { engineForModelKey, engineModelGroups } from '@/sync/engineModelCatalog';
 import type { SwitchableEngine } from '@/sync/engineSwitch';
@@ -2317,6 +2318,25 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             />
                         </View>
                     )}
+                    {/* Compact quick-summon strip for authorized Digital Specialists; automatically yields to queue/attachments/quotes/autocomplete */}
+                    {props.sessionId ? (
+                        <View style={styles.composerGutter}>
+                            <ComposerSpecialistQuickBar
+                                sessionId={props.sessionId}
+                                contextText={props.metadata?.summary?.text ?? null}
+                                hasQueue={(props.queue?.items?.length ?? 0) > 0}
+                                hasAttachments={(props.selectedImages?.length ?? 0) > 0}
+                                hasQuotes={(props.quotes?.length ?? 0) > 0}
+                                autocompleteOpen={suggestions.length > 0}
+                                onSummon={(_spec, mentionToken) => {
+                                    const current = inputRef.current?.getText() ?? '';
+                                    const next = appendComposerMentionToken(current, mentionToken);
+                                    inputRef.current?.setTextAndSelection(next, { start: next.length, end: next.length });
+                                    inputRef.current?.focus();
+                                }}
+                            />
+                        </View>
+                    ) : null}
                     {/* Box 2: Action Area (Input + Send) */}
                     <Shaker ref={sendBlockShakerRef}>
                     {props.agentWorking && Platform.OS === 'web' && (

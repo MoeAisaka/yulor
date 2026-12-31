@@ -4,10 +4,17 @@ import type { StoredKnowledgeSnapshot } from './knowledgeStore';
 import {
     ACTIVITY_MERGE_GAP_MS,
     computeActivity,
+    DINGTALK_ACTIVE_MSG_DAILY_CAP,
+    DINGTALK_ACTIVE_MSG_PERIOD_CAP,
+    DINGTALK_SHARE_DAILY_CAP,
+    DINGTALK_SHARE_PERIOD_CAP,
     FEEDBACK_SCORED_CAP,
     FEEDBACK_SUPPORTERS_PER_ITEM_CAP,
     LEADERBOARD_TIERS,
     LEADERBOARD_AXES,
+    LIAISON_DAILY_CAP,
+    LIAISON_PEER_DAILY_CAP,
+    LIAISON_PERIOD_CAP,
     MEDAL_MIN_PURITY_SAMPLE,
     PLAZA_FEATURED_SCORED_CAP,
     PLAZA_LIKES_PER_POST_CAP,
@@ -81,6 +88,23 @@ export interface LeaderboardFeedbackItem {
     updatedAt: number;
     statusUpdatedAt: number | null;
     voterIds: readonly string[];
+}
+
+export interface LeaderboardLiaisonItem {
+    fromAccountId: string;
+    toAccountId: string;
+    status: string;
+    answerSource?: string | null;
+    createdAt: number;
+    updatedAt: number;
+    resolvedAt?: number | null;
+}
+
+export interface LeaderboardDingtalkAuditEvent {
+    accountId: string;
+    /** `'share'` = explicit "Send to DingTalk" forward; `'active_dm'` = explicit human-initiated DingTalk message (never background agent auto-pushes). */
+    kind: 'share' | 'active_dm';
+    timestampMs: number;
 }
 
 export interface LeaderboardWindow {
@@ -182,14 +206,48 @@ function scoreMembersForWindow(params: {
     usageEvents: readonly LeaderboardUsageEvent[];
     communityItems: readonly LeaderboardCommunityItem[];
     feedbackItems: readonly LeaderboardFeedbackItem[];
+    liaisonItems: readonly LeaderboardLiaisonItem[];
+    dingtalkAuditEvents: readonly LeaderboardDingtalkAuditEvent[];
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     knowledge: { updatedAt: number | null; accounts: Readonly<Record<string, StoredKnowledgeSnapshot>> };
 }): WindowScoredMember[] {
-    const { window, tzOffsetMinutes, members, memberIds, usageEvents, communityItems, feedbackItems, invocations, knowledge } = params;
+    const {
+        window,
+        tzOffsetMinutes,
+        members,
+        memberIds,
+        usageEvents,
+        communityItems,
+        feedbackItems,
+        liaisonItems,
+        dingtalkAuditEvents,
+        invocations,
+        knowledge,
+    } = params;
     const inWindow = (ts: number | null | undefined): boolean =>
         typeof ts === 'number' && (window.sinceMs === null || ts >= window.sinceMs) && ts < window.untilMs;
+    const shiftMs = tzOffsetMinutes * 60_000;
+    const localDayKey = (ts: number) => Math.floor((ts - shiftMs) / DAY_MS);
 
     const usageByAccount = new Map<string, { stamps: number[]; requests: number; tokens: number; channels: Set<string> }>();
+    // Track human-initiated DingTalk bot turns (1-min deduped buckets per member/day, never background Agent pushes).
+    const dingtalkActiveDaysByAccount = new Map<string, Map<number, number>>();
+    const bumpDailyCount = (target: Map<string, Map<number, number>>, accountId: string, day: number, dailyCap: number) => {
+        let byDay = target.get(accountId);
+        if (!byDay) {
+            byDay = new Map();
+            target.set(accountId, byDay);
+        }
+        const cur = byDay.get(day) ?? 0;
+        if (cur < dailyCap) byDay.set(day, cur + 1);
+    };
+    const sumCapped = (byDay: Map<number, number> | undefined, periodCap: number): number => {
+        if (!byDay) return 0;
+        let total = 0;
+        for (const v of byDay.values()) total += v;
+        return Math.min(total, periodCap);
+    };
+
     for (const event of usageEvents) {
         if (!memberIds.has(event.accountId)) continue;
         const startIn = inWindow(event.timestampMs);
@@ -199,6 +257,11 @@ function scoreMembersForWindow(params: {
         const bucket = usageByAccount.get(event.accountId) ?? { stamps: [], requests: 0, tokens: 0, channels: new Set<string>() };
         const clampedStart = startIn ? event.timestampMs : (window.sinceMs ?? event.timestampMs);
         bucket.stamps.push(clampedStart);
+        // Attribute human-initiated DingTalk active messages strictly to their real start window (`startIn`)
+        // so an event whose endTimestampMs straddles a window boundary is never double-counted across adjacent periods.
+        if (startIn && (event.channel === 'dingtalk_dm' || event.channel === 'dingtalk_group')) {
+            bumpDailyCount(dingtalkActiveDaysByAccount, event.accountId, localDayKey(event.timestampMs), DINGTALK_ACTIVE_MSG_DAILY_CAP);
+        }
         if (hasEnd) {
             const clampedEnd = Math.min(clampedStart + DAY_MS, endIn ? event.endTimestampMs! : (window.untilMs - 1));
             if (clampedEnd > clampedStart) {
@@ -326,6 +389,43 @@ function scoreMembersForWindow(params: {
         plazaByAuthor.set(authorId, { posts: top.length, featured, likes });
     }
 
+    // Team collaboration signals (all anti-gaming capped per-day + per-period):
+    // 1. Colleague AI liaison: valid outgoing inquiries + valid incoming answered collaborations.
+    const liaisonDaysByAccount = new Map<string, Map<number, number>>();
+    const liaisonPeerDailyCounts = new Map<string, number>();
+    const creditLiaison = (accountId: string, peerId: string, eventTs: number) => {
+        if (!memberIds.has(accountId) || accountId === peerId || !inWindow(eventTs)) return;
+        const day = localDayKey(eventTs);
+        const peerKey = `${accountId}\0${peerId}\0${day}`;
+        const peerCount = liaisonPeerDailyCounts.get(peerKey) ?? 0;
+        if (peerCount >= LIAISON_PEER_DAILY_CAP) return;
+        const byDay = liaisonDaysByAccount.get(accountId);
+        const dayCount = byDay?.get(day) ?? 0;
+        if (dayCount >= LIAISON_DAILY_CAP) return;
+        liaisonPeerDailyCounts.set(peerKey, peerCount + 1);
+        bumpDailyCount(liaisonDaysByAccount, accountId, day, LIAISON_DAILY_CAP);
+    };
+    for (const req of liaisonItems) {
+        if (req.status !== 'declined' && req.status !== 'expired') {
+            creditLiaison(req.fromAccountId, req.toAccountId, req.createdAt);
+        }
+        if (req.status === 'answered' && req.answerSource !== 'owner_declined') {
+            creditLiaison(req.toAccountId, req.fromAccountId, req.resolvedAt ?? req.updatedAt);
+        }
+    }
+
+    // 2. Explicit "Share to DingTalk" & human-initiated non-Agent DingTalk messages.
+    const dingtalkShareDaysByAccount = new Map<string, Map<number, number>>();
+    for (const ev of dingtalkAuditEvents) {
+        if (!memberIds.has(ev.accountId) || !inWindow(ev.timestampMs)) continue;
+        const day = localDayKey(ev.timestampMs);
+        if (ev.kind === 'share') {
+            bumpDailyCount(dingtalkShareDaysByAccount, ev.accountId, day, DINGTALK_SHARE_DAILY_CAP);
+        } else if (ev.kind === 'active_dm') {
+            bumpDailyCount(dingtalkActiveDaysByAccount, ev.accountId, day, DINGTALK_ACTIVE_MSG_DAILY_CAP);
+        }
+    }
+
     const rows: WindowScoredMember[] = members.map((member) => {
         const usageRaw = usageByAccount.get(member.id);
         const activity = usageRaw ? computeActivity(usageRaw.stamps, tzOffsetMinutes) : { activeDays: 0, netActiveHours: 0 };
@@ -359,6 +459,9 @@ function scoreMembersForWindow(params: {
             plazaPostsCount: pz?.posts ?? 0,
             plazaFeaturedCount: pz?.featured ?? 0,
             plazaLikes: pz?.likes ?? 0,
+            liaisonCount: sumCapped(liaisonDaysByAccount.get(member.id), LIAISON_PERIOD_CAP),
+            dingtalkShareCount: sumCapped(dingtalkShareDaysByAccount.get(member.id), DINGTALK_SHARE_PERIOD_CAP),
+            dingtalkActiveMsgCount: sumCapped(dingtalkActiveDaysByAccount.get(member.id), DINGTALK_ACTIVE_MSG_PERIOD_CAP),
         };
         const score = scoreMember({ usage, knowledge: knowledgeInput, ecosystem });
         const crystalPurity = computeCrystalPurity(knowledgeInput);
@@ -393,6 +496,10 @@ export function buildLeaderboardBoard(input: {
     communityItems: readonly LeaderboardCommunityItem[];
     /** Product feedback records scored once confirmed/planned (+8) or resolved (+15). */
     feedbackItems?: readonly LeaderboardFeedbackItem[];
+    /** Colleague AI liaison requests for team collaboration scoring. */
+    liaisonItems?: readonly LeaderboardLiaisonItem[];
+    /** Explicit human-initiated DingTalk share & active DM audit events (excludes background Agent auto-pushes). */
+    dingtalkAuditEvents?: readonly LeaderboardDingtalkAuditEvent[];
     /** Per shared item, already limited to the same window. */
     invocations: ReadonlyMap<string, ItemInvocationSummary>;
     /** Per shared item for the immediately preceding window (used for `rankDelta`). */
@@ -407,6 +514,8 @@ export function buildLeaderboardBoard(input: {
     const memberIds = new Set(input.members.map((m) => m.id));
     const memberById = new Map(input.members.map((m) => [m.id, m]));
     const feedbackItems = input.feedbackItems ?? [];
+    const liaisonItems = input.liaisonItems ?? [];
+    const dingtalkAuditEvents = input.dingtalkAuditEvents ?? [];
 
     // Pre-filter usage events to the scoring horizon (current + up to 3 previous weekly windows)
     // so scoreMembersForWindow does not rescan all 90–365 days of history up to 4 times.
@@ -431,6 +540,8 @@ export function buildLeaderboardBoard(input: {
         usageEvents: scoringUsageEvents,
         communityItems: input.communityItems,
         feedbackItems,
+        liaisonItems,
+        dingtalkAuditEvents,
         invocations: input.invocations,
         knowledge: input.knowledge,
     });
@@ -508,6 +619,8 @@ export function buildLeaderboardBoard(input: {
             usageEvents: scoringUsageEvents,
             communityItems: input.communityItems,
             feedbackItems,
+            liaisonItems,
+            dingtalkAuditEvents,
             invocations: input.previousInvocations ?? new Map(),
             knowledge: input.knowledge,
         });
@@ -531,6 +644,8 @@ export function buildLeaderboardBoard(input: {
                     usageEvents: scoringUsageEvents,
                     communityItems: input.communityItems,
                     feedbackItems,
+                    liaisonItems,
+                    dingtalkAuditEvents,
                     invocations: emptyInv,
                     knowledge: input.knowledge,
                 });

@@ -11,7 +11,8 @@ import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
 import { useMessageResourceHubPublications, useSessionResourceHubPublications, type ResourceHubPublication } from '@/sync/apiResourceHub';
 import { getDateLocale, t } from '@/text';
 import {
-  forwardHubResource, hubTargetsOf, openHubResource, openResourceHubForMessage, openResourceHubUpdate, toggleHubAutoSync, useResourceHubEnabled,
+    copyHubResourceUrl, hubTargetsOf, openHubResourceInNewTab, openResourceHubForMessage, openResourceHubUpdate, toggleHubAutoSync, useResourceHubEnabled,
+    forwardHubResource,
 } from './lmc/resourceHub/resourceHubController';
 import { publicationForTarget } from './lmc/resourceHub/resourceHubModel';
 
@@ -85,12 +86,13 @@ function Receipt({ publication }: { publication: ResourceHubPublication }) {
         interaction="surface"
         accessibilityRole="link"
         accessibilityLabel={t('lmc.resourceHub.openOnline', { name: publication.name })}
-        onPress={() => { void openHubResource(publication.resourceUrl); }}
+        onPress={() => { void openHubResourceInNewTab(publication.resourceUrl); }}
         style={{ ...action, gap: 6, marginLeft: -6, flexShrink: 1, minWidth: 0 }}
       >
         <Ionicons name="cloud-done-outline" size={14} color={theme.colors.textSecondary} />
         <Text numberOfLines={1} style={{ ...caption, flexShrink: 1, maxWidth: 260, color: theme.colors.text }}>{publication.name}</Text>
         <Text style={{ ...caption, flexShrink: 0 }}>{`· ${whenUpdated(publication.lastSyncedAt)}`}</Text>
+        <Ionicons name="open-outline" size={12} color={theme.colors.textSecondary} />
       </Pressable>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
         {publication.kind === 'hosted_html' ? (
@@ -108,6 +110,9 @@ function Receipt({ publication }: { publication: ResourceHubPublication }) {
             <Text style={{ ...uiFont.micro, color: tone.fg, ...Typography.default() }}>{paused ? t('lmc.resourceHub.autoSyncPaused') : on ? t('lmc.resourceHub.autoSyncPillOn') : t('lmc.resourceHub.autoSyncPillOff')}</Text>
           </Pressable>
         ) : null}
+        <Pressable testID="resource-hub-receipt-copy" interaction="control" accessibilityRole="button" accessibilityLabel={t('lmc.resourceHub.copyResourceLink')} onPress={() => { void copyHubResourceUrl(publication.resourceUrl); }} style={action}>
+          <Text style={caption}>{t('lmc.resourceHub.copyLinkShort')}</Text>
+        </Pressable>
         <Pressable testID="resource-hub-receipt-update" interaction="control" accessibilityRole="button" accessibilityLabel={t('lmc.resourceHub.actionUpdate')} onPress={() => openResourceHubUpdate(publication)} style={action}>
           <Text style={caption}>{t('lmc.resourceHub.update')}</Text>
         </Pressable>

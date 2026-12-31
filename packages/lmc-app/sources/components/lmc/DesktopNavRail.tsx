@@ -229,6 +229,7 @@ const RailAccountButton = React.memo(function RailAccountButton({ active }: { /*
         <Pressable
             ref={ref}
             testID="rail-account-button"
+            {...data({ accountMenuTrigger: 'true' })}
             accessibilityRole="button"
             accessibilityLabel={label}
             aria-current={active ? 'page' : undefined}

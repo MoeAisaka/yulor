@@ -835,4 +835,136 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         ]);
         await app.close();
     });
+
+    it('hydrates live real display names and avatar URLs across liaison requests, detail, and inbox views', async () => {
+        const app = Fastify();
+        const clock = 1_700_000_000_000;
+        const memberState: Record<string, { displayName: string; department: string; avatarUrl: string | null }> = {
+            'acct-alice': { displayName: 'alice_raw', department: '产品部', avatarUrl: 'https://cdn.example.test/alice-v1.png' },
+            'acct-bob': { displayName: 'bob_raw', department: '研发部', avatarUrl: 'https://cdn.example.test/bob-v1.png' },
+        };
+        registerLiaisonAndExecutiveRoutes(app, {
+            origin: ORIGIN,
+            now: () => clock,
+            verifyToken: async (tok) => {
+                if (tok === 'web:alice') return { userId: 'acct-alice', kind: 'web' };
+                if (tok === 'web:bob') return { userId: 'acct-bob', kind: 'web' };
+                if (tok === 'sess:alice') return { userId: 'acct-alice', kind: 'session', extras: { sessionId: 'sess-alice', machineId: 'm1' } };
+                if (tok === 'sess:bob') return { userId: 'acct-bob', kind: 'session', extras: { sessionId: 'sess-bob', machineId: 'm1' } };
+                return null;
+            },
+            multiAccountEnabled: () => true,
+            loadActor: async (id) => {
+                const entry = memberState[id];
+                if (!entry) return null;
+                return {
+                    id,
+                    role: 'member',
+                    enabled: true,
+                    approvalPending: false,
+                    displayName: entry.displayName,
+                    department: entry.department,
+                    teamLiaisonEnabled: true,
+                    executiveBriefing: false,
+                };
+            },
+            listMembers: async () => Object.entries(memberState).map(([accountId, entry]) => ({
+                accountId,
+                username: accountId,
+                displayName: entry.displayName,
+                department: entry.department,
+                avatarUrl: entry.avatarUrl,
+                role: 'member' as const,
+                teamLiaisonEnabled: true,
+                hasActiveSession: true,
+            })),
+            ownsSession: async (aid, sid) => (aid === 'acct-alice' && sid === 'sess-alice') || (aid === 'acct-bob' && sid === 'sess-bob'),
+            isSessionLive: async () => true,
+            listLiveSessionIds: async () => new Set(['sess-alice', 'sess-bob']),
+            listTeamKnowledge: async () => [],
+            listTeamRoutineRecaps: async () => [],
+            listSharedSessionsForActor: async () => [],
+        });
+        await app.ready();
+
+        const pubBob = await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/liaison/directory',
+            headers: { authorization: 'Bearer sess:bob' },
+            payload: {
+                sessionId: 'sess-bob',
+                title: '指标口径核对',
+                project: 'analytics',
+                engine: 'codex',
+                status: 'working',
+                summary: '整理指标口径中',
+                tags: ['指标'],
+            },
+        });
+        expect(pubBob.statusCode).toBe(200);
+
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/liaison/requests',
+            headers: { authorization: 'Bearer sess:alice' },
+            payload: {
+                clientRequestId: 'req-hydrate-1',
+                toAccountId: 'acct-bob',
+                targetSessionId: 'sess-bob',
+                kind: 'readonly_query',
+                subject: '核对指标口径',
+                question: '本周报告已发在 /resources/res_abc12345',
+            },
+        });
+        expect(created.statusCode).toBe(200);
+        const reqId = created.json().request.id as string;
+
+        // Admin subsequently updates real-name notes & avatars; stored records must hydrate dynamically
+        memberState['acct-alice'] = { displayName: '张敏', department: '产品增长部', avatarUrl: 'https://cdn.example.test/alice-v2.png' };
+        memberState['acct-bob'] = { displayName: '李明', department: '数据研发部', avatarUrl: 'https://cdn.example.test/bob-v2.png' };
+
+        const listRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/liaison/requests?direction=all',
+            headers: { authorization: 'Bearer web:alice' },
+        });
+        expect(listRes.statusCode).toBe(200);
+        expect(listRes.json().items[0]).toMatchObject({
+            id: reqId,
+            fromDisplayName: '张敏',
+            fromDepartment: '产品增长部',
+            fromAvatarUrl: 'https://cdn.example.test/alice-v2.png',
+            toDisplayName: '李明',
+            toDepartment: '数据研发部',
+            toAvatarUrl: 'https://cdn.example.test/bob-v2.png',
+        });
+
+        const detailRes = await app.inject({
+            method: 'GET',
+            url: `/v1/lmc/liaison/requests/${reqId}`,
+            headers: { authorization: 'Bearer web:bob' },
+        });
+        expect(detailRes.statusCode).toBe(200);
+        expect(detailRes.json().request).toMatchObject({
+            fromDisplayName: '张敏',
+            fromAvatarUrl: 'https://cdn.example.test/alice-v2.png',
+            toDisplayName: '李明',
+            toAvatarUrl: 'https://cdn.example.test/bob-v2.png',
+        });
+
+        const inboxRes = await app.inject({
+            method: 'GET',
+            url: '/v1/lmc/liaison/inbox?sessionId=sess-bob',
+            headers: { authorization: 'Bearer sess:bob' },
+        });
+        expect(inboxRes.statusCode).toBe(200);
+        expect(inboxRes.json().inboundTasks[0]).toMatchObject({
+            id: reqId,
+            fromDisplayName: '张敏',
+            fromAvatarUrl: 'https://cdn.example.test/alice-v2.png',
+            toDisplayName: '李明',
+            toAvatarUrl: 'https://cdn.example.test/bob-v2.png',
+        });
+        await app.close();
+    });
 });

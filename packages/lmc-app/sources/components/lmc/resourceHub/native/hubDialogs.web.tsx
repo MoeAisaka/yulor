@@ -431,10 +431,22 @@ function useSave(onClose?: () => void) {
 }
 
 export function HubTopicDialog({ topic, onClose }: { topic?: HubTopic; onClose?: () => void }) {
+    const library = useNativeHubStore((state) => state.library);
     const [name, setName] = React.useState(topic?.name ?? '');
+    const [project, setProject] = React.useState(topic?.project ?? '');
     const [note, setNote] = React.useState(topic?.note ?? '');
     const { busy, problem, save } = useSave(onClose);
-    const input = { name: name.trim(), note: note.trim() };
+    const knownProjects = library?.projects ?? [];
+    const projectOptions = [
+        { value: '', label: t('lmc.hub.topicProjectNone') },
+        ...(project && !knownProjects.includes(project) ? [{ value: project, label: project }] : []),
+        ...knownProjects.map((p) => ({ value: p, label: p })),
+    ];
+    const input = {
+        name: name.trim(),
+        project: project.trim() ? project.trim() : null,
+        note: note.trim(),
+    };
     return (
         <Shell testID="hub-topic-dialog" title={topic ? t('lmc.hub.topicEdit') : t('lmc.hub.topicNew')} onClose={onClose} footer={(
             <>
@@ -443,6 +455,11 @@ export function HubTopicDialog({ topic, onClose }: { topic?: HubTopic; onClose?:
             </>
         )}>
             <MissionField testID="hub-topic-name" label={t('lmc.hub.topicName')} value={name} maxLength={80} onChangeText={setName} />
+            {knownProjects.length > 0 || project ? (
+                <View style={{ flexDirection: 'row' }}>
+                    <Choice testID="hub-topic-project" label={t('lmc.hub.project')} value={project} options={projectOptions} onChange={setProject} />
+                </View>
+            ) : null}
             <MissionField testID="hub-topic-note" label={t('lmc.hub.topicNote')} value={note} maxLength={400} multiline numberOfLines={3} onChangeText={setNote} />
             {problem}
         </Shell>

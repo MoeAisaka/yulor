@@ -1,6 +1,6 @@
 import { useFileResourceHubPublication } from '@/sync/apiResourceHub';
 import { t } from '@/text';
-import { openResourceHubForFile, useResourceHubEnabled } from './resourceHubController';
+import { copyHubResourceUrl, openHubResourceInNewTab, openResourceHubForFile, useResourceHubEnabled } from './resourceHubController';
 import { isHubHtmlFile } from './resourceHubExtract';
 import type { SavedFileHubAction } from './useSavedFileHubAction';
 
@@ -9,11 +9,18 @@ export function useSavedFileHubAction(file: { id: string; name: string; size: nu
     const { id, name, size, sessionId, messageId } = file;
     const connected = useResourceHubEnabled(sessionId);
     const offered = connected && isHubHtmlFile(name, size);
-    const published = useFileResourceHubPublication(sessionId, id, name, offered) !== null;
+    const publication = useFileResourceHubPublication(sessionId, id, name, offered);
+    const published = publication !== null;
     if (!offered || !sessionId) return null;
+    const resourceUrl = publication?.resourceUrl || undefined;
     return {
         published,
         label: published ? t('lmc.resourceHub.actionUpdate') : t('lmc.resourceHub.action'),
         open: () => openResourceHubForFile({ sessionId, messageId, id, name, size }),
+        ...(resourceUrl ? {
+            resourceUrl,
+            openInHub: () => { void openHubResourceInNewTab(resourceUrl); },
+            copyHubLink: () => { void copyHubResourceUrl(resourceUrl); },
+        } : {}),
     };
 }

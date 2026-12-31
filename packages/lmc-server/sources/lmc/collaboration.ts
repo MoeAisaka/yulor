@@ -136,6 +136,7 @@ export interface BuildSessionCollaborationInput {
     runsForSession: readonly SpecialistRun[];
     liaisonRequestsForSession: readonly LiaisonRequestRecord[];
     avatarUrlsByAccountId?: ReadonlyMap<string, string | null>;
+    displayNamesByAccountId?: ReadonlyMap<string, string>;
     readableSpecialistSessionIds?: ReadonlySet<string>;
     nowMs?: number;
 }
@@ -316,7 +317,7 @@ export function buildSessionCollaborationView(
             || primary.toAccountId === input.viewerAccountId;
         colleagues.push({
             accountId: acc.accountId,
-            displayName: acc.displayName,
+            displayName: input.displayNamesByAccountId?.get(acc.accountId)?.trim() || acc.displayName,
             department: acc.department,
             avatarUrl: input.avatarUrlsByAccountId?.get(acc.accountId) ?? null,
             direction,
@@ -369,6 +370,7 @@ export interface SessionCollaborationRouteDeps {
     listSpecialistRunsForSession: (sessionId: string) => SpecialistRun[];
     listLiaisonRequestsForSession: (sessionId: string) => LiaisonRequestRecord[];
     resolveAccountAvatarUrls?: (accountIds: string[]) => Promise<Map<string, string | null>>;
+    resolveAccountDisplayNames?: (accountIds: string[]) => Promise<Map<string, string>>;
     resolveReadableSessionIds?: (accountId: string, authKind: string, sessionIds: string[]) => Promise<Set<string>>;
 }
 
@@ -413,10 +415,13 @@ export function registerSessionCollaborationRoutes(
             runsForSession.map((r) => r.sessionId).filter((sid): sid is string => typeof sid === 'string' && sid.length > 0),
         ));
 
-        const [avatarUrlsByAccountId, readableSpecialistSessionIds] = await Promise.all([
+        const [avatarUrlsByAccountId, displayNamesByAccountId, readableSpecialistSessionIds] = await Promise.all([
             deps.resolveAccountAvatarUrls && colleagueAccountIds.size > 0
                 ? deps.resolveAccountAvatarUrls(Array.from(colleagueAccountIds)).catch(() => new Map<string, string | null>())
                 : Promise.resolve(new Map<string, string | null>()),
+            deps.resolveAccountDisplayNames && colleagueAccountIds.size > 0
+                ? deps.resolveAccountDisplayNames(Array.from(colleagueAccountIds)).catch(() => new Map<string, string>())
+                : Promise.resolve(new Map<string, string>()),
             deps.resolveReadableSessionIds && candidateSpecSessionIds.length > 0
                 ? deps.resolveReadableSessionIds(actor.accountId, actor.kind, candidateSpecSessionIds).catch(() => new Set<string>())
                 : Promise.resolve(undefined),
@@ -430,6 +435,7 @@ export function registerSessionCollaborationRoutes(
             runsForSession,
             liaisonRequestsForSession,
             avatarUrlsByAccountId,
+            displayNamesByAccountId,
             readableSpecialistSessionIds,
         });
         return reply.send(view);

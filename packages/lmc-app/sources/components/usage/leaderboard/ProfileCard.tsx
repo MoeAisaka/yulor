@@ -77,6 +77,11 @@ export function InputsGrid({ entry, narrow }: { entry: LeaderboardEntryView; nar
                     [inputs.ecosystem.plazaPostsCount ?? 0, inputs.ecosystem.plazaFeaturedCount ?? 0, inputs.ecosystem.plazaLikes ?? 0].map(formatLeaderboardNumber).join(' / '),
                     entry.parts.ecosystem.plaza ?? 0,
                 ],
+                [
+                    t('lmc.leaderboard.inCollaboration'),
+                    [inputs.ecosystem.liaisonCount ?? 0, inputs.ecosystem.dingtalkShareCount ?? 0, inputs.ecosystem.dingtalkActiveMsgCount ?? 0].map(formatLeaderboardNumber).join(' / '),
+                    entry.parts.ecosystem.collaboration ?? 0,
+                ],
             ],
         },
     ];

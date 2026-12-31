@@ -1581,6 +1581,34 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         loadAccountRole: loadHonorAccountRole,
         listMembers: listTeamBoardMembers,
         loadUsageEvents: (window) => leaderboardUsageLoader.loadWindow(window),
+        loadDingtalkAuditEvents: async (window) => {
+            const rows = await db.lmcAccessAudit.findMany({
+                where: {
+                    action: { in: ['dingtalk.forward.send', 'briefing.send_dm'] },
+                    createdAt: {
+                        ...(window.sinceMs !== null ? { gte: new Date(window.sinceMs) } : {}),
+                        lt: new Date(window.untilMs),
+                    },
+                },
+                select: { actorId: true, action: true, after: true, createdAt: true },
+                orderBy: { createdAt: 'desc' },
+                take: 20_000,
+            });
+            const events: Array<{ accountId: string; kind: 'share' | 'active_dm'; timestampMs: number }> = [];
+            for (const row of rows) {
+                if (!row.actorId) continue;
+                const ts = row.createdAt.getTime();
+                const after = row.after && typeof row.after === 'object' ? row.after as { sentCount?: unknown } : null;
+                const sentCount = after?.sentCount;
+                if (typeof sentCount !== 'number' || !Number.isInteger(sentCount) || sentCount <= 0) continue;
+                if (row.action === 'dingtalk.forward.send') {
+                    events.push({ accountId: row.actorId, kind: 'share', timestampMs: ts });
+                } else if (row.action === 'briefing.send_dm') {
+                    events.push({ accountId: row.actorId, kind: 'active_dm', timestampMs: ts });
+                }
+            }
+            return events;
+        },
     });
     registerHonorRoutes(app, {
         origin,
@@ -3755,12 +3783,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
                 .join(' ')
                 .trim();
+            const adminNote = memberPolicyStore.getAdminNote(acct.id)?.trim() || '';
             return {
                 id: acct.id,
                 role,
                 enabled: acct.enabled,
                 approvalPending,
-                displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
                 department: depts?.get(acct.id)?.topDeptName ?? null,
                 teamLiaisonEnabled: resolveTeamLiaisonEnabled(role, memberPolicyStore.getTeamLiaisonPolicy(acct.id)),
                 executiveBriefing: role === 'admin' || role === 'executive' || memberPolicyStore.getExecutiveBriefing(acct.id),
@@ -3799,10 +3828,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 const avatarUrl = typeof avatarObj?.path === 'string' && avatarObj.path.trim()
                     ? getPublicUrl(avatarObj.path.trim())
                     : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
+                const adminNote = memberPolicyStore.getAdminNote(acct.id)?.trim() || '';
                 return {
                     accountId: acct.id,
                     username: acct.username?.trim() || null,
-                    displayName: fullName || acct.username?.trim() || acct.id.slice(0, 8),
+                    displayName: adminNote || fullName || acct.username?.trim() || acct.id.slice(0, 8),
                     department: depts?.get(acct.id)?.topDeptName ?? null,
                     avatarUrl,
                     role,
@@ -5034,6 +5064,23 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     ? getPublicUrl(avatarObj.path.trim())
                     : (typeof avatarObj?.url === 'string' && avatarObj.url.trim() ? avatarObj.url.trim() : null);
                 map.set(row.id, url);
+            }
+            return map;
+        },
+        resolveAccountDisplayNames: async (accountIds) => {
+            const map = new Map<string, string>();
+            if (accountIds.length === 0) return map;
+            const rows = await db.account.findMany({
+                where: { id: { in: accountIds } },
+                select: { id: true, username: true, firstName: true, lastName: true },
+            });
+            for (const row of rows) {
+                const adminNote = memberPolicyStore.getAdminNote(row.id)?.trim() || '';
+                const fullName = [row.firstName, row.lastName]
+                    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+                    .join(' ')
+                    .trim();
+                map.set(row.id, adminNote || fullName || row.username?.trim() || row.id.slice(0, 8));
             }
             return map;
         },

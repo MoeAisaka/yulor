@@ -130,11 +130,13 @@ export function AccountMenu({
     onClose,
     webMotionPhase,
     nativeMotionStyle,
+    cardRef,
 }: {
     anchor: AccountMenuAnchor;
     onClose?: () => void;
     webMotionPhase?: PopoverPhase;
     nativeMotionStyle?: any;
+    cardRef?: React.RefObject<View | null>;
 }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
@@ -266,7 +268,7 @@ export function AccountMenu({
                     showsVerticalScrollIndicator
                     style={[
                         { flexGrow: snapToDrawerTop ? 1 : 0, flexShrink: 1, minHeight: 0 },
-                        Platform.OS === 'web' && ({ direction: 'rtl', ...uiStableGutter } as any),
+                        Platform.OS === 'web' && ({ direction: 'rtl', overscrollBehavior: 'contain', ...uiStableGutter } as any),
                     ]}
                     contentContainerStyle={[
                         { paddingHorizontal: innerSidePad, paddingVertical: 0 },
@@ -314,11 +316,17 @@ export function AccountMenu({
     return (
         <View style={{ width: windowWidth, height }} pointerEvents="box-none">
             {nativeMotionStyle ? (
-                <Animated.View testID="account-menu-card" style={[...cardPositionStyle, nativeMotionStyle]}>
+                <Animated.View ref={cardRef as any} testID="account-menu-card" style={[...cardPositionStyle, nativeMotionStyle]}>
                     {cardBody}
                 </Animated.View>
             ) : (
-                <View testID="account-menu-card" {...(cardDataSet as any)} style={cardPositionStyle}>
+                <View
+                    ref={cardRef}
+                    testID="account-menu-card"
+                    pointerEvents={webMotionPhase === 'closing' ? 'none' : 'auto'}
+                    {...(cardDataSet as any)}
+                    style={cardPositionStyle}
+                >
                     {cardBody}
                 </View>
             )}
@@ -327,13 +335,21 @@ export function AccountMenu({
 }
 
 export function openAccountMenu(anchor: AccountMenuAnchor) {
+    const current = useAccountMenu.getState().anchor;
+    if (current && current.panelTop === undefined && anchor.panelTop === undefined) {
+        useAccountMenu.getState().close();
+        return;
+    }
     useAccountMenu.getState().open(anchor);
 }
 
 /**
- * Hosts the popover above everything on desktop and mobile web: a transparent
- * scrim that closes on click, and the menu animating directly on its own card
- * bounds so it never drifts horizontally off the left sidebar / phone drawer.
+ * Hosts the popover above everything on desktop and mobile web:
+ * - Phone flush drawer (`panelTop !== undefined`) uses a scrim + touch lock so iOS Safari
+ *   never pans the page behind the drawer.
+ * - Desktop web (`panelTop === undefined`) keeps the viewport layer `box-none` with no
+ *   full-screen scrim so wheel/trackpad scrolling over the main content keeps working while
+ *   the account menu is open, dismissing on outside `pointerdown` or `Escape`.
  */
 export function AccountMenuLayer() {
     const anchor = useAccountMenu((s) => s.anchor);
@@ -373,14 +389,41 @@ export function AccountMenuLayer() {
         return () => document.removeEventListener('keydown', onKeyDown, true);
     }, [anchor, close]);
 
-    // A drag on the menu or the dimmed page behind it must not move that page (iOS Safari).
     const webLayerRef = React.useRef<View>(null);
+    const webCardRef = React.useRef<View>(null);
+    const webActiveAnchor = anchor ?? lastAnchorRef.current;
+    const isWebFlushDrawer = webActiveAnchor?.panelTop !== undefined;
     const webLayerMounted = Platform.OS === 'web' && webPresence.mounted;
+
+    // Desktop web dismisses on outside pointerdown without blocking wheel/scroll over the page.
     React.useEffect(() => {
-        const layer = webLayerRef.current as unknown as HTMLElement | null;
-        if (!webLayerMounted || !layer || typeof layer.addEventListener !== 'function') return;
-        return attachOverlayTouchLock(layer);
-    }, [webLayerMounted]);
+        if (Platform.OS !== 'web' || !anchor || anchor.panelTop !== undefined || typeof document === 'undefined') return;
+        const eventName = typeof PointerEvent === 'function' ? 'pointerdown' : 'mousedown';
+        const onOutsidePointerDown = (event: Event) => {
+            const rawTarget = event.target as (Node & { parentElement?: Element | null }) | null;
+            const cardEl = webCardRef.current as unknown as { contains?: (node: Node | null) => boolean } | null;
+            if (cardEl && rawTarget && typeof cardEl.contains === 'function' && cardEl.contains(rawTarget)) {
+                return;
+            }
+            const targetEl = rawTarget && 'closest' in rawTarget
+                ? (rawTarget as unknown as Element)
+                : rawTarget?.parentElement ?? null;
+            // Let the trigger button's own onPress toggle the menu closed without double-firing.
+            if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('[data-account-menu-trigger="true"]')) {
+                return;
+            }
+            close();
+        };
+        document.addEventListener(eventName, onOutsidePointerDown, true);
+        return () => document.removeEventListener(eventName, onOutsidePointerDown, true);
+    }, [anchor, close]);
+
+    // A drag on the menu (or phone drawer scrim) must not rubber-band the page behind it (iOS Safari).
+    React.useEffect(() => {
+        const target = (isWebFlushDrawer ? webLayerRef.current : webCardRef.current) as unknown as HTMLElement | null;
+        if (!webLayerMounted || !target || typeof target.addEventListener !== 'function') return;
+        return attachOverlayTouchLock(target);
+    }, [webLayerMounted, isWebFlushDrawer]);
 
     const nativeFlush = Boolean((anchor ?? nativeShown)?.panelTop !== undefined);
     const nativeCardStyle = useAnimatedStyle(() => ({
@@ -394,16 +437,27 @@ export function AccountMenuLayer() {
     }));
 
     if (Platform.OS === 'web') {
-        const activeAnchor = anchor ?? lastAnchorRef.current;
+        const activeAnchor = webActiveAnchor;
         if (!webPresence.mounted || !activeAnchor) return null;
+        const closing = webPresence.phase === 'closing';
         return (
             <View
                 ref={webLayerRef}
-                pointerEvents={webPresence.phase === 'closing' ? 'none' : 'auto'}
+                testID="account-menu-web-layer"
+                pointerEvents={closing ? 'none' : (isWebFlushDrawer ? 'auto' : 'box-none')}
                 style={{ position: 'fixed' as any, top: 0, left: 0, right: 0, bottom: 0, zIndex: 3000 }}
             >
-                <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.menu.close')} onPress={close} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
-                <AccountMenu anchor={activeAnchor} onClose={close} webMotionPhase={webPresence.phase} />
+                {isWebFlushDrawer ? (
+                    <Pressable
+                        testID="account-menu-scrim"
+                        interaction="none"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('lmc.menu.close')}
+                        onPress={close}
+                        style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
+                    />
+                ) : null}
+                <AccountMenu anchor={activeAnchor} onClose={close} webMotionPhase={webPresence.phase} cardRef={webCardRef} />
             </View>
         );
     }

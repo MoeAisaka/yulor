@@ -35,9 +35,11 @@ export interface LiaisonRequest {
     fromSessionId: string | null;
     fromDisplayName: string;
     fromDepartment: string | null;
+    fromAvatarUrl?: string | null;
     toAccountId: string;
     toDisplayName: string;
     toDepartment: string | null;
+    toAvatarUrl?: string | null;
     targetSessionId: string | null;
     approvedTargetSessionId: string | null;
     subject: string;

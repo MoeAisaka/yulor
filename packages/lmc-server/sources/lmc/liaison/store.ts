@@ -1300,4 +1300,10 @@ export const teamLiaisonStore = {
             ))
             .map((r) => ({ ...r }));
     },
+
+    /** Read-only snapshot of all stored liaison requests (used for team collaboration analytics). */
+    listAllRequests(): LiaisonRequestRecord[] {
+        const state = readFileState(false);
+        return state.requests.map((r) => ({ ...r }));
+    },
 };

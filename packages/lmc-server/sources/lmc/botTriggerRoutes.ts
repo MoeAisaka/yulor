@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -90,6 +90,7 @@ export interface BotTriggerRouteDeps {
         event: NormalizedWebhookEvent;
     }) => Promise<{ ok: boolean; sessionId?: string; error?: string }>;
     onAudit?: (actorId: string, action: string, detail?: Record<string, unknown>) => Promise<void> | void;
+    now?: () => number;
 }
 
 const PROVIDER_VALUES = ['dingtalk', 'yunxiao', 'github', 'generic'] as const;
@@ -285,8 +286,27 @@ export function verifyWebhookSignature(input: {
         return { ok: false, reason: 'Missing Yunxiao token or signature header' };
     }
 
-    // generic webhook: accepts HMAC x-yulor-signature, x-webhook-secret, or Bearer secret
+    // generic webhook: accepts HMAC x-yulor-signature / x-hub-signature-256 (with optional
+    // x-yulor-timestamp ±5m anti-replay signing over `${timestamp}.${rawBody}`), x-webhook-secret, or Bearer secret.
+    const timestamp = headerString(headers, 'x-yulor-timestamp');
     const sig = headerString(headers, 'x-yulor-signature') || headerString(headers, 'x-hub-signature-256');
+    if (timestamp) {
+        if (!/^(?:\d{10}|\d{13})$/.test(timestamp)) {
+            return { ok: false, reason: 'Invalid webhook timestamp header' };
+        }
+        const rawTs = Number(timestamp);
+        const tsMs = timestamp.length === 10 ? rawTs * 1000 : rawTs;
+        if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > DINGTALK_MAX_SKEW_MS) {
+            return { ok: false, reason: 'Webhook signature timestamp expired' };
+        }
+        if (!sig.startsWith('sha256=')) {
+            return { ok: false, reason: 'Missing HMAC signature header for timestamped webhook' };
+        }
+        const expected = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
+        return safeEqual(sig.toLowerCase(), expected.toLowerCase())
+            ? { ok: true }
+            : { ok: false, reason: 'Invalid timestamped webhook HMAC signature' };
+    }
     if (sig.startsWith('sha256=')) {
         const expected = `sha256=${createHmac('sha256', secret).update(rawBody).digest('hex')}`;
         return safeEqual(sig.toLowerCase(), expected.toLowerCase())
@@ -301,6 +321,35 @@ export function verifyWebhookSignature(input: {
             : { ok: false, reason: 'Invalid webhook secret' };
     }
     return { ok: false, reason: 'Missing webhook signature or secret header' };
+}
+
+/**
+ * Builds constant-length, case-normalized replay dedup keys for generic webhooks.
+ * Returns BOTH the signature-bound (timestamp, signature) key AND any caller-supplied
+ * delivery/nonce key so mutating an unsigned delivery header can never bypass replay
+ * protection for a signed timestamped request, while explicit delivery IDs still enforce
+ * cross-timestamp idempotency.
+ */
+export function buildGenericWebhookReplayKeys(
+    prefix: string,
+    targetId: string,
+    headers: Record<string, unknown>,
+): string[] {
+    const keys: string[] = [];
+    const ts = headerString(headers, 'x-yulor-timestamp');
+    const sigHeader = headerString(headers, 'x-yulor-signature') || headerString(headers, 'x-hub-signature-256');
+    if (ts && sigHeader) {
+        const digest = createHash('sha256').update(sigHeader.toLowerCase()).digest('hex');
+        keys.push(`${prefix}:${targetId}:ts:${ts}:${digest}`);
+    }
+    const delivery = headerString(headers, 'x-yulor-delivery')
+        || headerString(headers, 'x-yulor-nonce')
+        || headerString(headers, 'x-delivery-id');
+    if (delivery) {
+        const digest = createHash('sha256').update(delivery).digest('hex');
+        keys.push(`${prefix}:${targetId}:id:${digest}`);
+    }
+    return keys;
 }
 
 /**
@@ -460,19 +509,26 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
         return true;
     };
 
-    const claimWebhookReplayKey = (replayKey: string | null): boolean => {
-        if (!replayKey) return true;
-        const now = Date.now();
-        if (seenWebhookNonces.size > 2000) {
+    const nowFn = deps.now ?? (() => Date.now());
+    const claimWebhookReplayKeys = (replayKeys: readonly string[]): boolean => {
+        const uniqueKeys = [...new Set(replayKeys.filter((k) => Boolean(k)))];
+        if (uniqueKeys.length === 0) return true;
+        const now = nowFn();
+        if (seenWebhookNonces.size > 2000 || seenWebhookNonces.size + uniqueKeys.length > 10_000) {
             for (const [k, exp] of seenWebhookNonces) if (exp <= now) seenWebhookNonces.delete(k);
         }
-        const existingExp = seenWebhookNonces.get(replayKey);
-        if (existingExp && existingExp > now) return false;
-        if (seenWebhookNonces.size >= 10_000) {
-            const oldest = seenWebhookNonces.keys().next().value;
-            if (oldest !== undefined) seenWebhookNonces.delete(oldest);
+        // Check every key before claiming any so a rejected replay never burns an unrelated idempotency key.
+        let newCount = 0;
+        for (const key of uniqueKeys) {
+            const existingExp = seenWebhookNonces.get(key);
+            if (existingExp && existingExp > now) return false;
+            if (!seenWebhookNonces.has(key)) newCount += 1;
         }
-        seenWebhookNonces.set(replayKey, now + WEBHOOK_REPLAY_TTL_MS);
+        // Fail closed when full of unexpired replay keys rather than evicting live anti-replay entries early.
+        if (seenWebhookNonces.size + newCount > 10_000) return false;
+        for (const key of uniqueKeys) {
+            seenWebhookNonces.set(key, now + WEBHOOK_REPLAY_TTL_MS);
+        }
         return true;
     };
 
@@ -695,6 +751,7 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
                 secret: trigger.secret,
                 rawBody,
                 headers: req.headers as Record<string, unknown>,
+                nowMs: nowFn(),
             });
             if (!sigCheck.ok) {
                 return reply.code(401).send({ error: sigCheck.reason || 'Signature verification failed' });
@@ -702,18 +759,20 @@ export function registerBotTriggerRoutes(app: FastifyInstance, deps: BotTriggerR
 
             // Replay protection for signed timestamp/delivery webhooks
             const headersObj = req.headers as Record<string, unknown>;
-            let replayKey: string | null = null;
+            const replayKeys: string[] = [];
             if (trigger.provider === 'dingtalk') {
                 const ts = headerString(headersObj, 'timestamp');
                 const sign = headerString(headersObj, 'sign');
                 // DingTalk's HMAC covers only (timestamp, secret), not the request body, so the
                 // replay key must bind solely to (triggerId, ts, sign) to enforce strict single-use.
-                if (ts && sign) replayKey = `dt:${trigger.id}:${ts}:${sign}`;
+                if (ts && sign) replayKeys.push(`dt:${trigger.id}:${ts}:${sign}`);
             } else if (trigger.provider === 'github') {
                 const delivery = headerString(headersObj, 'x-github-delivery');
-                if (delivery) replayKey = `gh:${trigger.id}:${delivery}`;
+                if (delivery) replayKeys.push(`gh:${trigger.id}:${delivery}`);
+            } else if (trigger.provider === 'generic') {
+                replayKeys.push(...buildGenericWebhookReplayKeys('gen', trigger.id, headersObj));
             }
-            if (!claimWebhookReplayKey(replayKey)) {
+            if (!claimWebhookReplayKeys(replayKeys)) {
                 return reply.code(409).send({ error: 'Duplicate webhook delivery (replay rejected)' });
             }
 

@@ -3014,4 +3014,59 @@ describe('Pure-MIT Native Resource Hub (server + briefings + executive intellige
 
         await app.close();
     });
+
+    it('supports explicit and inferred topic projects and strips equals signs from audience labels', async () => {
+        const app = buildApp();
+        await app.inject({
+            method: 'PUT',
+            url: '/v1/lmc/resource-hub/admin/taxonomy',
+            headers: { authorization: 'Bearer web:admin1' },
+            payload: { projects: ['General', 'Overseas', 'Domestic'], types: ['Report', 'Dashboard', 'Tool', 'Link'] },
+        });
+        const htmlBase64 = Buffer.from('<!doctype html><html><body><h1>Demo</h1></body></html>').toString('base64');
+        const created = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/resources',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                kind: 'hosted_html',
+                name: 'Overseas Audit',
+                project: 'Overseas',
+                type: 'Report',
+                audiences: ['team=growth', '=SEO=', 'Product'],
+                filename: 'overseas.html',
+                htmlBase64,
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        const resObj = created.json().resource;
+        expect(resObj.audiences).toEqual(['team · growth', 'SEO', 'Product']);
+        expect(resObj.audiences.every((a: string) => !a.includes('='))).toBe(true);
+
+        // Topic without explicit project infers project from its visible items.
+        const topicInferred = await app.inject({
+            method: 'POST',
+            url: '/v1/lmc/resource-hub/topics',
+            headers: { authorization: 'Bearer web:alice' },
+            payload: {
+                name: 'Overseas Series',
+                note: 'Auto-inferred project',
+                items: [{ resourceId: resObj.id, day: '2026-12-31' }],
+            },
+        });
+        expect(topicInferred.statusCode).toBe(201);
+        expect(topicInferred.json().topic.project).toBe('Overseas');
+
+        // Explicit project update persists and can be updated cleanly.
+        const topicUpdated = await app.inject({
+            method: 'PATCH',
+            url: `/v1/lmc/resource-hub/topics/${topicInferred.json().topic.id}`,
+            headers: { authorization: 'Bearer web:alice' },
+            payload: { project: 'Domestic' },
+        });
+        expect(topicUpdated.statusCode).toBe(200);
+        expect(topicUpdated.json().topic.project).toBe('Domestic');
+
+        await app.close();
+    });
 });

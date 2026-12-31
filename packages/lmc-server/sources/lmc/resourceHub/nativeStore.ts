@@ -187,6 +187,7 @@ export type NativeTopicItem = z.infer<typeof TopicItemSchema>;
 const NativeTopicRecordSchema = z.object({
     id: z.string().regex(NATIVE_ID_RE),
     name: z.string().trim().min(1).max(80),
+    project: z.string().trim().min(1).max(60).optional(),
     note: z.string().max(400).default(''),
     leadResourceId: z.string().regex(NATIVE_ID_RE).optional(),
     items: z.array(TopicItemSchema).max(200).default([]),
@@ -332,6 +333,7 @@ export interface ClientNativeResource {
 export interface ClientNativeTopic {
     id: string;
     name: string;
+    project?: string;
     note: string;
     leadResourceId?: string;
     items: Array<{
@@ -549,6 +551,30 @@ function createEmptyState(): PersistedNativeResourceHubState {
         viewsByResource: {},
         commentsByResource: {},
     };
+}
+
+function normalizeAudienceLabel(raw: string, maxLen: number): string {
+    return raw
+        .replace(/\s*=\s*/g, ' · ')
+        .replace(/^[·\s]+|[·\s]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+function normalizeAudienceList(raw: unknown, maxItems: number, maxLen: number): string[] {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') continue;
+        const clean = normalizeAudienceLabel(item, maxLen);
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+        if (out.length >= maxItems) break;
+    }
+    return out;
 }
 
 function normalizeStringList(raw: unknown, maxItems: number, maxLen: number, fallback: readonly string[]): string[] {
@@ -1203,9 +1229,21 @@ function presentTopicsForViewer(
         const leadVisible = topic.leadResourceId && visibleResourceIds.has(topic.leadResourceId)
             ? topic.leadResourceId
             : undefined;
+        let inferredProject = topic.project?.trim() || undefined;
+        if (!inferredProject && visibleItems.length > 0) {
+            const itemProjects = new Set<string>();
+            for (const vi of visibleItems) {
+                const res = state.resources.find((r) => r.id === vi.resourceId);
+                if (res?.project?.trim()) itemProjects.add(res.project.trim());
+            }
+            if (itemProjects.size === 1) {
+                inferredProject = [...itemProjects][0];
+            }
+        }
         out.push({
             id: topic.id,
             name: topic.name,
+            ...(inferredProject ? { project: inferredProject } : {}),
             note: topic.note,
             ...(leadVisible ? { leadResourceId: leadVisible } : {}),
             items: visibleItems,
@@ -1853,7 +1891,7 @@ export const nativeResourceHubStore = {
                 type: target.type,
                 description: target.description,
                 ownerName: target.ownerName || current.ownerName,
-                audiences: [...target.audiences],
+                audiences: normalizeAudienceList(target.audiences, 12, 40),
                 url: (current.hosted || current.kind === 'hosted_bundle') ? current.url : (target.url || current.url),
                 ...(current.hosted && target.assetFile ? {
                     assetFile: target.assetFile,
@@ -2204,7 +2242,7 @@ export const nativeResourceHubStore = {
                 ...(input.provenance?.trim() ? { provenance: input.provenance.trim().slice(0, 240) } : {}),
                 ...(input.sentAt?.trim() ? { sentAt: input.sentAt.trim().slice(0, 40) } : {}),
                 ownerName: (input.ownerName?.trim() || actor.displayName).slice(0, 80),
-                audiences: normalizeStringList(input.audiences, 12, 40, []),
+                audiences: normalizeAudienceList(input.audiences, 12, 40),
                 url: normalizedUrl,
                 ...(cleanRepoUrl ? { repoUrl: cleanRepoUrl } : {}),
                 hosted,
@@ -2448,7 +2486,7 @@ export const nativeResourceHubStore = {
                 type: nextType.slice(0, 60),
                 ...(patch.description !== undefined ? { description: patch.description.trim().slice(0, 400) } : {}),
                 ...(patch.ownerName !== undefined ? { ownerName: patch.ownerName.trim().slice(0, 80) } : {}),
-                ...(patch.audiences !== undefined ? { audiences: normalizeStringList(patch.audiences, 12, 40, []) } : {}),
+                ...(patch.audiences !== undefined ? { audiences: normalizeAudienceList(patch.audiences, 12, 40) } : {}),
                 url: nextUrl,
                 ...(current.hosted && patch.assetFile ? {
                     assetFile: patch.assetFile,
@@ -3138,7 +3176,7 @@ export const nativeResourceHubStore = {
     },
 
     createTopic(
-        input: { name: string; note?: string; items?: Array<{ resourceId: string; day?: string; stage?: string }> },
+        input: { name: string; project?: string | null; note?: string; items?: Array<{ resourceId: string; day?: string; stage?: string }> },
         actor: NativeViewerContext & { displayName: string },
         nowMs: number,
     ): ClientNativeTopic {
@@ -3148,6 +3186,7 @@ export const nativeResourceHubStore = {
             }
             const name = input.name.trim().slice(0, 80);
             if (!name) throw new AccessError(400, 'invalid_topic_name', '专题名称不能为空');
+            const explicitProject = typeof input.project === 'string' ? input.project.trim().slice(0, 60) : '';
             const gIds = viewerGroupIds(draft, actor.accountId);
             const items: NativeTopicItem[] = [];
             const seen = new Set<string>();
@@ -3167,9 +3206,11 @@ export const nativeResourceHubStore = {
                     addedAt: nowMs,
                 });
             }
+            // Only persist explicitly chosen projects; implicit single-project inference is computed per viewer in presentTopicsForViewer.
             const topic: NativeTopicRecord = {
                 id: makeNativeTopicId(),
                 name,
+                ...(explicitProject ? { project: explicitProject } : {}),
                 note: (input.note ?? '').trim().slice(0, 400),
                 items,
                 createdBy: actor.accountId,
@@ -3186,7 +3227,7 @@ export const nativeResourceHubStore = {
 
     updateTopic(
         topicId: string,
-        patch: { name?: string; note?: string; leadResourceId?: string | null },
+        patch: { name?: string; project?: string | null; note?: string; leadResourceId?: string | null },
         actor: NativeViewerContext,
         nowMs: number,
     ): ClientNativeTopic {
@@ -3200,6 +3241,11 @@ export const nativeResourceHubStore = {
                 const clean = patch.name.trim().slice(0, 80);
                 if (!clean) throw new AccessError(400, 'invalid_topic_name', '专题名称不能为空');
                 topic.name = clean;
+            }
+            if (patch.project !== undefined) {
+                const cleanProj = typeof patch.project === 'string' ? patch.project.trim().slice(0, 60) : '';
+                if (!cleanProj) delete topic.project;
+                else topic.project = cleanProj;
             }
             if (patch.note !== undefined) {
                 topic.note = patch.note.trim().slice(0, 400);
@@ -3420,6 +3466,7 @@ export const nativeResourceHubStore = {
             return presentTopicsForViewer(draft, actor, visibleIds).find((t) => t.id === topic.id) ?? {
                 id: topic.id,
                 name: topic.name,
+                ...(topic.project ? { project: topic.project } : {}),
                 note: topic.note,
                 items: [],
                 createdBy: topic.createdBy,
@@ -3435,7 +3482,7 @@ export const nativeResourceHubStore = {
 
     setFollowedAudiences(viewer: NativeViewerContext, audiences: string[]): string[] {
         const { result } = commitState((draft) => {
-            const cleaned = normalizeStringList(audiences, NATIVE_MAX_FOLLOWED_AUDIENCES, 40, []);
+            const cleaned = normalizeAudienceList(audiences, NATIVE_MAX_FOLLOWED_AUDIENCES, 40);
             if (cleaned.length > 0) {
                 draft.followedAudiencesByAccount[viewer.accountId] = cleaned;
             } else {
@@ -3466,7 +3513,7 @@ export const nativeResourceHubStore = {
         const nextProject = input.project !== undefined ? input.project.trim() : undefined;
         const nextType = input.type !== undefined ? input.type.trim() : undefined;
         const nextAudiences = input.audiences !== undefined
-            ? normalizeStringList(input.audiences, 12, 40, [])
+            ? normalizeAudienceList(input.audiences, 12, 40)
             : undefined;
 
         const { result, state: committed } = commitState((draft) => {

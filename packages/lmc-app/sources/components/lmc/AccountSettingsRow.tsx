@@ -142,6 +142,7 @@ export const AccountSettingsRow = React.memo(({ onNavigate, menuCardRef, menuPan
     return (
         <Pressable
             testID="account-settings-row-trigger"
+            {...(Platform.OS === 'web' ? { dataSet: { accountMenuTrigger: 'true' } } : {})}
             interaction="control"
             accessibilityRole="button"
             accessibilityLabel={rowA11yLabel}

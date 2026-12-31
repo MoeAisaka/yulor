@@ -388,8 +388,12 @@ function readTypedText(payload: Record<string, unknown>): { typed: string; unsup
         return { typed: typeof content === 'string' ? content.trim() : '', unsupported: false };
     }
     if (msgtype === 'richText') {
-        const runs = (payload.content as { richText?: unknown } | null | undefined)?.richText;
-        if (!Array.isArray(runs)) return { typed: '', unsupported: false };
+        const runs = Array.isArray((payload.content as { richText?: unknown } | null | undefined)?.richText)
+            ? (payload.content as { richText: unknown[] }).richText
+            : Array.isArray(payload.richText)
+                ? payload.richText
+                : null;
+        if (!runs) return { typed: '', unsupported: false };
         const typed = runs
             .map((run) => (run && typeof run === 'object' && typeof (run as { text?: unknown }).text === 'string' ? (run as { text: string }).text : ''))
             .join('')
@@ -1766,8 +1770,13 @@ export function createDingtalkBotBridge(deps: {
                     if (!deps.backend.postAttachments) throw new AccessError(503, 'attachments_unavailable', '当前暂时无法接收附件，请稍后再试。');
                     await deps.backend.postAttachments({ accountId: sender.accountId, sessionId, files: downloaded.files });
                     attachmentNote = `[随本条消息上传了 ${downloaded.files.length} 个附件：${downloaded.files.map((file) => file.name).join('、')}]`;
+                    if (mediaNote) {
+                        attachmentNote += `\n[另有部分附件未从钉钉获取成功：${mediaNote}]`;
+                    }
                 } else if (!text) {
                     throw new AccessError(422, 'attachments_unavailable', `附件没有接收成功${mediaNote ? `：${mediaNote}` : ''}。`);
+                } else {
+                    attachmentNote = `[注意：用户随本条消息附带了 ${media.length} 个图片或文件，但钉钉侧附件下载暂未成功${mediaNote ? `（${mediaNote}）` : ''}；请明确告知用户图片/附件未能读取，建议重发或通过 Yulor 网页端上传]`;
                 }
             }
             const turnText = text || BOT_MEDIA_ONLY_TEXT;

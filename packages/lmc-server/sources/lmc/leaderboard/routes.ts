@@ -6,6 +6,7 @@ import { parseRuntimeScope } from '../access/runtimeScope';
 import { getFleetLiveConcurrencySnapshot, queryAccountRollingTrafficRange, queryFleetTrafficRange } from '../access/userTelemetry';
 import { feedbackStore } from '../feedback/store';
 import { honorStore, resolveHonorTzOffsetMinutes } from '../honors/store';
+import { teamLiaisonStore } from '../liaison/store';
 import { invocationStore } from '../marketplace/invocations';
 import { marketplaceStore } from '../marketplace/store';
 import {
@@ -15,6 +16,7 @@ import {
     resolveLeaderboardWindow,
     resolveNextWeeklySettlementMs,
     type LeaderboardBoard,
+    type LeaderboardDingtalkAuditEvent,
     type LeaderboardMember,
     type LeaderboardUsageEvent,
     type LeaderboardWindow,
@@ -35,6 +37,8 @@ export interface LeaderboardRouteDeps {
     listMembers: () => Promise<LeaderboardMember[]>;
     /** One event per recorded request inside the window, for any account. */
     loadUsageEvents: (window: LeaderboardWindow) => Promise<LeaderboardUsageEvent[]>;
+    /** Explicit human-initiated DingTalk share & active DM audit events (excludes background Agent auto-pushes). */
+    loadDingtalkAuditEvents?: (window: LeaderboardWindow) => Promise<LeaderboardDingtalkAuditEvent[]>;
     now?: () => number;
 }
 
@@ -160,7 +164,11 @@ export function registerLeaderboardRoutes(
                         sinceMs: Math.min(window.sinceMs - spanMs, todayStart - (HISTORY_LOOKBACK_DAYS - 1) * DAY_MS),
                         untilMs: window.untilMs,
                     };
-                const [allMembers, localUsageEvents] = await Promise.all([deps.listMembers(), deps.loadUsageEvents(historyWindow)]);
+                const [allMembers, localUsageEvents, dingtalkAuditEvents] = await Promise.all([
+                    deps.listMembers(),
+                    deps.loadUsageEvents(historyWindow),
+                    deps.loadDingtalkAuditEvents ? deps.loadDingtalkAuditEvents(historyWindow).catch(() => []) : Promise.resolve<LeaderboardDingtalkAuditEvent[]>([]),
+                ]);
                 const members = filterRankedMembers(allMembers, excludeAdmins);
                 const externalUsageEvents = externalUsageStore.listEvents(historyWindow);
                 const usageEvents = externalUsageEvents.length > 0
@@ -177,6 +185,12 @@ export function registerLeaderboardRoutes(
                 } catch {
                     // Fail safe on read-only board view if feedback file is unreadable.
                 }
+                let liaisonItems: ReturnType<typeof teamLiaisonStore.listAllRequests> = [];
+                try {
+                    liaisonItems = teamLiaisonStore.listAllRequests();
+                } catch {
+                    // Fail safe on read-only board view if liaison store is unreadable.
+                }
                 const built = buildLeaderboardBoard({
                     period,
                     tzOffsetMinutes,
@@ -185,6 +199,8 @@ export function registerLeaderboardRoutes(
                     usageEvents,
                     communityItems: marketplaceStore.listCommunityContributions(),
                     feedbackItems,
+                    liaisonItems,
+                    dingtalkAuditEvents,
                     invocations: invocationStore.summarize({
                         ...(window.sinceMs !== null ? { sinceMs: window.sinceMs } : {}),
                         untilMs: window.untilMs,

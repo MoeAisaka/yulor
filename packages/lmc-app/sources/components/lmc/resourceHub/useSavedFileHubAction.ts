@@ -2,6 +2,9 @@ export interface SavedFileHubAction {
     published: boolean;
     label: string;
     open: () => void;
+    resourceUrl?: string;
+    openInHub?: () => void;
+    copyHubLink?: () => void;
 }
 
 // Publishing exists on Web only.

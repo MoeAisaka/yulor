@@ -407,5 +407,22 @@ describe('session collaboration aggregation', () => {
             specialistSessionId: null,
             canOpenSession: false,
         });
+
+        // Live real-name map overrides stale stored colleague displayName
+        const hydratedView = buildSessionCollaborationView({
+            sessionId: 'sess-main',
+            viewerAccountId: 'acct-alice',
+            viewerRole: 'member',
+            specialistsById: new Map(),
+            runsForSession: [],
+            liaisonRequestsForSession: [liaison],
+            displayNamesByAccountId: new Map([['acct-bob', '李明']]),
+            avatarUrlsByAccountId: new Map([['acct-bob', 'https://cdn.example.test/liming.png']]),
+        });
+        expect(hydratedView.colleagues[0]).toMatchObject({
+            accountId: 'acct-bob',
+            displayName: '李明',
+            avatarUrl: 'https://cdn.example.test/liming.png',
+        });
     });
 });

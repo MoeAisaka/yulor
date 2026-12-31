@@ -78,6 +78,9 @@ export interface EcosystemScoreInput {
     plazaPostsCount?: number;
     plazaFeaturedCount?: number;
     plazaLikes?: number;
+    liaisonCount?: number;
+    dingtalkShareCount?: number;
+    dingtalkActiveMsgCount?: number;
 }
 export interface EcosystemScoreParts {
     published: number;
@@ -87,6 +90,7 @@ export interface EcosystemScoreParts {
     likes: number;
     feedback?: number;
     plaza?: number;
+    collaboration?: number;
 }
 
 export interface LeaderboardInputs {

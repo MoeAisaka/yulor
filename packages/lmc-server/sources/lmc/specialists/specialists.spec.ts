@@ -1146,4 +1146,178 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         expect(engListAfter.json().specialists.some((s: any) => s.id === spec.id && s.accessScope === 'public')).toBe(true);
     });
+
+    it('verifies generic webhook X-Yulor-Timestamp (±5m) + X-Yulor-Delivery replay dedup while preserving legacy raw-body HMAC', async () => {
+        const created = await createSampleSpecialist({
+            name: '回放防护专员',
+            triggers: {
+                manualEnabled: true,
+                schedule: null,
+                webhook: {
+                    enabled: true,
+                    provider: 'generic',
+                    promptTemplate: '收到摘要：{{title}}',
+                },
+            },
+        });
+        expect(created.statusCode).toBe(201);
+        const specId = created.json().specialist.id as string;
+        const secret = created.json().webhookSecret as string;
+        const rawBody = JSON.stringify({ title: 'Queue digest #1', event: 'queue.summary' });
+        const tsSec = String(Math.floor(nowMs / 1000));
+        const tsMs = String(nowMs);
+        const sign = (payload: string) => `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}`;
+
+        // 1) Malformed 11-digit timestamp -> 401
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': `${tsSec}0`,
+                'x-yulor-signature': sign(`${tsSec}0.${rawBody}`),
+            },
+            payload: rawBody,
+        })).statusCode).toBe(401);
+
+        // 2) Expired timestamp (>5m) -> 401
+        const oldTs = String(Math.floor((nowMs - 6 * 60_000) / 1000));
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': oldTs,
+                'x-yulor-signature': sign(`${oldTs}.${rawBody}`),
+            },
+            payload: rawBody,
+        })).statusCode).toBe(401);
+
+        // 3) Timestamped request missing HMAC -> 401 (cannot fall back to static secret)
+        expect((await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsSec,
+                'x-webhook-secret': secret,
+            },
+            payload: rawBody,
+        })).statusCode).toBe(401);
+
+        // 4) Valid 10-digit timestamp + HMAC succeeds, and replaying with uppercase hex fails 409
+        const validSig = sign(`${tsSec}.${rawBody}`);
+        const okSec = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsSec,
+                'x-yulor-signature': validSig,
+            },
+            payload: rawBody,
+        });
+        expect(okSec.statusCode).toBe(202);
+
+        const replayCaseVariant = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsSec,
+                'x-yulor-signature': `sha256=${validSig.slice(7).toUpperCase()}`,
+            },
+            payload: rawBody,
+        });
+        expect(replayCaseVariant.statusCode).toBe(409);
+
+        // 5) Valid 13-digit ms timestamp + X-Yulor-Delivery succeeds; BOTH mutating the unsigned
+        // delivery header on the same signed request AND reusing the delivery ID on a fresh
+        // timestamped request must be rejected with 409, without burning the mutated delivery ID.
+        const deliverySig = sign(`${tsMs}.${rawBody}`);
+        const okDelivery = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsMs,
+                'x-yulor-delivery': 'dlv-20261231-001',
+                'x-yulor-signature': deliverySig,
+            },
+            payload: rawBody,
+        });
+        expect(okDelivery.statusCode).toBe(202);
+
+        const replayMutatedDelivery = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsMs,
+                'x-yulor-delivery': 'dlv-20261231-mutated',
+                'x-yulor-signature': deliverySig,
+            },
+            payload: rawBody,
+        });
+        expect(replayMutatedDelivery.statusCode).toBe(409);
+
+        const replayDroppedDelivery = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': tsMs,
+                'x-yulor-signature': deliverySig,
+            },
+            payload: rawBody,
+        });
+        expect(replayDroppedDelivery.statusCode).toBe(409);
+
+        const dupDelivery = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': String(nowMs + 1000),
+                'x-yulor-delivery': 'dlv-20261231-001',
+                'x-yulor-signature': sign(`${nowMs + 1000}.${rawBody}`),
+            },
+            payload: rawBody,
+        });
+        expect(dupDelivery.statusCode).toBe(409);
+
+        // Atomic check: rejected replayMutatedDelivery must NOT have consumed 'dlv-20261231-mutated'
+        const freshAfterAtomicReject = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-timestamp': String(nowMs + 2000),
+                'x-yulor-delivery': 'dlv-20261231-mutated',
+                'x-yulor-signature': sign(`${nowMs + 2000}.${rawBody}`),
+            },
+            payload: rawBody,
+        });
+        expect(freshAfterAtomicReject.statusCode).toBe(202);
+
+        // Free one active concurrency slot before verifying legacy raw-body HMAC compatibility
+        const cancelFirst = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/runs/${okSec.json().runId}/cancel`,
+            headers: { authorization: 'Bearer admin-web' },
+        });
+        expect(cancelFirst.statusCode).toBe(200);
+
+        // 6) Legacy raw-body HMAC without timestamp remains backwards-compatible
+        const legacyOk = await app.inject({
+            method: 'POST',
+            url: `/v1/lmc/specialists/hooks/${specId}`,
+            headers: {
+                'content-type': 'application/json',
+                'x-yulor-signature': sign(rawBody),
+            },
+            payload: rawBody,
+        });
+        expect(legacyOk.statusCode).toBe(202);
+    });
 });
