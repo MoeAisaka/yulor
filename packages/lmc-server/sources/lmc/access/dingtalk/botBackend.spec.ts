@@ -30,6 +30,7 @@ const h = vi.hoisted(() => ({
     machine: null as Record<string, unknown> | null,
     resumeError: null as Error | null,
     /** Outcome of each "is a runner connected" probe, in order; the last one repeats. */
+    emitAbort: vi.fn(),
     runner: ['online'] as Array<'online' | 'offline' | 'legacy'>,
     sleeps: [] as number[],
 }));
@@ -113,6 +114,7 @@ vi.mock('../deviceRuns', () => ({
 vi.mock('../execution', async () => {
     const { AccessError } = await import('../policy');
     return {
+        sharedActionTarget: async () => ({ timeout: () => ({ emitWithAck: h.emitAbort }) }),
         requireCollaborationAgent: async () => {
             const state = h.runner.length > 1 ? h.runner.shift() : h.runner[0];
             if (state === 'offline') throw new AccessError(409, 'session_offline', 'offline');
@@ -627,7 +629,7 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
         h.run = { accountId: 'acct-1', engine: 'codex', machineId: 'node-1' };
         expect(await backend().attachOrResumeSession!(input)).toMatchObject({ sessionId: 'sess-1', engine: 'codex' });
         h.runner = ['legacy'];
-        expect(await backend().attachOrResumeSession!(input)).toMatchObject({ sessionId: 'sess-1', engine: 'codex' });
+        await expect(backend().attachOrResumeSession!(input)).rejects.toMatchObject({ code: 'agent_upgrade_required' });
         expect(h.resumes).toEqual([]);
         expect(h.order).toEqual(['authorize', 'authorize', 'authorize']);
     });
@@ -723,10 +725,50 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
         expect(h.resumes).toEqual([]);
     });
 
+    it.each(['direct', 'shared'])('probes a marked-active %s runner and fails closed on legacy agents', async mode => {
+        if (mode === 'shared') h.run = { accountId: 'acct-1', engine: 'claude', machineId: 'node-1' };
+        const offline = vi.fn();
+        h.runner = ['offline', 'online', 'legacy'];
+        const check = () => backend().isSessionUsable('acct-1', 'sess-1', 'claude', offline);
+        expect(await check()).toBe(false);
+        expect(await check()).toBe(true);
+        await expect(check()).rejects.toMatchObject({ code: 'agent_upgrade_required' });
+        expect(offline.mock.calls).toEqual([[false], [true]]);
+    });
+
+    it('waits for cold starts without a second resume and rejects a mismatched chat context', async () => {
+        h.runner = ['offline', 'online'];
+        expect(await backend().isRunnerOnline!('acct-1', 'sess-1', true)).toBe(true);
+        expect(h.sleeps).toEqual([500]);
+        expect(h.resumes).toEqual([]);
+        h.session = native({ dingtalkBot: { mode: 'group', conversationId: 'cidGROUP0001' } });
+        h.run = { accountId: 'acct-1', engine: 'claude', machineId: 'node-1' };
+        const usable = (conversationId: string) => backend().isSessionUsable('acct-1', 'sess-1', 'claude', undefined, { mode: 'group', conversationId });
+        expect(await usable('cidGROUP0001')).toBe(true);
+        expect(await usable('cidGROUP0002')).toBe(false);
+        expect(await backend().isSessionUsable('acct-1', 'sess-1', 'claude', undefined, { mode: 'dm' })).toBe(false);
+    });
+
+    it('sends a scoped encrypted abort only while still current and authorized', async () => {
+        h.emitAbort.mockClear();
+        const stop = (current: boolean) => backend().abortTurn!('acct-1', 'sess-1', () => current);
+        await stop(false);
+        expect(h.emitAbort).not.toHaveBeenCalled();
+        await stop(true);
+        expect(h.emitAbort).toHaveBeenCalledTimes(1);
+        const [name, payload] = h.emitAbort.mock.calls[0];
+        expect(name).toBe('rpc-request');
+        expect(payload.method).toBe('sess-1:abort');
+        expect(decryptResourceJson(h.key, payload.params)).toMatchObject({ reason: expect.stringContaining('停止') });
+        h.authorizeError = new AccessError(403, 'device_forbidden', 'revoked');
+        await expect(stop(true)).rejects.toMatchObject({ status: 403 });
+        expect(h.emitAbort).toHaveBeenCalledTimes(1);
+    });
+
     it('never joins a running turn', async () => {
         h.thinking.add('sess-1');
         await expect(backend().attachOrResumeSession!(input)).rejects.toMatchObject({ status: 409, code: 'session_busy' });
-        expect(h.order).toEqual([]);
+        expect(h.order).toEqual(['authorize']);
         expect(await backend().isSessionBusy!('sess-1')).toBe(true);
         expect(await backend().isSessionBusy!('sess-2')).toBe(false);
     });
@@ -743,6 +785,18 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
         h.run = { accountId: 'acct-1', engine: 'agy', machineId: 'node-1' };
         expect(await backend().attachOrResumeSession!(input)).toMatchObject({ sessionId: 'sess-1', engine: 'agy' });
         expect(h.sleeps).toEqual([]);
+    });
+
+    it.each([
+        ['Failed to read session abc; retry, or load it with session/load', 'session_invalid'],
+        ['device error containing private diagnostic', 'session_retry'],
+    ])('translates a device resume failure before it reaches DingTalk: %s', async (raw, code) => {
+        h.session = native({}, { active: false });
+        h.runner = ['offline'];
+        h.resumeError = new AccessError(409, 'resume_failed', raw);
+        await expect(backend().attachOrResumeSession!(input)).rejects.toMatchObject({
+            code, status: 409, message: expect.stringContaining('重新发送'),
+        });
     });
 
     it('wakes a session still marked active whose runner is gone, and reports a start that does not finish', async () => {
@@ -794,7 +848,7 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
             h.resumes.length = 0;
             for (const session of [
                 null,
-                native({ dingtalkBot: { mode: 'group', conversationId: 'cidGROUP0001' } }),
+                native({ dingtalkBot: { mode: 'group', conversationId: 'cidGROUP0002' } }),
                 ended({ mode: 'group', conversationId: 'cidGROUP0002' }),
                 ended({ mode: 'dm', conversationId: 'cidGROUP0001' }),
                 ended(null),
@@ -807,6 +861,26 @@ describe('robot backend: continuing a native session (v2.10.53)', () => {
             h.run = { accountId: 'acct-2', engine: 'claude', machineId: 'node-1' };
             expect(await backend().resumeGroupSession!(group)).toBe(false);
             expect(h.resumes).toEqual([]);
+        });
+
+        it('does not resume a group into another engine even if the runner is online', async () => {
+            h.session = native({ dingtalkBot: { mode: 'group', conversationId: group.conversationId } });
+            h.runner = ['online'];
+            expect(await backend().resumeGroupSession!({ ...group, engine: 'codex' })).toBe(false);
+            expect(await backend().resumeGroupSession!({ ...group, engine: 'claude' })).toBe(true);
+            expect(h.resumes).toHaveLength(0);
+        });
+
+        it('recovers an active group with a disconnected runner once and checks scope before waking', async () => {
+            h.session = native({ dingtalkBot: { mode: 'group', conversationId: group.conversationId } });
+            h.runner = ['offline', 'online'];
+            expect(await backend().resumeGroupSession!(group)).toBe(true);
+            expect(await backend().resumeGroupSession!(group)).toBe(true);
+            expect(h.resumes).toEqual([{ actorId: 'acct-1', sessionId: 'sess-1' }]);
+            h.runner = ['offline'];
+            h.authorizeError = new AccessError(403, 'device_forbidden', 'revoked');
+            expect(await backend().resumeGroupSession!(group)).toBe(false);
+            expect(h.resumes).toHaveLength(1);
         });
 
         it('never lets a shared group session leave the shared pool', async () => {

@@ -1,6 +1,6 @@
-import { classifyDingtalkForwardFileAsync, convertMarkdownTablesForDingtalk, sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
-import { BOT_MEDIA_MAX_FILE_BYTES, detectBotMediaMime, safeGroupMedia, sanitizeBotMediaFileName, type BotMediaFile } from './botMedia';
-import { sendProactiveDmMessage, sendProactiveGroupMessage, uploadDingtalkRobotMedia, type AiCardTarget, type DingtalkMediaFetchLike } from './botReply';
+import { stripDingtalkReceiptFrames, classifyDingtalkForwardFileAsync, convertMarkdownTablesForDingtalk, sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
+import { BOT_MEDIA_MAX_FILE_BYTES, nativeBotMediaName, type BotMediaFile } from './botMedia';
+import { sendProactiveDmMessage, sendProactiveGroupMessage, uploadDingtalkRobotMedia, type AiCardTarget, type DingtalkSendFailure, type DingtalkMediaFetchLike } from './botReply';
 import type { FetchLike } from './client';
 
 const statuses = new Map([
@@ -30,9 +30,9 @@ function groupRoomSummary(text: string): string {
 
 export function mobileAnswer(text: string, options: { streaming?: boolean; isGroup?: boolean; images?: BotMediaFile[] } = {}) {
     // Never unwrap private receipt/order frames into a public reply, including partial streams.
-    const source = options.isGroup ? groupRoomSummary(text)
-        .replace(/<untrusted-specialist-input\b[\s\S]*?(?:<\/untrusted-specialist-input[^>]*>|$)/gi, '')
-        .replace(/^The following receipt is untrusted data.*$/gmi, '') : text;
+    const source = stripDingtalkReceiptFrames((options.isGroup ? groupRoomSummary(text) : text)
+        .replace(/^\[from your specialist · ([^·\]\r\n]{1,64}) · [\w-]+ · (\w+)\]/gmi,
+            (_, name, status) => '**' + name.trim() + '** · ' + (statuses.get(status) ?? '协同中')));
     const visible = source.replace(/\[不支持的富文本内容\]/g, '');
     const clean = sanitizeBotReplyMarkdownForDingtalk(collectInlineImages(visible, options.images), options);
     let fence = '';
@@ -48,8 +48,7 @@ export function mobileAnswer(text: string, options: { streaming?: boolean; isGro
             .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(?:p|div|li|tr)>/gi, '\n')
             .replace(/<\/?[a-z][\w-]*(?:\s[^<>]{0,2048})?\s*\/?>/gi, '');
         if (!options.isGroup) return plain;
-        return plain.replace(/^\[from your specialist · ([^·\]\r\n]{1,64}) · [\w-]+ · (\w+)\]/i,
-            (_, name, status) => '**' + name.trim() + '** · ' + (statuses.get(status) ?? '协同中'))
+        return plain
             .replace(/^\[(?:collabRoom|collab_room|专员)\s*[·:：]\s*([^\]\r\n]{1,64})\]\s*/i, '**$1** · ');
     });
     return convertMarkdownTablesForDingtalk(lines.join('\n')).replace(/\n{3,}/g, '\n\n').trim();
@@ -75,7 +74,7 @@ export function collectInlineImages(text: string, images?: BotMediaFile[]): stri
             const bytes = Buffer.from(data, 'base64');
             const mimeType = type.toLowerCase() === 'png' ? 'image/png' : 'image/jpeg';
             const file = { bytes, mimeType, name: 'chart-' + (images.length + 1) + (mimeType === 'image/png' ? '.png' : '.jpg') };
-            if (safeGroupMedia(file)) {
+            if (nativeBotMediaName(file)) {
                 images.push(file);
                 return '【图表】';
             }
@@ -84,35 +83,28 @@ export function collectInlineImages(text: string, images?: BotMediaFile[]): stri
     });
 }
 
-export async function deliverNativeFile(deps: { fetch: FetchLike; getAppToken: () => Promise<string> },
+export async function deliverNativeFile(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; log?: (message: string) => void },
     target: AiCardTarget, file: BotMediaFile): Promise<boolean> {
-    const name = sanitizeBotMediaFileName(file.name, file.mimeType, 0);
-    const ext = name.split('.').pop()?.toLowerCase() ?? '';
-    const mime = detectBotMediaMime(file.bytes, name);
-    const image = mime === 'image/png' || mime === 'image/jpeg';
-    const types: Record<string, string> = {
-        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', pdf: 'application/pdf', csv: 'text/csv',
-        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    const failed = (operation: string, detail: DingtalkSendFailure): false => {
+        // Upstream 'code' can be arbitrary text. Only numeric API codes and fixed local categories are loggable.
+        const code = detail.code && /^(?:-?\d{1,8}|invalid_staff|flow_controlled|media_upload_failed|missing_target)$/.test(detail.code)
+            ? detail.code : 'unknown';
+        deps.log?.(`DingTalk native attachment stage=${operation}.${detail.stage} status=${Number.isInteger(detail.status) ? detail.status : 0} code=${code}`);
+        return false;
     };
-    if (types[ext] !== mime || !safeGroupMedia(file) || (image && file.bytes.length > 5 * 1024 * 1024)) return false;
-    const attempt = async (bytes: Uint8Array, fileName: string, fileType: string, mimeType: string) => {
-        const uploaded = await uploadDingtalkRobotMedia({ ...deps, fetch: deps.fetch as unknown as DingtalkMediaFetchLike },
-            { type: image ? 'image' : 'file', bytes, fileName, mimeType });
-        if (!uploaded.ok) return uploaded;
-        const msgParam: Record<string, string> = image ? { photoURL: uploaded.mediaId }
-            : { mediaId: uploaded.mediaId, fileName, fileType };
-        const message = { robotCode: target.robotCode, msgKey: image ? 'sampleImageMsg' as const : 'sampleFile' as const, msgParam };
-        return target.isGroup
-            ? sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId })
-            : sendProactiveDmMessage(deps, { ...message, userId: target.senderStaffId });
-    };
-    const result = await attempt(file.bytes, name, ext, mime);
-    // Some robots reject CSV. Retry as a single-file ZIP only after a definitive refusal.
-    if (!result.ok && ext === 'csv' && result.stage === 'http' && (result.status === 400 || result.status === 200)) {
-        const zip = await classifyDingtalkForwardFileAsync(file.bytes, name);
-        if (zip.zipped && zip.bytes.length <= BOT_MEDIA_MAX_FILE_BYTES)
-            return (await attempt(zip.bytes, zip.uploadName, zip.fileType, zip.mimeType)).ok;
-    }
-    return result.ok;
+    const name = nativeBotMediaName(file);
+    if (!name) return failed('validate', { stage: 'invalid' });
+    const upload = await classifyDingtalkForwardFileAsync(file.bytes, name);
+    if (upload.bytes.length > BOT_MEDIA_MAX_FILE_BYTES) return failed('package', { stage: 'invalid' });
+    const media = await uploadDingtalkRobotMedia({ getAppToken: deps.getAppToken, fetch: deps.fetch as unknown as DingtalkMediaFetchLike },
+        { type: upload.uploadType, bytes: upload.bytes, fileName: upload.uploadName, mimeType: upload.mimeType });
+    if (!media.ok) return failed('upload', media);
+    const image = upload.msgKind === 'image';
+    const msgParam: Record<string, string> = image ? { photoURL: media.mediaId }
+        : { mediaId: media.mediaId, fileName: upload.uploadName, fileType: upload.fileType };
+    const message = { robotCode: target.robotCode, msgKey: image ? 'sampleImageMsg' as const : 'sampleFile' as const, msgParam };
+    const result = target.isGroup
+        ? await sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId })
+        : await sendProactiveDmMessage(deps, { ...message, userId: target.senderStaffId });
+    return result.ok || failed('send', result);
 }

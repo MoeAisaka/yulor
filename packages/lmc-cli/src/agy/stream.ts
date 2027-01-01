@@ -132,7 +132,21 @@ export function formatAgyTurnError(rawError: string | null | undefined, fallback
  * Format an Antigravity status error line for chat output without duplicating
  * the leading `Antigravity` brand prefix (e.g. `Antigravity: Antigravity did not...`).
  */
-export function formatAgyStatusMessageText(detail: string): string {
+export function formatAgyStatusMessageText(detail: string, dingTalk = false): string {
+  // Keep provider diagnostics for the retry/usage classifiers. The chat
+  // receives only a fixed notice, never an upstream response or identifier.
+  if (dingTalk) {
+    if (/conversation not found|session not found|failed to read session|load it with session\/load/i.test(detail)) {
+      return '\n原会话已无法继续，请重新发送刚才的消息。\n';
+    }
+    if (isTransientAgyAuthError(detail) || isAgyAcpAuthRequiredError(detail) || /authentication required|oauth token expired/i.test(detail)) {
+      return '\n模型登录状态已失效，请重新登录后重试。\n';
+    }
+    if (/quota|rate[ -]?limit|resource_exhausted|\b429\b/i.test(detail)) return '\n模型额度不足或请求过于频繁，请稍后重试。\n';
+    if (isAgyUnknownModelIdError(detail)) return '\n当前模型不可用，请切换模型后重试。\n';
+    if (isTransientAgyStreamError(detail) || /timed? out|timeout|connection reset/i.test(detail)) return '\n模型连接中断或超时，请稍后重试。\n';
+    return '\n本轮暂时无法完成，请稍后重新发送刚才的消息。\n';
+  }
   const trimmed = detail.trim();
   if (!trimmed) {
     return `\n${GENERIC_AGY_RESULT_ERROR}\n`;

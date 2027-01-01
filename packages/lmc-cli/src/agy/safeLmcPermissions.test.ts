@@ -8,6 +8,7 @@ import {
     isSafeChangeTitlePermissionRequest,
     isSpecialistAuthorizedPermissionRequest,
     isSafeReadonlyLmcPermissionRequest,
+    isSessionLmcPermissionRequest,
 } from './AgyAcpSession';
 
 describe('isSafeReadonlyLmcPermissionRequest', () => {
@@ -54,6 +55,28 @@ describe('isSafeReadonlyLmcPermissionRequest', () => {
                 rawInput: { title: 'Clean Title' },
             },
         })).toBe(true);
+    });
+
+    it('allows the same five room actions for ordinary and direct chat with full room controls', () => {
+        for (const action of ['create', 'list', 'read', 'interrupt', 'stop', 'send', 'unknown']) {
+            for (const name of ['mcp__happy__collab_room', 'mcp__lmc__collab_room']) {
+                const params = { toolCall: { name, rawInput: { action } } };
+                expect(isSessionLmcPermissionRequest(params, 'default')).toBe(!['send', 'unknown'].includes(action));
+                expect(isSessionLmcPermissionRequest(params, 'plan')).toBe(['read', 'list'].includes(action));
+            }
+        }
+    });
+
+    it('limits explicitly read-only sessions to room and context reads', () => {
+        const check = (tool: string, action: string) => isSafeReadonlyLmcPermissionRequest({
+            toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: tool, Arguments: { action } } },
+        });
+        for (const action of ['list', 'read', 'send', 'stop', 'interrupt', 'create']) {
+            expect(check('collab_room', action)).toBe(action === 'list' || action === 'read');
+        }
+        expect(check('team_liaison', 'ask_context')).toBe(true);
+        expect(check('team_liaison', 'ask')).toBe(false);
+        expect(check('team_liaison', 'coordinate')).toBe(false);
     });
 
     it('rejects mutating, admin, external-action, or non-lmc tool requests', () => {
@@ -132,7 +155,7 @@ describe('isGroupSafeMcpPermissionRequest', () => {
             symlinkSync(old, alias);
             entries.add(alias);
             expect(check('read_file', alias)).toBe(false);
-            for (const ext of ['xlsx', 'pdf', 'docx', 'csv', 'png', 'jpg', 'jpeg']) {
+            for (const ext of ['xlsx', 'pdf', 'docx', 'csv', 'png', 'jpg', 'jpeg', 'md', 'sql', 'txt', 'html', 'htm', 'json', 'pptx', 'zip']) {
                 expect(check('write_file', 'outputs/active/报告.' + ext)).toBe(true);
             }
             const dir = join(root, 'outputs', 'active');
@@ -144,6 +167,8 @@ describe('isGroupSafeMcpPermissionRequest', () => {
             linkSync(old, join(dir, 'hard.csv'));
             for (const path of [file, 'report.csv', 'outputs/other/report.csv', 'outputs/active/sub/report.csv',
                 'outputs/active/../active/a.csv', 'outputs/active/a.sh', 'outputs/active/.env.csv',
+                'outputs/active/a.js', 'outputs/active/a.py', 'outputs/active/a.ps1', 'outputs/active/a.bat',
+                'outputs/other/report.sql', '.lmc-inbox/report.md', 'outputs/active/report.txt.sh',
                 'outputs/active/alias.csv', 'outputs/active/hard.csv', 'outputs/active/missing.csv']) {
                 expect(check('write_file', path), path).toBe(false);
             }
@@ -208,6 +233,32 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         }
     });
 
+    it.each(['read-only', 'default', 'yolo'] as const)('confines %s specialists to room read and send and local read-only publication', mode => {
+        const check = (name: string, rawInput: Record<string, unknown>) =>
+            isSpecialistAuthorizedPermissionRequest({ toolCall: { name, rawInput } }, { mode, allowedServers: new Set() });
+        for (const action of ['read', 'send', 'stop', 'list', 'interrupt', 'create']) {
+            expect(check('mcp__lmc__collab_room', { action })).toBe(['read', 'send'].includes(action));
+        }
+        expect(check('mcp__happy__collab_room', { action: 'send', text: '/stop' })).toBe(false);
+        expect(check('mcp__lmc__publish_file', { path: 'report.pdf' })).toBe(true);
+        expect(check('mcp__lmc__publish_file', { job_id: 'upload' })).toBe(true);
+        for (const input of [{ path: 'report.pdf', device_alias: 'pc' }, { path: '//pc/share/report.pdf' },
+            { path: 'report.pdf', job_id: 'upload' }, {}]) {
+            expect(check('mcp__lmc__publish_file', input)).toBe(mode !== 'read-only');
+        }
+        for (const name of ['search_web', 'manage_task', 'read_url_content', 'task_status']) {
+            expect(check(name, {})).toBe(mode === 'yolo');
+        }
+        expect(check('list_resources', {})).toBe(mode === 'yolo');
+        expect(check('read_resource', { Uri: 'https://example.com/guide' })).toBe(mode === 'yolo');
+        expect(check('read_resource', { Uri: 'file:///private' })).toBe(false);
+        for (const control of ['\x00', '\x1f', '\x7f']) {
+            expect(check('read_resource', { Uri: 'https://example.com/' + control + 'guide' })).toBe(false);
+        }
+        expect(check('list_resources', { ServerName: 'unlisted' })).toBe(false);
+        expect(check('read_resource', { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/private' })).toBe(false);
+    });
+
     it('autonomous mode allows local work and delivery but cannot bypass MCP governance', () => {
         const opts = { mode: 'yolo' as const, allowedServers: new Set(['docs']), readOnlyNmem: true };
         const ask = (server: string, name: string) => isSpecialistAuthorizedPermissionRequest({
@@ -260,6 +311,15 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         ]) {
             expect(askMemory(tool, true, new Set(['nowledge-mem', 'team-data-query'])), tool).toEqual([false, false]);
         }
+        const groupMemory = (tool: string, rawInput: Record<string, unknown>, mounted = true) =>
+            isGroupSafeMcpPermissionRequest({ toolCall: { name: 'mcp__nowledge-mem__' + tool, rawInput } },
+                none, none, mounted, { groupSafeOnly: true });
+        expect(groupMemory('memory_neighbors', {})).toBe(true);
+        expect(groupMemory('memory_neighbors', {}, false)).toBe(false);
+        expect(groupMemory('mem_fs', { op: 'read', path: '/records' })).toBe(true);
+        expect(groupMemory('mem_fs', { op: 'create' })).toBe(false);
+        expect(groupMemory('mem_fs', { op: 'ls', extra: true })).toBe(false);
+        expect(groupMemory('memory_add', {})).toBe(false);
         // The flag opens nothing else.
         for (const toolCall of [
             { name: 'memory_search', rawInput: { query: 'x' } },

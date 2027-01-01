@@ -139,7 +139,7 @@ export interface AgyBackendOptions {
   conversationId?: string | null;
   onConversationId?: (id: string) => void;
   /** When true (e.g. confidential sessions whose local DB is scrubbed on exit), auto-recover with a fresh conversation once if resume/prompt reports session-not-found with zero side effects. */
-  allowFreshSessionOnNotFound?: boolean;
+  allowFreshSessionOnNotFound?: boolean | ((conversationId: string) => boolean);
   /** Invoked when a dead/scrubbed conversation ID is cleared prior to starting a fresh conversation. */
   onConversationCleared?: () => void;
   env?: NodeJS.ProcessEnv;
@@ -300,7 +300,7 @@ export class AgyBackend implements AgentBackend {
   private readonly log: (msg: string) => void;
   private readonly spawnFn: SpawnFn;
   private readonly onConversationId?: (id: string) => void;
-  private readonly allowFreshSessionOnNotFound: boolean;
+  private readonly allowFreshSessionOnNotFound: (conversationId: string) => boolean;
   private readonly onConversationCleared?: () => void;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly agyHomeDir?: string;
@@ -350,7 +350,8 @@ export class AgyBackend implements AgentBackend {
     this.spawnFn = opts.spawnFn ?? createSharedLinuxSandboxSpawn(spawn, { engine: 'agy' });
     this.conversationId = opts.conversationId ?? null;
     this.onConversationId = opts.onConversationId;
-    this.allowFreshSessionOnNotFound = opts.allowFreshSessionOnNotFound === true;
+    const allowFresh = opts.allowFreshSessionOnNotFound;
+    this.allowFreshSessionOnNotFound = typeof allowFresh === 'function' ? allowFresh : () => allowFresh === true;
     this.onConversationCleared = opts.onConversationCleared;
     this.env = opts.env;
     this.agyHomeDir = opts.agyHomeDir;
@@ -588,12 +589,13 @@ export class AgyBackend implements AgentBackend {
       }
 
       // ACP JSON-RPC -32002 or missing-DB `Failed to read session`:
-      // For confidential sessions (whose local transcripts are intentionally scrubbed on exit),
+      // For an eligible missing conversation (e.g. a bot or scrubbed confidential session),
       // recover automatically ONCE into a fresh ACP conversation ONLY when the attempt is strictly
       // unpersisted with zero side effects (`replay_original_prompt`), revalidated before replay.
       if (outcome.sessionNotFound) {
         if (
-          this.allowFreshSessionOnNotFound &&
+          this.conversationId &&
+          this.allowFreshSessionOnNotFound(this.conversationId) &&
           !missingSessionRecovered &&
           !this.cancelled &&
           stickyRetrySafety === 'replay_original_prompt' &&
@@ -606,10 +608,7 @@ export class AgyBackend implements AgentBackend {
           );
           if (effectiveSafety === 'replay_original_prompt' && !this.cancelled) {
             missingSessionRecovered = true;
-            const deadId = this.conversationId ?? '(unknown)';
-            this.log(
-              `agy conversation ${deadId} is missing on disk (scrubbed confidential session); resetting to a fresh conversation and retrying once`,
-            );
+            this.log('agy conversation unavailable; resetting to a fresh conversation and retrying once');
             this.conversationId = null;
             this.onConversationCleared?.();
             currentPrompt = baseReplayPrompt;

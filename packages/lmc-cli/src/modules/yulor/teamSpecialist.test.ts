@@ -123,6 +123,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             }
             expect(server.toolNames.includes('report_task')).toBe(role === 'child');
             expect(server.toolNames.includes('team_specialist')).toBe(role !== 'child');
+            expect(server.toolNames.includes('collab_room')).toBe(role !== 'child');
             for (const name of ['manage_lan_ssh', 'manage_extensions', 'admin_manage_members', 'manage_routines']) {
                 expect(server.toolNames).not.toContain(name);
             }
@@ -136,6 +137,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         expect((YULOR_COMMON_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
         expect((YULOR_ACCOUNT_TOKEN_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
         expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('team_specialist')).toBe(false);
+        expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('collab_room')).toBe(false);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_ID')).toBe(true);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_RUN_ID')).toBe(true);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_ALLOWED_ITEMS')).toBe(true);
@@ -227,6 +229,10 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             writeFileSync(join(output, 'report.xlsx'), 'fixture');
             symlinkSync(join(root, 'foreign.md'), join(output, 'link.pdf'));
             expect(groupOutputFile('session', 'outputs/session/report.xlsx', root)).toBe(true);
+            for (const ext of ['md', 'sql', 'txt', 'html', 'htm', 'json', 'pptx', 'zip', 'js', 'ps1', 'sh']) {
+                writeFileSync(join(output, 'report.' + ext), 'report');
+                expect(groupOutputFile('session', 'outputs/session/report.' + ext, root)).toBe(!['js', 'ps1', 'sh'].includes(ext));
+            }
             for (const path of ['outputs/session/link.pdf', 'outputs/session/.env', 'outputs/session/../report.xlsx', 'foreign.md']) {
                 expect(groupOutputFile('session', path, root)).toBe(false);
             }

@@ -13,6 +13,19 @@ describe('collab_room', () => {
         expect(getYulorToolNamesForActor({ role: 'member', excludeAccountTools: true })).not.toContain('collab_room');
         expect(specialistToolAllowed('collab_room', { specialistChildWorker: true } as any)).toBe(false);
     });
+    it('forwards all human room actions on a direct chat and blocks a fully specified peer send', async () => {
+        vi.stubEnv('LMC_SPECIALIST_ID', '');
+        port.marketplaceRequest.mockClear();
+        const chat = { ...port, isGroupBot: false };
+        for (const input of [{ action: 'create', title: 'Draft', members: ['sp_12345678', 'sp_abcdefgh'] },
+            { action: 'list' }, { action: 'read', roomId }, { action: 'interrupt', roomId, text: 'Start' },
+            { action: 'stop', roomId }]) {
+            expect((await runCollabRoom(chat, input)).isError).toBe(false);
+        }
+        expect((await runCollabRoom(chat, { action: 'send', roomId, roomEpoch: 1, text: 'Hello',
+            parent: 'cm_1234567890abcdef', to: 'sp_12345678' })).isError).toBe(true);
+        expect(port.marketplaceRequest).toHaveBeenCalledTimes(5);
+    });
     it('normalizes /stop and rejects caller-supplied hops', async () => {
         vi.stubEnv('LMC_SPECIALIST_ID', '');
         expect((await runCollabRoom(port, { action: 'interrupt', roomId, text: ' /stop ' })).isError).toBe(false);

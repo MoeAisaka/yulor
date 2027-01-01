@@ -1,3 +1,4 @@
+import { runCollabRoom } from './collabRoom';
 import { GROUP_TOOL_DEFS } from './toolSchemas';
 import { describe, expect, it, vi } from 'vitest';
 import { runResourceHubSync, runTeamSpecialist, type YulorToolPort } from './tools';
@@ -11,10 +12,25 @@ describe('group actions', () => {
     }, new Set(), new Set(), false, { groupSafeOnly: true });
 
     it('limits both HTTP and stdio schema actions to the group allowlist', () => {
+        expect(GROUP_TOOL_DEFS.collab_room.inputSchema.action.options.sort()).toEqual(['create', 'interrupt', 'list', 'read', 'stop']);
+        expect(GROUP_TOOL_DEFS.collab_room.inputSchema).not.toHaveProperty('parent');
         expect(GROUP_TOOL_DEFS.team_specialist.inputSchema.action.options.sort()).toEqual(['dispatch', 'list', 'runs', 'status']);
         expect(GROUP_TOOL_DEFS.resource_hub_sync.inputSchema.action.options.sort()).toEqual(['read', 'search']);
         expect(GROUP_TOOL_DEFS.team_specialist.inputSchema).not.toHaveProperty('system_instructions');
         expect(GROUP_TOOL_DEFS.resource_hub_sync.inputSchema).not.toHaveProperty('file_path');
+    });
+
+    it('keeps room controls and specialist-only messages separate across MCP and ACP', async () => {
+        request.mockClear();
+        for (const action of ['create', 'interrupt', 'list', 'read', 'stop']) {
+            expect(allowed('collab_room', action)).toBe(true);
+        }
+        expect(allowed('collab_room', 'send')).toBe(false);
+        expect(allowed('collab_room', 'unknown')).toBe(false);
+        expect((await runCollabRoom(port, { action: 'list' })).isError).toBe(false);
+        expect((await runCollabRoom(port, { action: 'send', roomId: 'cr_1234567890abcdef', roomEpoch: 1,
+            text: 'message', to: 'sp_12345678', parent: 'cm_1234567890abcdef' })).isError).toBe(true);
+        expect(request).toHaveBeenCalledTimes(1);
     });
 
     it('only forwards public roster, dispatch, status, runs, search and read', async () => {

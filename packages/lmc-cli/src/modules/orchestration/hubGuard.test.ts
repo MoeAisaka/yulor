@@ -169,7 +169,7 @@ it('never registers or lists mutating/exec, scheduling, cross-session or LAN too
             expect(registered, newlyExcluded).not.toContain(newlyExcluded);
             expect(running.toolNames, newlyExcluded).not.toContain(newlyExcluded);
         }
-        for (const kept of ['change_title', 'present_interactive_panel', 'report_task', 'team_specialist', 'resource_hub_sync', 'publish_file']) {
+        for (const kept of ['change_title', 'present_interactive_panel', 'report_task', 'team_specialist', 'collab_room', 'resource_hub_sync', 'publish_file']) {
             expect(registered, kept).toContain(kept);
         }
     } finally {

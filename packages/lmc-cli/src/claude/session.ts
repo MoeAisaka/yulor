@@ -28,6 +28,9 @@ export class Session {
     readonly jsRuntime: JsRuntime;
     /** Optional compact Capability Marketplace catalog prompt for AI recommendations. */
     marketplaceCatalogPrompt?: string;
+    /** Set only for an Owner runtime, never from provider or workspace settings. */
+    readOwnerSpecialistRoster?: () => Promise<string | null>;
+    createLocalRosterHookSettings?: () => string;
     /** Optional throttled turn-start Marketplace delta check (returns one-shot notice only when changed). */
     checkMarketplaceDelta?: (opts?: { allowPromptNotice?: boolean; isRoutineTurn?: boolean }) => Promise<string | null>;
     /** Optional one-shot startup peer awareness prompt for native PTY launches. */
@@ -60,6 +63,9 @@ export class Session {
     interruptTurn: (() => Promise<void>) | null = null;
     /** Set by claudeNativeLauncher so runner shutdown/SIGTERM kills the PTY child cleanly. */
     killNativeProcess: (() => void) | null = null;
+    migratedSessionId?: string;
+    /** Ordinary resume failed. Only an explicit /clear may release this identity. */
+    blockedClaudeResumeId: string | null = null;
     sessionId: string | null;
     mode: 'local' | 'remote' = 'local';
     /** Native interactive transport is the macOS default at a safe boundary. */

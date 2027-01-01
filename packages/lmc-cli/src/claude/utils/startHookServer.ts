@@ -58,6 +58,7 @@
  */
 
 import { createServer, IncomingMessage, ServerResponse, Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 
 /**
@@ -74,11 +75,14 @@ export interface SessionHookData {
 }
 
 export interface HookServerOptions {
+    /** Installed only for a local Owner terminal. Returns public dispatch data only. */
+    onOwnerRosterPrompt?: () => Promise<string | null>;
     /** Called when a session hook is received with a valid session ID */
     onSessionHook: (sessionId: string, data: SessionHookData) => void;
 }
 
 export interface HookServer {
+    localRosterHookUrl?: string;
     /** The port the server is listening on */
     port: number;
     /** Stop the server */
@@ -92,11 +96,20 @@ export interface HookServer {
  * @returns Promise resolving to the server instance with port info
  */
 export async function startHookServer(options: HookServerOptions): Promise<HookServer> {
-    const { onSessionHook } = options;
+    const { onSessionHook, onOwnerRosterPrompt } = options;
+    const rosterPath = onOwnerRosterPrompt ? `/hook/roster/${randomUUID()}` : undefined;
 
     return new Promise((resolve, reject) => {
         const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-            // Only handle POST to /hook/session-start
+            if (onOwnerRosterPrompt && req.method === 'POST' && req.url === rosterPath) {
+                // Claude supplies the prompt in the hook body. The roster needs none of it.
+                req.resume();
+                const additionalContext = await onOwnerRosterPrompt().catch(() => null);
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(additionalContext
+                    ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } }
+                    : {}));
+                return;
+            }
             if (req.method === 'POST' && req.url === '/hook/session-start') {
                 // Set timeout to prevent hanging if Claude doesn't close stdin
                 const timeout = setTimeout(() => {
@@ -160,6 +173,7 @@ export async function startHookServer(options: HookServerOptions): Promise<HookS
 
             resolve({
                 port,
+                ...(rosterPath ? { localRosterHookUrl: `http://127.0.0.1:${port}${rosterPath}` } : {}),
                 stop: () => {
                     server.close();
                     logger.debug('[hookServer] Stopped');

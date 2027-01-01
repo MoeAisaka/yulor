@@ -12,6 +12,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import { allowsGroupMemoryRead, GROUP_MEMORY_READS } from '@/modules/marketplace/groupMemoryReads';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
 
 const READ_ONLY_MCP_METHODS: ReadonlySet<string> = new Set([
@@ -170,17 +171,18 @@ function withoutSpaceSelectors(rawArguments: unknown): Record<string, unknown> {
 }
 
 /** Group-chat session: checks one client message and pins it to the shared Space, or refuses it. */
-export function guardNmemReadOnlyRequest(rawBody: Buffer, spaceId: string): NmemFirewallVerdict {
+export function guardNmemReadOnlyRequest(rawBody: Buffer, spaceId: string, group = false): NmemFirewallVerdict {
     const message = parseMcpMessage(rawBody, READ_ONLY_MCP_METHODS);
     if (!message.ok) return message;
     const { id, method } = message;
     let { params } = message;
     if (method === 'tools/call') {
         const name = params?.name;
-        if (typeof name !== 'string' || !GROUP_SAFE_NMEM_READONLY_TOOLS.has(name)) {
+        const args = withoutSpaceSelectors(params?.arguments);
+        if (typeof name !== 'string' || !(group ? allowsGroupMemoryRead(name, args) : GROUP_SAFE_NMEM_READONLY_TOOLS.has(name))) {
             return refuse(id, -32602, 'Tool not allowed: shared memory is read-only here');
         }
-        params = { name, arguments: { ...withoutSpaceSelectors(params?.arguments), space_id: spaceId } };
+        params = { name, arguments: { ...args, space_id: spaceId } };
     }
     return { ok: true, body: encodeMessage(id, method, params), spaceId, filterToolsList: method === 'tools/list' };
 }
@@ -413,8 +415,10 @@ export function combineNmemReplies(
     return combineNmemMultiReplies(own, [{ lookup, reply: shared }], memberSpaceId);
 }
 
-function filterToolsListMessage(message: unknown, allowAdd: boolean): unknown {
-    if (Array.isArray(message)) return message.map(item => filterToolsListMessage(item, allowAdd));
+export type MemoryListScope = 'group' | 'read' | 'specialist-write';
+
+function filterToolsListMessage(message: unknown, scope: MemoryListScope): unknown {
+    if (Array.isArray(message)) return message.map(item => filterToolsListMessage(item, scope));
     if (!isPlainRecord(message) || !Object.hasOwn(message, 'result')) return message;
     const result = isPlainRecord(message.result) ? message.result : {};
     const tools = Array.isArray(result.tools) ? result.tools : [];
@@ -424,15 +428,16 @@ function filterToolsListMessage(message: unknown, allowAdd: boolean): unknown {
             ...result,
             tools: tools.filter((tool) => isPlainRecord(tool)
                 && typeof tool.name === 'string'
-                && (GROUP_SAFE_NMEM_READONLY_TOOLS.has(tool.name) || (allowAdd && tool.name === 'memory_add'))),
+                && ((scope === 'group' ? GROUP_MEMORY_READS : GROUP_SAFE_NMEM_READONLY_TOOLS).has(tool.name)
+                    || (scope === 'specialist-write' && tool.name === 'memory_add'))),
         },
     };
 }
 
 /** Filters a `tools/list` JSON body. Returns `null` when the body is not JSON, so it is never relayed. */
-export function filterNmemToolsListJson(body: string, allowAdd = false): string | null {
+export function filterNmemToolsListJson(body: string, scope: MemoryListScope = 'read'): string | null {
     try {
-        return JSON.stringify(filterToolsListMessage(JSON.parse(body), allowAdd));
+        return JSON.stringify(filterToolsListMessage(JSON.parse(body), scope));
     } catch {
         return null;
     }
@@ -454,16 +459,16 @@ function splitSseEvent(rawEvent: string): { otherLines: string[]; hasData: boole
     };
 }
 
-function filterToolsListSseEvent(rawEvent: string, allowAdd: boolean): string {
+function filterToolsListSseEvent(rawEvent: string, scope: MemoryListScope): string {
     const { otherLines, hasData, data } = splitSseEvent(rawEvent);
-    const filtered = data.trim() ? filterNmemToolsListJson(data, allowAdd) : '';
+    const filtered = data.trim() ? filterNmemToolsListJson(data, scope) : '';
     // An unreadable payload is dropped with its whole event.
     if (filtered === null) return '';
     return [...otherLines, ...(hasData ? [`data: ${filtered}`] : []), '', ''].join('\n');
 }
 
 /** Incremental `tools/list` filter for an SSE body; holds back text until its event is complete. */
-export function createNmemToolsListSseFilter(allowAdd = false): { write: (chunk: Buffer) => string; end: () => string } {
+export function createNmemToolsListSseFilter(scope: MemoryListScope = 'read'): { write: (chunk: Buffer) => string; end: () => string } {
     const decoder = new StringDecoder('utf8');
     let pending = '';
     const drain = (): string => {
@@ -471,7 +476,7 @@ export function createNmemToolsListSseFilter(allowAdd = false): { write: (chunk:
         for (;;) {
             const boundary = SSE_EVENT_BOUNDARY.exec(pending);
             if (!boundary) break;
-            out += filterToolsListSseEvent(pending.slice(0, boundary.index), allowAdd);
+            out += filterToolsListSseEvent(pending.slice(0, boundary.index), scope);
             pending = pending.slice(boundary.index + boundary[0].length);
         }
         if (pending.length > MAX_SSE_EVENT_CHARS) throw new Error('SSE event too large');
@@ -487,7 +492,7 @@ export function createNmemToolsListSseFilter(allowAdd = false): { write: (chunk:
             const out = drain();
             const rest = pending;
             pending = '';
-            return rest.trim() ? out + filterToolsListSseEvent(rest, allowAdd) : out;
+            return rest.trim() ? out + filterToolsListSseEvent(rest, scope) : out;
         },
     };
 }

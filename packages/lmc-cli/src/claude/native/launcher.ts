@@ -1,3 +1,4 @@
+import { createSpecialistRosterNotice } from '@/modules/marketplace/specialistRoster';
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
 import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
 import { PermissionHandler } from '../utils/permissionHandler';
@@ -874,6 +875,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         const combinedCatalog = [rawCatalog, peerStartupPrompt].filter(Boolean).join('\n\n');
         const userAppend = settings.appendSystemPrompt ? '\n' + settings.appendSystemPrompt : '';
         const fullAppendedPrompt = corePrompt + (combinedCatalog ? '\n\n' + combinedCatalog : '') + userAppend;
+        let includedCatalog = combinedCatalog;
         const args: string[] = [];
         if (customTmp) mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
         const candidateAppendPath = join(baseTmp, `lmc-claude-native-prompt-${globalThis.process.pid}-${randomUUID()}.md`);
@@ -889,8 +891,10 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             const cappedCatalog = combinedCatalog.length > maxCatalog
                 ? `${combinedCatalog.slice(0, maxCatalog - 20).trimEnd()}\n…(truncated)`
                 : combinedCatalog;
+            includedCatalog = cappedCatalog;
             args.push('--append-system-prompt', corePrompt + (cappedCatalog ? '\n\n' + cappedCatalog : '') + userAppend);
         }
+        const rosterNotice = session.readOwnerSpecialistRoster && createSpecialistRosterNotice(session.readOwnerSpecialistRoster, includedCatalog);
         if (settings.customSystemPrompt) args.push('--system-prompt', settings.customSystemPrompt);
         if (settings.fallbackModel) args.push('--fallback-model', settings.fallbackModel);
         if (settings.disallowedTools?.length) args.push('--disallowedTools', settings.disallowedTools.join(','));
@@ -943,6 +947,11 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     void scanner.onNewSession(id);
                     acknowledge();
                     phase = 'busy'; session.onThinkingChange(true); progress.setBusy(true);
+                    if (rosterNotice && !hook.agentId) {
+                        schedule();
+                        const additionalContext = await rosterNotice(signal).catch(() => null);
+                        return additionalContext ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } } : undefined;
+                    }
                 }
                 if (hook.event === 'Stop' || hook.event === 'StopFailure') {
                     // A first Bash command may run longer than the missing-file

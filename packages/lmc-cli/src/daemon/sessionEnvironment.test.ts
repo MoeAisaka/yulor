@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { workerBirthFromEnv } from '@/modules/orchestration/workerBirth';
 import {
     buildSessionChildEnvironment,
     sanitizeSessionEnvironment,
@@ -40,6 +41,20 @@ describe('sessionEnvironment', () => {
         expect(recovered).not.toHaveProperty('HAPPY_EXPLICIT_LAUNCH_OVERRIDES');
         // A real refresh still carries its own cursor.
         expect(buildSessionChildEnvironment(daemonEnvironment, { HAPPY_REFRESH_RECEIVE_SEQ: '11023' }).HAPPY_REFRESH_RECEIVE_SEQ).toBe('11023');
+    });
+
+    it('starts an Owner Hub without the previous worker identity and preserves deliberate worker births', () => {
+        const inherited = {
+            HAPPY_HUB_SESSION_ID: 'old-hub', HAPPY_SESSION_TITLE: 'private-duty',
+            LMC_SPECIALIST_ID: 'sp_roster001', LMC_SPECIALIST_ALLOWED_ITEMS: 'private-pack',
+        };
+        expect(workerBirthFromEnv(sanitizeSessionEnvironment(inherited))).toEqual({});
+        expect(sanitizeSessionEnvironment(inherited)).toEqual({});
+        const next = { HAPPY_HUB_SESSION_ID: 'new-hub', HAPPY_SESSION_TITLE: 'new-duty' };
+        expect(workerBirthFromEnv(buildSessionChildEnvironment(inherited, next))).toMatchObject({
+            orchestration: { role: 'worker', hub: { sessionId: 'new-hub' } }, summary: { text: 'new-duty' },
+        });
+        expect(sessionEnvironmentKeysToUnset()).toEqual(expect.arrayContaining(Object.keys(inherited)));
     });
 
     it('keeps explicit fork values after removing stale ambient values', () => {

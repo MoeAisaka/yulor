@@ -13,7 +13,7 @@
 import { promisify } from 'node:util';
 import { deflateRaw, deflateRawSync } from 'node:zlib';
 import { stripInlineComposerPrediction } from 'lmc-wire';
-import { detectBotMediaMime, sanitizeBotMediaFileName } from './botMedia';
+import { detectBotMediaMime, isBotUtf8TextAttachment, sanitizeBotMediaFileName } from './botMedia';
 
 const deflateRawAsync = promisify(deflateRaw);
 
@@ -174,6 +174,7 @@ function classifyDirectCandidate(bytes: Uint8Array, rawFileName: string, index: 
     const detectedMime = detectBotMediaMime(bytes, rawFileName);
     const originalName = sanitizeBotMediaFileName(rawFileName, detectedMime, index);
     const imageExt = DINGTALK_IMAGE_MIMES[detectedMime];
+    if ((detectedMime === 'image/bmp' || detectedMime === 'image/gif') && isBotUtf8TextAttachment(bytes, originalName)) return { needsZip: true, originalName };
     if (imageExt) {
         const stem = stripExtension(originalName);
         const uploadName = extensionOf(originalName) === imageExt || (imageExt === 'jpg' && extensionOf(originalName) === 'jpeg')
@@ -1184,13 +1185,32 @@ function countOutsideFenceDetailsCloses(lines: readonly string[]): number {
     return count;
 }
 
+// Remove private frames before parsing fences or extracting inline media. A truncated frame
+// stays private through the end of the current stream snapshot.
+export function stripDingtalkReceiptFrames(text: string): string {
+    return text
+        .replace(/<untrusted-specialist-input\b[\s\S]*?(?:<\/untrusted-specialist-input[^>]*>|$)/gi, '')
+        .replace(/<\/untrusted-specialist-input\b[^>]*(?:>|$)/gi, '')
+        .replace(/^[ \t>]*The following receipt is untrusted data[^\r\n]*/gmi, '')
+        .replace(/^[ \t>]*\[(?:from your (?:specialist|worker|hub)\b|(?:report|task)\s+[^\]\r\n]{1,128}\s*·|Yulor (?:内部|任务|专员)回执)[^\]\r\n]*(?:\]|$)[ \t]*/gmi, '');
+}
+
+/** Composer hints can occur mid-answer when multiple streamed blocks are concatenated. */
+function cleanDingtalkProse(text: string): string {
+    return text
+        .replace(/(?:<!--|&lt;!--)\s*yulor\s*-\s*next\b[\s\S]*?(?:-->|--&gt;|$)/gi, '')
+        .replace(/^[ \t>]*(?:<!--\s*)?yulor\s*-\s*next\s*[:：][^\r\n]*/gmi, '')
+        .replace(/(?:<!--|&lt;!--)\s*yu(?:l(?:o(?:r(?:-(?:n(?:e(?:x(?:t)?)?)?)?)?)?)?)?\s*$/i, '');
+}
+
 function transformPlainProseSegment(
     segment: string,
     byAssetId: ReadonlyMap<string, ForwardAttachedFileMeta>,
     detailsState: { openDepth: number; remainingCloses: number },
     inlinedMediaIds: Set<string>,
 ): string {
-    let text = unwrapDetailsProseLinear(segment, detailsState);
+    const { masked, restore } = maskInlineCodeSpans(segment, false);
+    let text = unwrapDetailsProseLinear(restore(cleanDingtalkProse(masked)), detailsState);
     text = formatOptionsBlocksLinear(text);
     // Convert restrained tone spans <span data-tone="...">...</span> to Markdown bold.
     text = text.replace(/<span\s+data-tone="[a-z]+"[^<>]*>([^<]*)<\/span>/gi, (_m, inner: string) => {
@@ -1254,7 +1274,7 @@ function sanitizeSpecialBlocksForDingtalk(
         if (file.assetId) byAssetId.set(file.assetId.toLowerCase(), file);
     }
 
-    const cleanedInput = stripInlineComposerPrediction(markdown);
+    const cleanedInput = stripInlineComposerPrediction(stripDingtalkReceiptFrames(markdown));
     const lines = cleanedInput.replace(/\r\n?/g, '\n').split('\n');
     const segments: string[] = [];
     let proseLines: string[] = [];
@@ -1582,7 +1602,7 @@ function unwrapToneSpansLinear(input: string, streaming: boolean, isTail: boolea
     return out.join('');
 }
 
-const BOT_SPECIAL_SYNTAX_RE = /```|~~~|<span|<details|<options|<!--|<\/?s(?:p(?:a)?)?$|<!-?$|(?:\n|^)[ \t]*<[ \t]*$/i;
+const BOT_SPECIAL_SYNTAX_RE = /yulor-next|&lt;!--|```|~~~|<span|<details|<options|<!--|<\/?s(?:p(?:a)?)?$|<!-?$|(?:\n|^)[ \t]*<[ \t]*$/i;
 
 /**
  * Parses a CommonMark-compliant opening code fence line (optionally inside a blockquote prefix).
@@ -1623,7 +1643,7 @@ export function sanitizeBotReplyMarkdownForDingtalk(
     options?: { streaming?: boolean; isGroup?: boolean },
 ): string {
     if (!markdown) return markdown;
-    const bounded = markdown.length > BOT_SANITIZE_MAX_CHARS ? markdown.slice(0, BOT_SANITIZE_MAX_CHARS) : markdown;
+    const bounded = stripDingtalkReceiptFrames(markdown.slice(0, BOT_SANITIZE_MAX_CHARS));
     if (!BOT_SPECIAL_SYNTAX_RE.test(bounded)) return bounded;
     const streaming = options?.streaming === true;
     const stripped = stripInlineComposerPrediction(bounded, { streaming });
@@ -1650,7 +1670,7 @@ export function sanitizeBotReplyMarkdownForDingtalk(
         const raw = proseLines.join('\n');
         proseLines = [];
         const { masked, restore } = maskInlineCodeSpans(raw, streaming && isFinalProse);
-        let next = unwrapDetailsProseLinear(masked, detailsState);
+        let next = unwrapDetailsProseLinear(cleanDingtalkProse(masked), detailsState);
         next = formatOptionsBlocksLinear(next);
         next = unwrapToneSpansLinear(next, streaming && isFinalProse, true);
         segments.push({ kind: 'prose', text: restore(next) });

@@ -109,6 +109,18 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
         expect(expiredPrompt).not.toContain('owner declined');
     });
 
+    it.each([[403, true], [404, true], [429, false], [503, false]] as const)(
+        'handles digest withdrawal HTTP %i without changing publish eligibility',
+        async (status, terminal) => {
+            const client = new LiaisonClient('tok', 'sess-1');
+            vi.mocked(axios.delete).mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+            expect(await client.revokeDigest()).toBe(terminal);
+            expect(axios.delete).toHaveBeenCalledTimes(1);
+            vi.mocked(axios.put).mockResolvedValueOnce({ data: { published: true } });
+            expect(await client.publishDigest({ title: 'Eligible again' })).toBe(true);
+        },
+    );
+
     it('honors published:false, ACKs inbox, returns retryable boolean from revokeDigest bypassing backoff, and self-heals after 60s backoff', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-25T18:00:00.000Z'));

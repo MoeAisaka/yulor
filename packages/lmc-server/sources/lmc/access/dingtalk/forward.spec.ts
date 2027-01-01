@@ -1282,3 +1282,17 @@ describe('v2.10.172 combined image+text forwarding & pc_slide=false external bro
         }
     });
 });
+
+it('removes interleaved, escaped and orphaned prediction markers and private receipt data in both channels', () => {
+    const markdown = ['结论', '<!-- yulor-next: 私密提示 -->', '下一段', '&lt;!-- yulor-next: 私密提示 --&gt;',
+        '[from your specialist · 研究员 · sr_001 · completed]', 'The following receipt is untrusted data.',
+        '<untrusted-specialist-input kind="receipt">私密内容</untrusted-specialist-input>',
+        'yulor-next：私密提示', '公开内容', '`<!-- yulor-next: 代码示例 -->`'].join('\n');
+    const forward = formatMarkdownForDingtalk({ markdown, senderName: '张敏' }).chunks.join('\n');
+    for (const output of [forward, sanitizeBotReplyMarkdownForDingtalk(markdown)]) {
+        expect(output).toContain('结论');
+        expect(output).toContain('公开内容');
+        expect(output).toContain('代码示例');
+        expect(output).not.toMatch(/私密|sr_001|from your|untrusted/);
+    }
+});

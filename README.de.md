@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.235` · `Agent 1.2.375`** — Gestalte die Chatansicht in der Werkstatt. In deiner Abwesenheit kann deine KI anhand von Arbeitszusammenfassungen antworten. Du entscheidest, aus welchen Chats ein Spezialist lernen darf.
+> **`v2.10.236` · `Agent 1.2.376`** — DingTalk-Bots können verlorene Sitzungen sicher wiederherstellen und Berichte sowie Code als ZIP-Dateien senden. Der Hub vergibt Aufgaben zuerst an verfügbare Fachkräfte mit dem passenden Aufgabenbereich.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

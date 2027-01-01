@@ -13,7 +13,7 @@ import {
 } from '../marketplace/store';
 import type { AccountAudienceContext } from '../marketplace/types';
 import { isValidSpecialistTimeZone, parseSpecialistCron } from './cron';
-import { groupReplyTargetSchema, isGroupPublicSpecialist } from './groupAccess';
+import { dispatchSpeaker, groupReplyTargetSchema, isGroupPublicSpecialist } from './groupAccess';
 import {
     DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
     MAX_ACTIVE_RUNS_PER_SPECIALIST,
@@ -391,7 +391,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         : undefined;
     const permissionMode = typeof execObj.permissionMode === 'string' && VALID_PERMISSIONS.has(execObj.permissionMode)
         ? (execObj.permissionMode as SpecialistPermissionMode)
-        : 'default';
+        : execObj.permissionMode === undefined ? 'yolo' : 'default';
 
     const trigObj = (obj.triggers && typeof obj.triggers === 'object' && !Array.isArray(obj.triggers)
         ? obj.triggers
@@ -495,7 +495,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
     };
 }
 
-function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
+function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): SpecialistRun | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const obj = raw as Record<string, unknown>;
     if (typeof obj.id !== 'string' || !SPECIALIST_RUN_ID_RE.test(obj.id)) return null;
@@ -522,7 +522,7 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         : null;
     const executionSnapshot = rawSnap && typeof rawSnap.machineId === 'string' && rawSnap.machineId.trim()
         ? {
-            ...(rawSnap.inheritMember === true ? { inheritMember: true as const } : {}),
+            ...(!target.data && rawSnap.inheritMember === true ? { inheritMember: true as const } : {}),
             ...(rawSnap.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
             machineId: rawSnap.machineId.trim().slice(0, 191),
             ...((obj.triggeredByAccountId === null || (typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)))
@@ -539,7 +539,9 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
                 ? { leadOwnerId: rawSnap.leadOwnerId } : {}),
             permissionMode: (typeof rawSnap.permissionMode === 'string' && VALID_PERMISSIONS.has(rawSnap.permissionMode)
                 ? rawSnap.permissionMode
-                : 'default') as SpecialistPermissionMode,
+                : rawSnap.permissionMode === undefined
+                    ? specialists.find(spec => spec.id === obj.specialistId)?.execution.permissionMode ?? 'yolo'
+                    : 'default') as SpecialistPermissionMode,
             allowedMarketplaceItemIds: dedupIds(rawSnap.allowedMarketplaceItemIds, SPECIALIST_ITEM_ID_RE, MAX_ALLOWED_ITEMS_PER_SPECIALIST),
         }
         : undefined;
@@ -552,7 +554,7 @@ function sanitizeStoredRun(raw: unknown): SpecialistRun | null {
         specialistRole: scrubSpecialistText(obj.specialistRole, 48, false) || '专员',
         specialistIcon: icon,
         triggerKind,
-        triggeredByAccountId: !target.data && typeof obj.triggeredByAccountId === 'string' && obj.triggeredByAccountId.trim()
+        triggeredByAccountId: typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)
             ? obj.triggeredByAccountId.trim().slice(0, 191)
             : null,
         triggeredByName: scrubSpecialistText(obj.triggeredByName, 60, false) || '系统',
@@ -627,7 +629,7 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
         const runs: SpecialistRun[] = [];
         const seenRun = new Set<string>();
         for (const entry of (parsed.runs as unknown[] | undefined) ?? []) {
-            const clean = sanitizeStoredRun(entry);
+            const clean = sanitizeStoredRun(entry, specialists);
             if (!clean) {
                 if (strict) throw new Error('Malformed specialist run entry in store');
                 hadMalformed = true;
@@ -853,15 +855,18 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
     if (!spec.enabled) {
         throw new AccessError(403, 'specialist_disabled', '该数字专员当前已停用');
     }
+    const target = groupReplyTargetSchema.optional().parse(input.dingtalkGroupReplyTarget);
+    if (target && (input.triggerKind !== 'manual' || !isGroupPublicSpecialist(spec) || !spec.triggers.manualEnabled)) {
+        throw new AccessError(403, 'group_bot_forbidden', '群会话仅可派单给开放人工派单的公开专员');
+    }
+    if (target && spec.isHrSpecialist && !input.triggeredByAccountId) {
+        throw new AccessError(403, 'hr_group_speaker_required', '请先绑定已启用且通过审核的在职账号，再在群内向赛博人事派单建岗');
+    }
     const activeCount = state.runs.filter((r) => r.specialistId === spec.id && ACTIVE_STATUSES.has(r.status)).length;
     if (activeCount >= MAX_ACTIVE_RUNS_PER_SPECIALIST) {
         throw new AccessError(429, 'specialist_busy', `该专员当前已有 ${activeCount} 个进行中或待审批任务，请稍后再派单`);
     }
 
-    const target = groupReplyTargetSchema.optional().parse(input.dingtalkGroupReplyTarget);
-    if (target && (input.triggerKind !== 'manual' || !isGroupPublicSpecialist(spec) || !spec.triggers.manualEnabled)) {
-        throw new AccessError(403, 'group_bot_forbidden', '群会话仅可派单给开放人工派单的公开专员');
-    }
     const inheritMember = !roomRun && !target && input.triggerKind === 'manual' && !!input.triggeredByAccountId;
     const cleanSourceSessionId = !target && typeof input.sourceSessionId === 'string' && SAFE_ACCOUNT_ID_RE.test(input.sourceSessionId.trim())
         ? input.sourceSessionId.trim()
@@ -875,8 +880,8 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         triggerKind: input.triggerKind,
         ...(target ? { dingtalkGroupReplyTarget: target }
             : !roomRun && !inheritMember && isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
-        triggeredByAccountId: target ? null : input.triggeredByAccountId,
-        triggeredByName: target ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
+        triggeredByAccountId: input.triggeredByAccountId,
+        triggeredByName: target && !input.triggeredByAccountId ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
         ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
         inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
         inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
@@ -923,7 +928,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
 
 function cancelRunInDraft(state: StoredSpecialistsFile, input: {
     runId: string;
-    actorId: string;
+    actorId: string | null;
     actorName: string;
     note?: string | null;
 }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null } {
@@ -934,7 +939,7 @@ function cancelRunInDraft(state: StoredSpecialistsFile, input: {
     if (TERMINAL_STATUSES.has(run.status)) {
         throw new AccessError(409, 'specialist_run_terminal', '该任务已结束，无需取消');
     }
-    const actorName = scrubSpecialistText(input.actorName, 60, false) || input.actorId.slice(0, 8);
+    const actorName = scrubSpecialistText(input.actorName, 60, false) || input.actorId?.slice(0, 8) || '钉钉群聊';
     if (run.pendingApproval) {
         run.approvalHistory = [
             {
@@ -977,13 +982,17 @@ export const specialistStore = {
     roomCommand(actor: Parameters<typeof applyRoomCommand>[1], input: Parameters<typeof applyRoomCommand>[2],
         visible: Parameters<typeof applyRoomCommand>[3], nowMs = Date.now()) {
         const state = cloneFileState(readFileState(true));
+        const speaker = dispatchSpeaker(actor);
         const result = applyRoomCommand({
             rooms: state.rooms, specialists: state.specialists, runs: state.runs,
             queue: (specialistId, inputTitle, inputPrompt) => createRunInDraft(state, {
-                specialistId, triggerKind: 'manual', triggeredByAccountId: actor.id,
-                triggeredByName: actor.displayName, inputTitle, inputPrompt,
+                specialistId, triggerKind: 'manual',
+                ...(actor.groupDispatch ? { dingtalkGroupReplyTarget: actor.groupDispatch.target } : {}),
+                triggeredByAccountId: speaker.id, triggeredByName: speaker.displayName, inputTitle, inputPrompt,
             }, nowMs, true),
-            cancel: runId => { cancelRunInDraft(state, { runId, actorId: actor.id, actorName: actor.displayName }, nowMs); },
+            cancel: runId => {
+                cancelRunInDraft(state, { runId, actorId: speaker.id, actorName: speaker.displayName }, nowMs);
+            },
         }, actor, input, visible);
         if (input.action !== 'read' && input.action !== 'list') {
             state.updatedAt = nowMs;
@@ -1749,7 +1758,7 @@ export const specialistStore = {
 
         // Discard late content before it can enter the ledger, approvals or a subsequent room turn.
         if (specialistStore.roomBinding(run.id)?.expired) {
-            const result = cancelRunInDraft(state, { runId: run.id, actorId: run.triggeredByAccountId!,
+            const result = cancelRunInDraft(state, { runId: run.id, actorId: run.triggeredByAccountId,
                 actorName: run.triggeredByName, note: '协同指令已过期' }, nowMs);
             writeFileState(state);
             return result;

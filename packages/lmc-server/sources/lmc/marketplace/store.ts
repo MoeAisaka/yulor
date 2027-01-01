@@ -10,6 +10,7 @@ import {
     type OAuthHttpDeps,
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
+import { isGroupRelayService } from './groupReadTools';
 import { BUILTIN_MARKETPLACE_BY_ID, BUILTIN_MARKETPLACE_CATALOG } from './catalog';
 import { communityItemIdFor, isFieldPlaceholderValue, sanitizeMcpSpecForCommunity, scanCommunityShareSecrets } from './communityShare';
 import { marketplaceCommentStore, type MarketplaceCommentSummary } from './comments';
@@ -1111,13 +1112,9 @@ const GROUP_SAFE_SHARED_MEMORY_SPACE = 'shared-all';
 function groupBusinessEntry(entry: UnifiedCatalogEntry): boolean {
     if (entry.kind !== 'mcp' || entry.policy === 'disabled' || entry.audience?.mode === 'targeted'
         || entry.requiresAdminGrant || entry.mcp?.transport !== 'http') return false;
-    if (entry.scope === 'builtin') return [
-        'dingtalk-docs', 'dingtalk-sheets', 'dingtalk-ai-table', 'dingtalk-todo', 'dingtalk-calendar',
-        'dingtalk-contacts', 'dingtalk-oa-approval', 'dingtalk-report', 'dingtalk-group-chat', 'dingtalk-robot-msg',
-    ].includes(entry.id);
-    return entry.scope === 'team' && !entry.mcp.fields?.some(field => field.target === 'url')
-        && (entry.mcp.quickAskAllowed === true || entry.mcp.serverRelay === true)
-        && /(?:^|[-_])(?:query|analytics|bi|docs|sheets|dataworks?|yunxiao|figma|sensors|content-hub)(?:$|[-_])/i.test(entry.mcp.serverName);
+    if (!isGroupRelayService(entry.scope, entry.id, entry.mcp.serverName)) return false;
+    return entry.scope === 'builtin' || (!entry.mcp.fields?.some(field => field.target === 'url')
+        && (entry.mcp.quickAskAllowed === true || entry.mcp.serverRelay === true));
 }
 
 interface UnifiedCatalogEntry {
@@ -5871,9 +5868,8 @@ export const marketplaceStore = {
 
     /**
      * `groupSafeOnly` is for sessions that answer in a company group chat. Nothing personal takes part:
-     * the only built-in MCP is the platform one, the only other MCPs are team-published ones the
-     * member has not attached secrets or overrides to, personal items, the member's secret vault,
-     * managed SSH hosts and AI personalisation are left out, and team policy alone decides what is on.
+     * the base bundle only mounts the platform MCP. The route adds vetted, server-relayed
+     * business tools separately. Never include a direct team endpoint that could bypass that relay.
      * The one memory source it may name is the shared read-only company space, as
      * `groupSafeSharedMemorySpace`, and only while an admin has not disabled the built-in memory item.
      */
@@ -6002,9 +5998,7 @@ export const marketplaceStore = {
                     const isPlatformBuiltin = entry.scope === 'builtin'
                         && entry.mcp?.transport === 'builtin'
                         && entry.mcp.serverName === GROUP_SAFE_BUILTIN_MCP;
-                    const isTeamManaged = entry.scope === 'team' && entry.mcp?.transport !== 'builtin';
-                    if (!isPlatformBuiltin && !isTeamManaged) continue;
-                    if (isTeamManaged && hasAccountProvidedData(entry.id)) continue;
+                    if (!isPlatformBuiltin) continue;
                 }
             }
             if (specialistServiceOnly) {

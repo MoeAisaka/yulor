@@ -67,6 +67,7 @@ import type { AgentMessage } from '@/agent/core';
 import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
+import { isDingTalkConversation } from '@/modules/common/missingConversation';
 import { formatAgyStatusMessageText, isAgyTurnCancelledError } from './stream';
 import { specialistRunStorage } from '@/daemon/specialistWorkspace';
 import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
@@ -87,7 +88,9 @@ import {
   loadLastKnownGoodMcpSnapshot,
   materializeMarketplaceSkillsAndWorkflows,
   publishMarketplaceSummaryToSession,
+  sessionMarketplaceToken,
   renderMarketplaceSessionPromptBlocks,
+  resolveMarketplaceTurnPrompt,
   resolveGroupSafeMcpAccess,
   saveLastKnownGoodMcpSnapshot,
   syncOwnerAgyMarketplaceMcpConfig,
@@ -125,7 +128,7 @@ import {
 } from '@/modules/missions/liveMissionRuntime';
 import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
 import { prepareAgyAttachmentParts, registerAgyAttachments } from './attachments';
-import { AgyContextUsageTracker } from './contextUsage';
+import { AgyContextUsageTracker, readAgyConversationStateSnapshot } from './contextUsage';
 import { reportSessionRefreshFailure } from '@/codex/reportSessionRefreshFailure';
 import { isEngineAuthError, registerEngineAuth } from '@/utils/engineAuth';
 import { shouldArchiveEmptySessionOnExit } from '@/utils/emptySessionCleanup';
@@ -316,6 +319,22 @@ export async function finalizeAgyRunnerShutdown(
   return { refreshHandoff: effectiveRefreshHandoff };
 }
 
+// A migration exception applies only to the native ID carried into this launch.
+// Check the isolated store at failure time: a restored DB must not be discarded.
+export function missingAgySessionPolicy(opts: {
+  confidential: boolean;
+  metadata: Record<string, unknown> | null;
+  runtimeMetadata?: Record<string, unknown>;
+  migratedId?: string;
+  agyHomeDir?: string;
+}): boolean | ((id: string) => boolean) {
+  if (opts.confidential) return true;
+  if (isDingTalkConversation(opts.metadata, opts.runtimeMetadata)) return true;
+  const { migratedId, agyHomeDir } = opts;
+  if (!migratedId || !/^[a-zA-Z0-9_-]{1,200}$/.test(migratedId)) return false;
+  return id => id === migratedId && !readAgyConversationStateSnapshot(id, { agyHomeDir }).dbExists;
+}
+
 export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-handoff' | 'killed' | 'crashed'> {
   const cliInfo = inspectAgyCli();
   if (!cliInfo.readyForSignIn) throw new Error('Antigravity CLI is missing or incompatible. Install the current official CLI and run lmc agy --check.');
@@ -356,9 +375,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const startupPreOverrideAccountId = !startupSharedRuntime
     ? resolveSharedAccountOverrideForSession(startupReconnectId, configuration.lmcHomeDir)
     : null;
-  const prefetchedMarketplaceToken = startupSharedRuntime
-    ? startupSharedRuntime.token
-    : (startupPreOverrideAccountId ? null : opts.credentials.token);
+  const prefetchedMarketplaceToken = sessionMarketplaceToken(startupSharedRuntime, startupPreOverrideAccountId, () => opts.credentials.token);
   const prefetchedMarketplacePromise = prefetchedMarketplaceToken
     ? fetchMarketplaceRuntimeBundleWithStatus(prefetchedMarketplaceToken).catch(() => ({ bundle: null, fetchFailed: true }))
     : null;
@@ -449,11 +466,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   checkAuthentication = registerEngineAuth(session, 'agy', process.cwd());
   const refreshCursor = process.env.HAPPY_REFRESH_RECEIVE_SEQ;
   const isRefreshRelaunch = refreshCursor !== undefined;
+  let migrated = process.env.HAPPY_MIGRATION_TARGET === '1';
   if (reconnectId) {
     session.suppressNextArchiveSignal();
     if (isRefreshRelaunch) session.resumeIncomingMessagesFrom(Number(refreshCursor));
     else session.skipExistingMessages();
     await session.updateMetadata(m => {
+      if (m.machineId && m.machineId !== metadata.machineId) migrated = true;
       const switched = m.flavor !== undefined && m.flavor !== 'agy';
       const nextModelMode = switched || opts.model
         ? metadata.modelMode
@@ -576,6 +595,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     exit: () => { refreshHandoff = true; shouldExit = true; messageQueue.close(); abortController.abort(); notifyAutonomousTurnSettled(); },
   });
   const sharedRuntime = getSharedRuntime();
+  const isDingTalk = () => isDingTalkConversation(session.getMetadata(), sharedRuntime?.metadata);
   let activeConversationId: string | undefined =
     initialResumeConversationId ??
     (sharedRuntime?.resume && typeof sharedRuntime.metadata.agyConversationId === 'string'
@@ -603,7 +623,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     : (transferProvenance?.agyConversationId ?? undefined);
   // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
   // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
-  const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
+  const getMarketplaceToken = () => sessionMarketplaceToken(sharedRuntime, policyAccountId, () => session.getAuthToken?.() ?? null);
+  const effectiveMarketplaceToken = getMarketplaceToken();
   const initialMarketplaceFetch = (policyAccountId && !sharedRuntime)
     ? { bundle: null, fetchFailed: false }
     : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
@@ -742,6 +763,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       })
     : '';
   let marketplaceCatalogInjected = Boolean(activeConversationId);
+  // Restore only dispatch information on resume. The provider already has the previous catalog.
+  let restoreOwnerRoster = marketplaceCatalogInjected && !policyAccountId && marketplaceBundle?.groupSafeOnly !== true
+    && !isQuickAskSession && !isConfidentialSession && !isSpecialistServiceSession;
   const boundLanWorkspaceTracker = createBoundLanWorkspacePromptTracker();
   let currentPeerAwareness = true;
   let currentPeerExcludedSessionIds: string[] = [];
@@ -781,7 +805,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     ? null
     : createMarketplaceCatalogFreshnessTracker({
         initialBundle: marketplaceBundle,
-        getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+        getAuthToken: getMarketplaceToken,
         onUpdated: (nextBundle) => {
           // First, so a revoked server loses its approval even if a later step throws.
           refreshGroupSafeAccess(nextBundle);
@@ -953,7 +977,13 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     permissionMode,
     model: displayedModel,
     transport: cliInfo.supportsAcp === false ? 'print' : undefined,
-    allowFreshSessionOnNotFound: isConfidentialSession,
+    allowFreshSessionOnNotFound: missingAgySessionPolicy({
+      confidential: isConfidentialSession,
+      metadata: session.getMetadata(),
+      runtimeMetadata: sharedRuntime?.metadata,
+      migratedId: migrated || (sharedRuntime?.clusterManaged && sharedRuntime.resume) ? activeConversationId : undefined,
+      agyHomeDir: agyIsolation?.agyCliHomeDir,
+    }),
     onConversationCleared: () => {
       activeConversationId = undefined;
       marketplaceCatalogInjected = false;
@@ -1237,7 +1267,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           : null;
       const rawError = typeof payload?.error === 'string' ? payload.error.trim() : '';
       if (rawError) {
-        const notice = formatAgyUpstreamRetryNotice(rawError);
+        const notice = isDingTalk() ? '模型服务暂时无法响应，正在自动重试。发送 /stop 可中止本轮。'
+          : formatAgyUpstreamRetryNotice(rawError);
         lastUpstreamRetrySummary = rawError.replace(/\s+/g, ' ').slice(0, 160);
         if (turnActive || autonomousTurnActive) {
           progressMonitor.progress();
@@ -1284,7 +1315,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         }
         void workerFailures?.onFailure(msg.detail);
         messageBuffer.addMessage(`Error: ${msg.detail}`, 'status');
-        sendEnvelopes(sessionManager.mapMessage({ type: 'model-output', textDelta: formatAgyStatusMessageText(msg.detail) }));
+        sendEnvelopes(sessionManager.mapMessage({ type: 'model-output', textDelta: formatAgyStatusMessageText(msg.detail, isDingTalk()) }));
       }
       if ((msg.status === 'idle' || msg.status === 'error') && !turnActive && autonomousTurnActive) {
         const endStatus =
@@ -1783,7 +1814,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (!backend.isAcpRunning) {
           if (marketplaceNeedsRecovery && !(policyAccountId && !sharedRuntime)) {
             const recovered = await fetchMarketplaceRuntimeBundleWithStatus(
-              typeof session.getAuthToken === 'function' ? session.getAuthToken() : null,
+              getMarketplaceToken(),
               { timeoutMs: 3000, maxAttempts: 1 },
             );
             if (recovered.bundle) {
@@ -1855,7 +1886,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         }
         const isSlashCommand = batch.message.trimStart().startsWith('/');
         const systemBlocks: string[] = [];
-        const shouldPrependMarketplace = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
         const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
           allowPromptNotice: !isSlashCommand,
         });
@@ -1863,10 +1893,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         lastTurnWasRoutine = isRoutineTurn;
         const missionTurnStartedAt = Date.now();
         // Run independent pre-turn checks concurrently to trim per-turn TTFT overhead.
-        const [catalogDeltaNotice, peerAwarenessNotice] = await Promise.all([
-          shouldPrependMarketplace
-            ? Promise.resolve<string | null>(null)
-            : (marketplaceFreshness?.checkForTurnDelta({ allowPromptNotice: !isSlashCommand }) ?? Promise.resolve(null)),
+        const [catalogTurn, peerAwarenessNotice] = await Promise.all([
+          resolveMarketplaceTurnPrompt(marketplaceFreshness, isSlashCommand, marketplaceCatalogInjected, () => ownerMarketplaceCatalogPrompt, restoreOwnerRoster),
           peerSessionTracker.consumeTurnNotice({
             allowPromptNotice: !isSlashCommand,
             isRoutineTurn,
@@ -1877,11 +1905,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           }),
           dynamicMission?.onTurnStart(batch.message) ?? Promise.resolve(),
         ]);
-        if (shouldPrependMarketplace) {
-          systemBlocks.push(ownerMarketplaceCatalogPrompt);
-        } else if (catalogDeltaNotice) {
-          systemBlocks.push(catalogDeltaNotice);
-        }
+        if (catalogTurn.prompt) systemBlocks.push(catalogTurn.prompt);
         if (boundLanNotice) {
           systemBlocks.push(boundLanNotice);
         }
@@ -1919,7 +1943,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           sessionId: session.sessionId,
           inbox: new Set(batch.attachments?.flatMap(a => a.file ? [a.file.path] : [])),
         } : undefined);
-        if (shouldPrependMarketplace) marketplaceCatalogInjected = true;
+        if (catalogTurn.sentFullCatalog) marketplaceCatalogInjected = true;
+        if (!isSlashCommand) restoreOwnerRoster = false;
         if (appendPromptPlan) appendSystemPromptTracker.commit(appendPromptPlan.nextState);
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));

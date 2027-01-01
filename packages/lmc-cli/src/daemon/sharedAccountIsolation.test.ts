@@ -10,6 +10,7 @@ import {
     resolveClaudeSharedAccountIsolation,
     resolveCodexSharedAccountIsolation,
 } from './sharedAccountIsolation';
+import { startHookServer } from '@/claude/utils/startHookServer';
 import { cleanupHookSettingsFile, generateHookSettingsFile } from '@/claude/utils/generateHookSettings';
 
 describe('sharedAccountIsolation', () => {
@@ -123,6 +124,46 @@ describe('sharedAccountIsolation', () => {
             expect(bobSharedSkillsIso.mcpServers).toEqual({});
         });
 
+        it('serves only the local Owner launch from the exact hook URL returned after listening', async () => {
+            let reads = 0;
+            const owner = await startHookServer({
+                onSessionHook: () => {},
+                onOwnerRosterPrompt: async () => ++reads === 1 ? 'QA reviews release notes' : null,
+            });
+            const otherOwner = await startHookServer({ onSessionHook: () => {}, onOwnerRosterPrompt: async () => 'Other Owner roster' });
+            const member = await startHookServer({ onSessionHook: () => {} });
+            try {
+                expect(member).not.toHaveProperty('localRosterHookUrl');
+                expect(owner.localRosterHookUrl).toBeTruthy();
+                const localSettings = generateHookSettingsFile(owner.port, { localRosterHookUrl: owner.localRosterHookUrl });
+                hookFiles.push(localSettings);
+                const config = JSON.parse(readFileSync(localSettings, 'utf8'));
+                const hook = config.hooks.UserPromptSubmit[0].hooks[0];
+                expect(hook.url).toBe(owner.localRosterHookUrl);
+                const url = new URL(hook.url);
+                const submit = { method: 'POST', body: 'user text stays out of the roster' };
+                const otherUrl = new URL(otherOwner.localRosterHookUrl!);
+                expect(await (await fetch(otherUrl, submit)).json()).toEqual({
+                    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'Other Owner roster' },
+                });
+                const wrongLaunch = new URL(url);
+                wrongLaunch.pathname = otherUrl.pathname;
+                expect((await fetch(wrongLaunch, submit)).status).toBe(404);
+                const memberUrl = new URL(url);
+                memberUrl.port = String(member.port);
+                expect((await fetch(memberUrl, submit)).status).toBe(404);
+                expect(reads).toBe(0);
+                expect(await (await fetch(url, submit)).json()).toEqual({
+                    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'QA reviews release notes' },
+                });
+                expect(await (await fetch(url, submit)).json()).toEqual({});
+            } finally {
+                owner.stop();
+                otherOwner.stop();
+                member.stop();
+            }
+        });
+
         it('disables Claude.ai cloud plugin/skill/connector sync only for isolated shared accounts', () => {
             const ownerHookPath = generateHookSettingsFile(41001);
             hookFiles.push(ownerHookPath);
@@ -130,9 +171,17 @@ describe('sharedAccountIsolation', () => {
             expect(ownerSettings.syncClaudeAiPlugins).toBeUndefined();
             expect(ownerSettings.disableClaudeAiConnectors).toBeUndefined();
 
-            const sharedHookPath = generateHookSettingsFile(41002, { isolatedSharedAccount: true });
+            const localRosterHookUrl = 'http://127.0.0.1:41001/hook/roster/00000000-0000-4000-8000-000000000001';
+            const localHookPath = generateHookSettingsFile(41001, { localRosterHookUrl });
+            hookFiles.push(localHookPath);
+            const localSettings = JSON.parse(readFileSync(localHookPath, 'utf8'));
+            expect(localSettings.hooks.UserPromptSubmit[0].hooks[0]).toMatchObject({ type: 'http', url: localRosterHookUrl });
+            expect(ownerSettings.hooks.UserPromptSubmit).toBeUndefined();
+            if (process.platform !== 'win32') expect(lstatSync(localHookPath).mode & 0o077).toBe(0);
+            const sharedHookPath = generateHookSettingsFile(41001, { isolatedSharedAccount: true, localRosterHookUrl });
             hookFiles.push(sharedHookPath);
             const sharedSettings = JSON.parse(readFileSync(sharedHookPath, 'utf8'));
+            expect(sharedSettings.hooks.UserPromptSubmit).toBeUndefined();
             expect(sharedSettings.syncClaudeAiPlugins).toBe(false);
             expect(sharedSettings.syncClaudeAiSkills).toBe(false);
             expect(sharedSettings.disableClaudeAiConnectors).toBe(true);
@@ -474,12 +523,14 @@ describe('sharedAccountIsolation', () => {
             mkdirSync(join(codexSkillsDir, '.system'), { recursive: true });
             writeFileSync(join(codexSkillsDir, '.system', 'keep.txt'), 'ok');
 
-            const codexHome = prepareCodexSharedAccountHome({
+            const homeOptions = {
                 accountId: 'acct_member',
                 lmcHomeDir: lmcHome,
                 hostHomeDir: hostHome,
+                hostCodexHomeDir: join(hostHome, '.codex'),
                 userRoot,
-            });
+            };
+            const codexHome = prepareCodexSharedAccountHome(homeOptions);
             expect(readFileSync(join(codexHome.codexHomeDir, 'skills', 'archify', 'SKILL.md'), 'utf8')).toBe('# Archify\n');
             expect(readFileSync(join(codexHome.codexHomeDir, 'skills', 'brainstorming', 'SKILL.md'), 'utf8')).toBe('# Brainstorming\n');
             expect(readFileSync(join(codexHome.codexHomeDir, 'skills', 'product-prd', 'SKILL.md'), 'utf8')).toBe('# PRD\n');
@@ -512,19 +563,19 @@ describe('sharedAccountIsolation', () => {
 
             // Smaller host value is bumped to 262144; larger host value is preserved without duplicate keys; huge values are clamped
             writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 32768\n');
-            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            prepareCodexSharedAccountHome(homeOptions);
             const bumpedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
             expect(bumpedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
             expect(bumpedConfig).toContain('project_doc_max_bytes = 262144');
 
             writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 524288\n');
-            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            prepareCodexSharedAccountHome(homeOptions);
             const preservedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
             expect(preservedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
             expect(preservedConfig).toContain('project_doc_max_bytes = 524288');
 
             writeFileSync(join(hostHome, '.codex', 'config.toml'), 'model = "gpt-5.4"\nproject_doc_max_bytes = 1e21\n');
-            prepareCodexSharedAccountHome({ accountId: 'acct_member', lmcHomeDir: lmcHome, hostHomeDir: hostHome, userRoot });
+            prepareCodexSharedAccountHome(homeOptions);
             const clampedConfig = readFileSync(join(codexHome.codexHomeDir, 'config.toml'), 'utf8');
             expect(clampedConfig.match(/project_doc_max_bytes/g)).toHaveLength(1);
             expect(clampedConfig).toContain('project_doc_max_bytes = 16777216');

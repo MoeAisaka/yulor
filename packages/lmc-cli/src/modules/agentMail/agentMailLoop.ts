@@ -368,7 +368,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 if (reliable && !stopped) await acknowledgeProcessedMail(session, mail, () => !stopped);
                 // Team Colleague AI Liaison: run after agent-mail delivery/ack so liaison HTTP never blocks hub/worker mail.
                 // Strictly scoped to regular non-isolated peer sessions; if a session is ineligible (isolated, worker,
-                // sidechat, or group), retry digest revocation until server confirms deletion — even after restart.
+                // sidechat, or group), retry transient withdrawal failures, including after restart. A forbidden scope is terminal.
                 const liaisonEligibleRole = derivedRole !== 'worker' && derivedRole !== 'group' && derivedRole !== 'sidechat';
                 if (!stopped && derivedRole !== 'group' && !isConfidentialOrQuickAskMeta(currentMeta)) {
                     try {
@@ -454,9 +454,9 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     }
                 }
             } else if (!stopped && autoArchiveOptions?.isGroupBot !== true) {
-                // Even when agentMail=false (including after restart), revoke any server-side digest until confirmed.
+                // Even when agentMail=false (including after restart), attempt withdrawal and retry transient failures.
                 // Confidential and Quick Ask sessions are blocked from /v1/lmc/liaison/* at the runtimeScope boundary,
-                // so never call revokeDigest() (which would loop on HTTP 403).
+                // so skip withdrawal for these sessions entirely.
                 const m = session.getMetadata();
                 if (!isConfidentialOrQuickAskMeta(m)) {
                     const ineligibleNow =

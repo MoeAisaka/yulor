@@ -83,7 +83,9 @@ describe('explicit business context authorization', () => {
         let revoked = false;
         registerSpecialistRoutes(app, {
             origin: '', enableScheduler: false,
-            verifyToken: async token => ({ kind: 'web', userId: token }),
+            verifyToken: async token => token.startsWith('dm-')
+                ? { kind: 'session', userId: token.slice(3), extras: { sessionId: token, machineId: 'machine', botMode: 'dm' } }
+                : { kind: 'web', userId: token },
             loadAccount: async id => ({ id, displayName: id, role: 'admin', enabled: true }),
             loadDispatchMachine: async () => ({ accountId: 'owner', supportsIsolation: async () => true }),
             ownsSession: async () => true,
@@ -117,9 +119,12 @@ describe('explicit business context authorization', () => {
             expect(JSON.stringify(specialistStore.listRuns())).not.toContain('Forecast');
             expect((await query()).json().context).toContain('Forecast');
             expect((await query('other')).statusCode).toBe(403);
+            expect((await query('dm-owner')).json().context).toContain('Forecast');
+            expect((await query('dm-other')).statusCode).toBe(403);
             revoked = true;
             expect((await dispatch()).statusCode).toBe(403);
             expect((await query()).statusCode).toBe(403);
+            expect((await query('dm-owner')).statusCode).toBe(403);
             expect(prompts).toHaveLength(1);
         } finally {
             await app.close();

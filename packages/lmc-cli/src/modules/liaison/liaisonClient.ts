@@ -213,7 +213,8 @@ export class LiaisonClient {
     /**
      * Revokes this session's open work digest immediately.
      * Intentionally bypasses `backoffUntil` so isolation/privacy revocation is NEVER skipped due to prior errors.
-     * Returns `true` ONLY when server confirms deletion or 404 (already absent); returns `false` on transient error so caller retries.
+     * Returns true when retries should stop (deleted, absent, or forbidden for this scope).
+     * A 403 is terminal for this revocation only. Other liaison calls keep their normal backoff.
      */
     async revokeDigest(): Promise<boolean> {
         try {
@@ -224,7 +225,7 @@ export class LiaisonClient {
             return true;
         } catch (error) {
             const status = extractStatus(error);
-            if (status === 404) return true;
+            if (status === 403 || status === 404) return true;
             logger.debug(`[liaison] revokeDigest failed (${status ? `HTTP ${status}` : (error instanceof Error ? error.message : String(error))}); will retry`);
             return false;
         }

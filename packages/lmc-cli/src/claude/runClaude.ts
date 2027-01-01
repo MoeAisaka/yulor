@@ -41,6 +41,7 @@ import { claudeGoalAvailable, prepareClaudeAutomaticGoal, normalizeClaudeGoalEch
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { createSpecialistRosterNotice } from '@/modules/marketplace/specialistRoster';
 import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
@@ -109,6 +110,7 @@ import {
     loadLastKnownGoodMcpSnapshot,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
+    sessionMarketplaceToken,
     renderMarketplaceSessionPromptBlocks,
     saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
@@ -201,9 +203,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Overlap Marketplace runtime bundle fetch with machine/session/daemon registration.
     // Strict shared-member isolation: never prefetch owner bundle for legacy override sessions.
     const startupSharedRuntime = getSharedRuntime();
-    const prefetchedMarketplaceToken = startupSharedRuntime
-        ? startupSharedRuntime.token
-        : (preSessionOverride ? null : credentials.token);
+    const prefetchedMarketplaceToken = sessionMarketplaceToken(startupSharedRuntime, preSessionOverride, () => credentials.token);
     const prefetchedMarketplacePromise = prefetchedMarketplaceToken
         ? fetchMarketplaceRuntimeBundle(prefetchedMarketplaceToken).catch(() => null)
         : null;
@@ -613,7 +613,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — NEVER fetch the owner's Marketplace bundle and apply it to a shared member!
-    const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
+    const getMarketplaceToken = () => sessionMarketplaceToken(sharedRuntime, policyAccountId, () => session.getAuthToken?.() ?? null);
+    const effectiveMarketplaceToken = getMarketplaceToken();
     const rawMarketplaceBundle = (effectiveIsolatedSharedAccount && !sharedRuntime)
         ? null
         : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
@@ -816,7 +817,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         ? null
         : createMarketplaceCatalogFreshnessTracker({
             initialBundle: marketplaceBundle,
-            getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            getAuthToken: getMarketplaceToken,
             onUpdated: (nextBundle) => {
                 if (!effectiveIsolatedSharedAccount) {
                     materializeMarketplaceSkillsAndWorkflows(nextBundle, {
@@ -1094,7 +1095,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     logger.debug(`[START] Happy MCP server started at ${happyServer.url}`);
 
     // Start Hook server for receiving Claude session notifications
+    const readOwnerSpecialistRoster = !effectiveIsolatedSharedAccount && marketplaceBundle?.groupSafeOnly !== true
+        && !isQuickAskSession && !isConfidentialSession && !isSpecialistServiceSession
+        ? marketplaceFreshness?.readSpecialistRoster : undefined;
+    let localRosterNotice = readOwnerSpecialistRoster && createSpecialistRosterNotice(readOwnerSpecialistRoster);
     const hookServer = await startHookServer({
+        onOwnerRosterPrompt: readOwnerSpecialistRoster ? async () => {
+            if (currentRunMode !== 'local' || !currentSession || currentSession.nativeComputer) return null;
+            return localRosterNotice?.() ?? null;
+        } : undefined,
         onSessionHook: (sessionId, data) => {
             logger.debug(`[START] Session hook received: ${sessionId}`, data);
 
@@ -1118,6 +1127,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             if (currentSession) {
                 const previousSessionId = currentSession.sessionId;
                 if (previousSessionId !== sessionId) {
+                    if (readOwnerSpecialistRoster) localRosterNotice = createSpecialistRosterNotice(readOwnerSpecialistRoster);
                     logger.debug(`[START] Claude session ID changed: ${previousSessionId} -> ${sessionId}`);
                     currentSession.onSessionFound(sessionId);
                 }
@@ -1496,6 +1506,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         const specialCommand = parseSpecialCommand(message.content.text);
 
         if (specialCommand.type === 'compact') {
+            if (currentRunMode === 'remote' && currentSession?.blockedClaudeResumeId) {
+                if (message.meta?.queueKey) session.sendSessionEvent({ type: 'queue-released', keys: [message.meta.queueKey] });
+                session.sendSessionEvent({ type: 'message', message: '原会话记录不可用，无法压缩。请发送 /clear 清理上下文，或新建会话后重新发送。' });
+                return;
+            }
             logger.debug('[start] Detected /compact command');
             messageQueue.pushIsolateAndClear(specialCommand.originalMessage || message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: message.localKey });
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
@@ -1506,7 +1521,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             logger.debug('[start] Detected /clear command');
             boundLanWorkspaceTracker.reset();
             peerSessionTracker.reset();
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: message.localKey });
+            if (currentRunMode === 'remote' && currentSession?.blockedClaudeResumeId) {
+                // Keep the blocked prompts visible for manual resend. The recovery
+                // handler retires them only after authorizing this reset.
+                messageQueue.pushIsolated('/clear', currentEnhancedMode(), undefined, { key: message.localKey });
+            } else {
+                messageQueue.pushIsolateAndClear(specialCommand.originalMessage || message.content.text, currentEnhancedMode(), attachmentsForThisMessage, { key: message.localKey });
+            }
             logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
         }
@@ -1744,6 +1765,17 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         onSessionReady: (sessionInstance) => {
             // Store reference for hook server callback
             currentSession = sessionInstance;
+            sessionInstance.migratedSessionId = sharedRuntime?.clusterManaged && sharedRuntime.resume
+                ? initialResumeClaudeId ?? session.getMetadata()?.claudeSessionId ?? undefined
+                : authoritativeMigrationClaudeSessionId;
+            sessionInstance.readOwnerSpecialistRoster = readOwnerSpecialistRoster;
+            const localRosterHookUrl = hookServer.localRosterHookUrl;
+            if (readOwnerSpecialistRoster && localRosterHookUrl) {
+                sessionInstance.createLocalRosterHookSettings = () => {
+                    localRosterNotice = createSpecialistRosterNotice(readOwnerSpecialistRoster);
+                    return generateHookSettingsFile(hookServer.port, { localRosterHookUrl });
+                };
+            }
             if (isConfidentialSession) {
                 if (sessionInstance.sessionId) recordClaudeConfidentialMarker(false, sessionInstance.sessionId);
                 sessionInstance.addSessionFoundCallback((sid) => recordClaudeConfidentialMarker(false, sid));

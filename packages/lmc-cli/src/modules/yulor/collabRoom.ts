@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { allowsGroupAction } from './groupActions';
 import type { YulorToolPort, YulorToolResponse } from './tools';
 import { readSpecialistBirthFromEnv } from './specialistRuntime';
 
@@ -20,11 +21,15 @@ export const collabRoomTool = {
     inputSchema: args.shape,
 };
 
-export async function runCollabRoom(port: Pick<YulorToolPort, 'marketplaceRequest'>, raw: unknown): Promise<YulorToolResponse> {
+export async function runCollabRoom(port: Pick<YulorToolPort, 'marketplaceRequest' | 'isGroupBot'>, raw: unknown): Promise<YulorToolResponse> {
     const parsed = args.safeParse(raw);
     if (!parsed.success) return { isError: true, text: 'Invalid room arguments.' };
     const input = parsed.data;
+    if (port.isGroupBot && !allowsGroupAction('collab_room', input.action))
+        return { isError: true, text: 'Group rooms only support public collaboration.' };
     const birth = readSpecialistBirthFromEnv();
+    if (!birth && input.action === 'send')
+        return { isError: true, text: 'Only an active room specialist can send a peer message.' };
     if (birth && (birth.specialistChildWorker || !['read', 'send'].includes(input.action) || input.text === '/stop'))
         return { isError: true, text: 'Only a human can control a room.' };
     if ((input.action === 'create' && (!input.title || !input.members)) ||

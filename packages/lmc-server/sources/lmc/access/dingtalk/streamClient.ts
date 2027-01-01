@@ -28,6 +28,22 @@ export const STREAM_DEDUPE_TTL_MS = 5 * 60_000;
 export const STREAM_DEDUPE_MAX = 2_000;
 const ENDPOINT_HOST_RE = /(?:^|\.)dingtalk\.com$/i;
 
+// Keep stable diagnostic codes inside the reconnect loop. Only these labels reach the UI.
+export function streamErrorText(code: string | null): string | null {
+    if (!code) return null;
+    switch (code) {
+        case 'gateway_rejected': return '钉钉拒绝连接，请检查机器人应用配置。';
+        case 'gateway_invalid_endpoint':
+        case 'gateway_invalid_response': return '钉钉返回的连接信息无效，正在重试。';
+        case 'gateway_timeout':
+        case 'idle_timeout':
+        case 'socket_open_timeout': return '钉钉连接超时，正在重连。';
+        case 'socket_closed':
+        case 'server_disconnect': return '钉钉连接已断开，正在重连。';
+        default: return '钉钉连接暂时不可用，正在重试。';
+    }
+}
+
 export type DingtalkStreamState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 /** The slice of the standard WebSocket this client uses; the runtime's global one satisfies it. */

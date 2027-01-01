@@ -43,14 +43,26 @@ describe('new words in every language', () => {
     });
 });
 
-it('ships 2.10.235 in the version and both changelogs, the English one free of CJK', () => {
+it.each(Object.keys(languages))('%s explains specialist routing', name => {
+    const groupHint = languages[name].dingtalk.bot.allowedGroupsHint;
+    expect(groupHint).toContain('/new');
+    expect(groupHint).toContain('/stop');
+    expect(groupHint).toContain('20');
+    const hint = languages[name].lmc.automation.specialistsHint;
+    expect(hint).toMatch(/independent code reviews|unabhängige Code-Reviews|revues de code indépendantes|revisiones independientes|независимую проверку кода|独立したコードレビュー|跨模型独立代码审查|跨模型獨立程式碼審查/);
+    if (name === 'fallback' || name === 'en') expect(hint).toContain('on-duty specialists first');
+    else expect(hint).not.toBe(en.lmc.automation.specialistsHint);
+});
+
+it('keeps the latest release aligned with both changelogs and the English log free of CJK', () => {
     const read = (path: string) => readFileSync(resolve(__dirname, path), 'utf8');
-    expect(read('../../app.config.js')).toContain('version: "2.10.235"');
+    const version = read('../../app.config.js').match(/version: "([0-9.]+)"/)?.[1];
+    expect(version).toBeTruthy();
     const [zh, english] = [read('../changelog/changelog.json'), read('../changelog/changelog.en.json')];
     for (const text of [zh, english]) {
         const log = JSON.parse(text);
         expect(log.latestTitle).toBe(log.entries[0].title);
-        expect(log.latestTitle).toContain('2.10.235');
+        expect(log.latestTitle.startsWith(`Yulor ${version} `)).toBe(true);
     }
     expect(english).not.toMatch(/[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/);
 });

@@ -15,6 +15,7 @@
  *   - Errors never carry tokens, URLs or response bodies.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import nacl from 'tweetnacl';
@@ -146,6 +147,7 @@ export function detectBotMediaMime(bytes: Uint8Array, fileName?: string | null):
     if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp';
     if (startsWith(bytes, [0x42, 0x4d])) return 'image/bmp';
     if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
+    if (startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) return 'application/zip'; // empty ZIP
     if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04])) return OFFICE_ZIP.has(extension) ? EXTENSION_MIME[extension] : 'application/zip';
     if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0])) return ['doc', 'xls', 'ppt'].includes(extension) ? EXTENSION_MIME[extension] : 'application/octet-stream';
     const byName = EXTENSION_MIME[extension];
@@ -220,6 +222,73 @@ export function safeGroupMedia(file: BotMediaFile) {
         return !!entry && archive.includes('[Content_Types].xml') && archive.includes(entry);
     }
     return mime === 'application/pdf';
+}
+
+const nativeTextExtensions = new Set(['md', 'sql', 'txt', 'html', 'htm', 'csv', 'json']);
+
+export function isBotUtf8TextAttachment(bytes: Uint8Array, name: string): boolean {
+    return nativeTextExtensions.has(extensionOf(name)) && !bytes.includes(0) && isUtf8(bytes);
+}
+
+const officeMainPart: Record<string, string> = { docx: 'word/document.xml', xlsx: 'xl/workbook.xml', pptx: 'ppt/presentation.xml' };
+
+/** Inspect directory and local file headers only. A main-part name in the payload is not an Office part. */
+function validNativeZip(bytes: Uint8Array, mainPart?: string): boolean {
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    // The optional end-of-directory comment has a 16-bit length.
+    let end = buf.length - 22;
+    const lower = Math.max(0, end - 0xffff);
+    while (end >= lower && !(buf.readUInt32LE(end) === 0x06054b50 && end + 22 + buf.readUInt16LE(end + 20) === buf.length)) end--;
+    if (end < lower || buf.readUInt32LE(end + 4) !== 0) return false;
+    const entries = buf.readUInt16LE(end + 10);
+    const directory = buf.readUInt32LE(end + 16);
+    if (!entries && directory !== 0) return false;
+    if (buf.readUInt16LE(end + 8) !== entries || directory + buf.readUInt32LE(end + 12) !== end) return false;
+    let contentTypes = false;
+    let main = false;
+    let pos = directory;
+    for (let i = 0; i < entries; i++) {
+        if (pos + 46 > end || buf.readUInt32LE(pos) !== 0x02014b50) return false;
+        const nameLength = buf.readUInt16LE(pos + 28);
+        const next = pos + 46 + nameLength + buf.readUInt16LE(pos + 30) + buf.readUInt16LE(pos + 32);
+        const local = buf.readUInt32LE(pos + 42);
+        if (!nameLength || next > end || local + 30 > directory || buf.readUInt32LE(local) !== 0x04034b50) return false;
+        const data = local + 30 + nameLength + buf.readUInt16LE(local + 28);
+        const name = buf.subarray(pos + 46, pos + 46 + nameLength);
+        if (buf.readUInt16LE(local + 26) !== nameLength || data + buf.readUInt32LE(pos + 20) > directory
+            || !name.equals(buf.subarray(local + 30, local + 30 + nameLength))) return false;
+        if (mainPart) {
+            const part = name.toString('utf8');
+            contentTypes ||= part === '[Content_Types].xml';
+            main ||= part === mainPart;
+        }
+        pos = next;
+    }
+    return pos === end && (!mainPart || (contentTypes && main));
+}
+
+/** Only for Agent publications. Return the cleaned upload name once its actual bytes are accepted. */
+export function nativeBotMediaName(file: BotMediaFile): string | null {
+    const { bytes } = file;
+    if (!bytes.length || bytes.length > BOT_MEDIA_MAX_FILE_BYTES) return null;
+    const signature = detectBotMediaMime(bytes);
+    const name = sanitizeBotMediaFileName(file.name, signature, 0);
+    const ext = extensionOf(name);
+    if (nativeTextExtensions.has(ext)) {
+        // Short BMP/GIF signatures can also be the first letters of a plain-text report.
+        const possibleText = signature === 'application/octet-stream' || signature === 'image/bmp' || signature === 'image/gif';
+        return possibleText && isBotUtf8TextAttachment(bytes, name) ? name : null;
+    }
+    const mime = detectBotMediaMime(bytes, name);
+    if (EXTENSION_MIME[ext] !== mime) return null;
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') {
+        if (bytes.length > 5 * 1024 * 1024 || (ext === 'png' && !startsWith(bytes, [0, 0, 0, 13, 73, 72, 68, 82], 8))) return null;
+        const size = readBotImageSize(bytes, mime);
+        return size && size.width * size.height <= 40_000_000 ? name : null;
+    }
+    if (ext === 'doc' || ext === 'xls' || ext === 'ppt') return startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) ? name : null;
+    if (ext === 'zip' || OFFICE_ZIP.has(ext)) return validNativeZip(bytes, officeMainPart[ext]) ? name : null;
+    return ext === 'pdf' ? name : null;
 }
 
 export type BotMediaFailure = 'unsupported' | 'unavailable' | 'too_large' | 'turn_too_large';
@@ -327,7 +396,7 @@ export async function downloadBotInboundMedia(deps: { fetch: FetchLike; getAppTo
 }
 
 /**
- * Downloads a single-chat inbound DingTalk voice clip strictly in memory within `VOICE_MAX_AUDIO_BYTES`
+ * Downloads an admitted DingTalk voice clip strictly in memory within `VOICE_MAX_AUDIO_BYTES`
  * for server Whisper fallback when DingTalk's built-in `recognition` field is empty.
  */
 export async function downloadBotInboundAudio(

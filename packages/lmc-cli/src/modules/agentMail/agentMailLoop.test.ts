@@ -490,8 +490,11 @@ describe('stale pre-boot review-accepted auto-archive guard', () => {
         await vi.advanceTimersByTimeAsync(1000);
         expect(mockLiaisonPublish).not.toHaveBeenCalled();
         expect(mockLiaisonPoll).not.toHaveBeenCalled();
-        expect(mockLiaisonRevoke).toHaveBeenCalledTimes(1);
+        // Terminal withdrawal (including HTTP 403) must survive subsequent polls and shutdown.
+        await vi.advanceTimersByTimeAsync(61_000);
+        await wLoop.pollNow();
         wLoop.stop();
+        expect(mockLiaisonRevoke).toHaveBeenCalledTimes(1);
 
         mockLiaisonRevoke.mockClear();
         const group = sessionWith({});

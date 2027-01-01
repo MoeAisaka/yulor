@@ -7,6 +7,13 @@ When the user asks you to create, export, or deliver a file, use the available p
 Only publish the requested deliverables, not ordinary source-code edits, incidental logs, credentials, or unrelated files. Reuse the returned job_id while uploading; wait for state=ready before claiming delivery. If cardPending=true, give the returned file.url and explain that the card is pending; do not upload the file again just to recreate the card.
 The default saved file requires the same LMC account to sign in and remains available after the source computer goes offline. Do not describe it as an anonymous direct-download URL. Only when the user explicitly requests external sharing or an app-import URL, use share_file on the saved asset with public_requested=true; report the returned expiry and link. Anyone holding that link can download until expiry or revocation. The default expiry is 24 hours (maximum 7 days). Use share_file action=revoke when asked to withdraw a link. Do not use legacy temporary scripts or publish anonymous links as a fallback for failed private delivery. If delivery fails, report the failure and retain the local result.`;
 
+/** Local-only sessions may poll an existing job or submit one local path. */
+export function isLocalPublicationRequest(input: { path?: unknown; job_id?: unknown; device_alias?: unknown }): boolean {
+    if (input.device_alias !== undefined) return false;
+    if (input.job_id !== undefined) return typeof input.job_id === 'string' && !!input.job_id && input.path === undefined;
+    return typeof input.path === 'string' && !!input.path.trim() && !/^[\\/]{2}/.test(input.path.trimStart());
+}
+
 export const FILE_PUBLISH_TOOL = {
     title: 'Save File To This Conversation',
     description: 'Default delivery for files the user asked you to create, export, or receive: save an encrypted persistent snapshot and add a downloadable card. Supports files inside the session workspace OR directly on a bound personal PC with Yulor Companion (pass device_alias, or pass an absolute personal-PC path to auto-stage via Companion with clean original filename). No extra upload confirmation is needed for that requested deliverable. Returns file.url when ready; the same LMC account must sign in. The snapshot remains available when the source computer goes offline. Never publish unrelated files, incidental source edits, or credentials. Reuse job_id until ready; cardPending means use the returned URL, not another upload. Does not create anonymous links, send to another person, or start another agent.',
@@ -22,7 +29,7 @@ export function groupPublishTool(sessionId?: string) {
     return {
         title: 'Deliver group report',
         description: 'Save a requested report generated for this conversation under ' + folder
-            + ' (xlsx, pdf, docx, csv, png, jpg). Use the relative path, then poll with job_id until ready.',
+            + ' (xlsx, pdf, docx, csv, png, jpg, jpeg, md, sql, txt, html, htm, json, pptx, zip). Use the relative path, then poll with job_id until ready.',
         inputSchema: {
             path: z.string().min(1).max(4096).optional().describe('Generated file under ' + folder),
             job_id: FILE_PUBLISH_TOOL.inputSchema.job_id,

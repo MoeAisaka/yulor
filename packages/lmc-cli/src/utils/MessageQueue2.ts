@@ -69,6 +69,7 @@ export class MessageQueue2<T> {
     private consumptionPaused = false;
     private onMessageHandler: ((message: string, mode: T) => void) | null = null;
     private onChangeHandler: ((snapshot: QueueSnapshotItem[]) => void) | null = null;
+    private readonly changeWaiters = new Set<() => void>();
     private onConsumeHandler: ((keys: string[]) => void) | null = null;
     private onDiscardHandler: ((keys: string[]) => void) | null = null;
     private autoConsumePredicate: ((item: QueueItem<T>) => boolean) | null = null;
@@ -100,6 +101,20 @@ export class MessageQueue2<T> {
      */
     setOnChange(handler: ((snapshot: QueueSnapshotItem[]) => void) | null): void {
         this.onChangeHandler = handler;
+    }
+
+    /** Wait for a queue edit or closure without claiming the head or replacing the UI listener. */
+    waitForChange(signal: AbortSignal): Promise<void> {
+        if (this.closed || signal.aborted) return Promise.resolve();
+        return new Promise(resolve => {
+            const wake = () => {
+                this.changeWaiters.delete(wake);
+                signal.removeEventListener('abort', wake);
+                resolve();
+            };
+            this.changeWaiters.add(wake);
+            signal.addEventListener('abort', wake, { once: true });
+        });
     }
 
     /** Durable UI receipts are enqueued before the queue changes. */
@@ -378,6 +393,7 @@ export class MessageQueue2<T> {
     close(): void {
         logger.debug(`[MessageQueue2] close() called`);
         this.closed = true;
+        for (const wake of this.changeWaiters) wake();
 
         // Notify any waiting caller
         if (this.waiter) {
@@ -524,6 +540,7 @@ export class MessageQueue2<T> {
     }
 
     private emitChange(): void {
+        for (const wake of this.changeWaiters) wake();
         if (!this.onChangeHandler) return;
         try {
             this.onChangeHandler(this.snapshot());

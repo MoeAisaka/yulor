@@ -1,5 +1,6 @@
 import { logger } from "@/ui/logger";
 import { claudeLocal, ExitCodeError } from "./claudeLocal";
+import { cleanupHookSettingsFile } from './utils/generateHookSettings';
 import { Session } from "./session";
 import { Future } from "@/utils/future";
 import { createSessionScanner } from "./utils/sessionScanner";
@@ -10,6 +11,7 @@ export type LauncherResult = { type: 'switch' } | { type: 'exit', code: number }
 export async function claudeLocalLauncher(session: Session): Promise<LauncherResult> {
 
     let scannerMessageChain = Promise.resolve();
+    let localHookSettings: string | undefined;
 
     // Create scanner
     const scanner = await createSessionScanner({
@@ -117,6 +119,7 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
             // Launch
             logger.debug('[local]: launch');
             try {
+                localHookSettings ??= session.createLocalRosterHookSettings?.();
                 await claudeLocal({
                     path: session.path,
                     sessionId: session.sessionId,
@@ -127,7 +130,7 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
                     claudeArgs: session.claudeArgs,
                     mcpServers: session.mcpServers,
                     allowedTools: session.allowedTools,
-                    hookSettingsPath: session.hookSettingsPath,
+                    hookSettingsPath: localHookSettings ?? session.hookSettingsPath,
                     sandboxConfig: session.sandboxConfig,
                 });
 
@@ -169,6 +172,8 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
             logger.debug('[local]: launch done');
         }
     } finally {
+
+        if (localHookSettings) cleanupHookSettingsFile(localHookSettings);
 
         // Resolve future
         exutFuture.resolve(undefined);

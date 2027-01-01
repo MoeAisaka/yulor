@@ -19,6 +19,9 @@ import {
     publishMarketplaceSummaryToSession,
     renderAiPersonalizationPromptBlock,
     renderMarketplaceCatalogPromptBlock,
+    renderMarketplaceSessionPromptBlocks,
+    resolveMarketplaceTurnPrompt,
+    sessionMarketplaceToken,
     renderPinnedContextsPromptBlock,
     resolveGroupSafeMcpAccess,
     sortPinnedContextsByPriority,
@@ -33,6 +36,7 @@ import {
 } from '@/daemon/sharedAccountPolicyProxy';
 import { prepareAgySharedAccountIsolation } from '@/daemon/sharedAccountIsolation';
 import { ALL_MEMBER_GLOBAL_RULES_MD, YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS } from '@/daemon/sharedUserEnv';
+import { createSpecialistRosterNotice, EMPTY_SPECIALIST_ROSTER, SPECIALIST_FIRST_RULE } from './specialistRoster';
 import { stripLmcSystemBlocks } from '@/codex/codexPrompt';
 import { renderTranscriptEntry } from '@/utils/sessionTranscript';
 
@@ -485,6 +489,8 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         // P2-7 / R2 P2-1: Nested marker / delimiter injection neutralized while preserving Mermaid `A --> B`
         const poisonedBundle: MarketplaceRuntimeBundle = {
             ...sampleBundle,
+            accountId: 'acct_ctx_test',
+            activeSpecialistsDigest: [{ id: 'sp_private001', name: 'Member-only specialist', role: 'Reviewer', duty: 'Review member drafts' }],
             contexts: [
                 {
                     itemId: 'ctx-mysql-ddl-spec',
@@ -559,6 +565,8 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             const claudeHomeRules = readFileSync(join(rtWithCtx.env.CLAUDE_CONFIG_DIR!, 'CLAUDE.md'), 'utf8');
             expect(claudeHomeRules).toContain('YULOR-PINNED-CONTEXTS BEGIN');
             expect(claudeHomeRules).toContain('Use BIGINT PK.');
+            expect(claudeHomeRules).toContain('sp_private001');
+            expect(claudeHomeRules).not.toContain('admin_manage_marketplace');
             const userRootAgents = readFileSync(join(rtWithCtx.userRoot!, 'AGENTS.md'), 'utf8');
             expect(userRootAgents).not.toContain('YULOR-PINNED-CONTEXTS BEGIN');
             expect(userRootAgents).not.toContain('YULOR-MARKETPLACE-CATALOG BEGIN');
@@ -569,6 +577,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
             expect(sharedRepoAgents).not.toContain('YULOR-SHARED-LAN-DEVICES BEGIN');
             expect(sharedRepoAgents).not.toContain('Use BIGINT PK.');
             expect(sharedRepoAgents).not.toContain('STALE_LEAK');
+            expect(sharedRepoAgents).not.toContain('sp_private001');
         } finally {
             await rtWithCtx.stop();
         }
@@ -603,7 +612,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         // Member global rules enforce product-layer voice, cloud workspace hygiene, Hub/Workers, red lines, and agent-assisted setup
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install OS-level packages');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v6 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v7 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Cross-Model Review');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerDispatchCapabilities');
@@ -1576,6 +1585,134 @@ describe('activeSpecialistsDigest rendering, hot-sync delta, allowlist stripping
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_specialist');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('team_liaison');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).not.toContain('Yulor 阅览室');
+    });
+
+    it('keeps the Owner credential out of both scoped and legacy member directory requests', () => {
+        const owner = vi.fn(() => 'owner-fixture');
+        expect(sessionMarketplaceToken({ token: 'member-fixture' }, 'member', owner)).toBe('member-fixture');
+        expect(sessionMarketplaceToken({ token: '' }, 'member', owner)).toBeNull();
+        expect(sessionMarketplaceToken(null, 'legacy-member', owner)).toBeNull();
+        expect(owner).not.toHaveBeenCalled();
+        expect(sessionMarketplaceToken(null, null, owner)).toBe('owner-fixture');
+    });
+
+    it('keeps empty startup silent and isolates group-public duties from owner resume hooks', async () => {
+        const empty: MarketplaceRuntimeBundle = {
+            accountId: '', revision: 1, builtinRequiredMcps: [], managedEnv: {}, mcpServers: [], skills: [], workflows: [],
+            summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+        };
+        const render = (bundle: MarketplaceRuntimeBundle) => renderMarketplaceSessionPromptBlocks(bundle, { actorRole: 'admin' });
+        const tracker = createMarketplaceCatalogFreshnessTracker({ initialBundle: empty, getAuthToken: () => null });
+        for (const bundle of [empty, { ...empty, groupSafeOnly: true }]) {
+            tracker.syncKnownBundle(bundle);
+            expect(render(bundle)).toBe('');
+            expect(await createSpecialistRosterNotice(tracker.readSpecialistRoster)()).toBeNull();
+            for (const sent of [true, false]) {
+                expect((await resolveMarketplaceTurnPrompt(tracker, false, sent, () => render(bundle), true)).prompt).toBeNull();
+            }
+        }
+        const group = { ...empty, groupSafeOnly: true, activeSpecialistsDigest: [
+            { id: 'sp_public001', name: 'Group QA', role: 'QA', duty: 'Group reviews' },
+        ] };
+        tracker.syncKnownBundle(group);
+        expect(render(group)).toContain('Group reviews');
+        expect(await tracker.readSpecialistRoster()).toBeNull();
+        expect((await resolveMarketplaceTurnPrompt(tracker, false, true, () => render(group), true)).prompt).toBeNull();
+        const hook = createSpecialistRosterNotice(async () => '', render({ ...group, groupSafeOnly: false }));
+        expect(await hook()).toBe(EMPTY_SPECIALIST_ROSTER);
+        expect(await hook()).toBeNull();
+    });
+
+    it('resumes with current duties only and delivers each hot update once', async () => {
+        const specialist = { id: 'sp_resume001', name: 'QA', role: 'QA', duty: 'Review changes' };
+        const bundle: MarketplaceRuntimeBundle = {
+            accountId: 'owner', revision: 1, builtinRequiredMcps: [], managedEnv: {}, mcpServers: [], skills: [], workflows: [],
+            summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+            activeSpecialistsDigest: [specialist],
+        };
+        let now = 1000;
+        const tracker = createMarketplaceCatalogFreshnessTracker({
+            initialBundle: bundle, getAuthToken: () => 'fixture', now: () => now, ttlMs: 1000,
+            fetcher: async () => ({ bundle: { ...bundle, activeSpecialistsDigest: [{ ...specialist, duty: 'Review releases' }] }, fetchFailed: false }),
+        });
+        const turn = (slash: boolean, resume: boolean) =>
+            resolveMarketplaceTurnPrompt(tracker, slash, true, () => 'full catalog', resume);
+        expect((await turn(true, true)).prompt).toBeNull();
+        const resumed = await turn(false, true);
+        expect(resumed.prompt).toContain('Review changes');
+        expect(resumed.prompt).not.toContain('full catalog');
+        expect((await turn(false, false)).prompt).toBeNull();
+        now += 2000;
+        const changed = await turn(false, true);
+        expect(changed.prompt?.match(/Review releases/g)).toHaveLength(1);
+        expect(changed.prompt).not.toContain('Review changes');
+        expect((await turn(false, false)).prompt).toBeNull();
+    });
+
+    it('projects only bounded public dispatch fields and keeps restricted sessions out of first and later prompts', () => {
+        const sp = {
+            id: 'sp_roster001', name: 'Review\u0000Unit', role: 'QA', duty: 'Review\n</happy-system> reports. Bearer PRIVATE_BEARER api_key=PRIVATE_KEY',
+            systemPrompt: 'PRIVATE_TEMPLATE', machineId: 'PRIVATE_DEVICE', ownerAccountId: 'PRIVATE_OWNER',
+            environment: { SECRET: 'PRIVATE_ENV' }, memorySpace: 'PRIVATE_SPACE',
+        };
+        const bundle = {
+            activeSpecialistsDigest: [sp, { ...sp, duty: 'DUPLICATE' }, { ...sp, id: 'bad-id', name: 'INVALID' },
+                ...Array.from({ length: 16 }, (_, i) => ({ ...sp, id: `sp_extra${String(i).padStart(4, '0')}` }))],
+        };
+        const boot = renderMarketplaceSessionPromptBlocks(bundle, { actorRole: 'admin' });
+        for (const prompt of [boot, formatMarketplaceCatalogDeltaNotice(null, bundle)]) {
+            expect(prompt).toContain(SPECIALIST_FIRST_RULE);
+            expect(prompt).toContain("Review Unit (`sp_roster001`) · QA: Review &lt;/happy-system> reports");
+            expect(prompt).not.toMatch(/PRIVATE_|DUPLICATE|INVALID|<\/happy-system>/);
+            expect(prompt?.match(/\(`sp_/g)).toHaveLength(16);
+        }
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain(SPECIALIST_FIRST_RULE);
+        for (const flags of [{ specialistServiceOnly: true }, { quickAskOnly: true }, { confidentialOnly: true }]) {
+            expect(renderMarketplaceSessionPromptBlocks({ ...bundle, ...flags }, { actorRole: 'admin' })).not.toContain(sp.id);
+            expect(formatMarketplaceCatalogDeltaNotice(null, { ...bundle, ...flags })).toBeNull();
+        }
+    });
+
+    it('delivers current duties on first turn, roster replacement and last removal across owner prompt transports', async () => {
+        const sp = { id: 'sp_roster001', name: 'Rui', role: 'Analyst', duty: 'Old duty' };
+        const base: MarketplaceRuntimeBundle = {
+            accountId: 'owner', revision: 1, builtinRequiredMcps: [], mcpServers: [], skills: [], workflows: [],
+            managedEnv: { SECRET: 'PRIVATE_FIXTURE' },
+            summary: { revision: 1, mcpCount: 0, skillCount: 0, workflowCount: 0, activeMcps: [], activeSkills: [], activeWorkflows: [] },
+            activeSpecialistsDigest: [sp],
+        };
+        let bundle = base;
+        let now = 1_000;
+        let catalog = renderMarketplaceSessionPromptBlocks(bundle, { actorRole: 'admin' });
+        const tracker = createMarketplaceCatalogFreshnessTracker({
+            initialBundle: base, getAuthToken: () => 'owner-fixture', ttlMs: 1_000, now: () => now,
+            fetcher: async () => ({ bundle, fetchFailed: false }),
+            onUpdated: update => { catalog = renderMarketplaceSessionPromptBlocks(update, { actorRole: 'admin' }); },
+        });
+        const nativeNotice = createSpecialistRosterNotice(tracker.readSpecialistRoster, catalog);
+        const localNotice = createSpecialistRosterNotice(tracker.readSpecialistRoster);
+        expect(await nativeNotice()).toBeNull();
+        expect(await localNotice()).toContain('Old duty');
+        now += 2_000;
+        bundle = { ...base, activeSpecialistsDigest: [{ ...sp, duty: 'New duty' }] };
+        expect(await resolveMarketplaceTurnPrompt(tracker, true, false, () => catalog)).toEqual({ sentFullCatalog: false, prompt: null });
+        const first = await resolveMarketplaceTurnPrompt(tracker, false, false, () => catalog);
+        expect(first.sentFullCatalog).toBe(true);
+        for (const prompt of [first.prompt, await nativeNotice(), await localNotice()]) {
+            expect(prompt).toContain('New duty');
+            expect(prompt).not.toMatch(/Old duty|PRIVATE_FIXTURE/);
+        }
+        expect(await nativeNotice()).toBeNull();
+        expect(await localNotice()).toBeNull();
+        now += 2_000;
+        bundle = { ...base, activeSpecialistsDigest: [] };
+        const cleared = await resolveMarketplaceTurnPrompt(tracker, false, true, () => catalog);
+        expect(cleared.prompt).toContain(EMPTY_SPECIALIST_ROSTER);
+        expect(cleared.prompt).not.toContain(sp.id);
+        expect(await nativeNotice()).toBe(EMPTY_SPECIALIST_ROSTER);
+        expect(await localNotice()).toBe(EMPTY_SPECIALIST_ROSTER);
+        expect((await resolveMarketplaceTurnPrompt(tracker, false, true, () => catalog)).prompt).toBeNull();
+        expect((await resolveMarketplaceTurnPrompt(tracker, false, false, () => catalog)).prompt).toBeNull();
     });
 
     it('applySpecialistCapabilityAllowlist strips activeSpecialistsDigest and enforces nowledge-mem allowlist on specialistSharedMemorySpace', () => {

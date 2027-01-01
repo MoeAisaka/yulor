@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { NativeTerminalRelay } from './terminalRelay';
+import { renderActiveSpecialistRoster } from '@/modules/marketplace/specialistRoster';
+import type { Session } from '../session';
 import type { EnhancedMode } from '../loop';
 import { LMC_OPTIONS_SYSTEM_PROMPT } from 'lmc-wire';
 const fixture = vi.hoisted(() => ({ options: null as any, mcpConfig: null as any, appendSystemPrompt: null as string | null, appendSystemPromptPath: null as string | null, process: null as any, scanner: null as any, refresh: null as any, activate: vi.fn(), diagnostic: { status: 'none', checkedAt: 1 } as any }));
@@ -50,7 +52,11 @@ let finish: (result: { exitCode: number }) => void;
 let running: Promise<unknown>;
 beforeEach(() => { vi.useFakeTimers(); fixture.diagnostic = { status: 'none', checkedAt: 1 }; });
 afterEach(async () => { finish?.({ exitCode: 0 }); await running; vi.useRealTimers(); vi.unstubAllEnvs(); });
-async function setup(fresh = false, mcpServers: Record<string, unknown> = { happy: {}, 'lmc-computer': { command: '/usr/local/bin/desktop', args: ['mcp'] } }) {
+async function setup(
+    fresh = false,
+    mcpServers: Record<string, unknown> = { happy: {}, 'lmc-computer': { command: '/usr/local/bin/desktop', args: ['mcp'] } },
+    catalog: Pick<Session, 'marketplaceCatalogPrompt' | 'readOwnerSpecialistRoster'> = {},
+) {
     fixture.activate.mockClear();
     fixture.mcpConfig = null;
     fixture.appendSystemPrompt = null;
@@ -68,7 +74,7 @@ async function setup(fresh = false, mcpServers: Record<string, unknown> = { happ
     const handlers = new Map<string, (request: any) => any>();
     const client = { getMetadata: () => ({ name: 'Native Session' }), getAuthToken: () => 'fixture-token', sessionId: 'lmc-same', updateAgentState: vi.fn((update: (state: any) => any) => { state = update(state); }), updateMetadata: vi.fn(async (_update: (metadata: any) => any) => {}), sendSessionEvent: vi.fn(), sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}), closeClaudeSessionTurn: vi.fn(), rpcHandlerManager: { registerHandler: (name: string, handler: any) => handlers.set(name, handler), unregisterHandler: (name: string) => handlers.delete(name) } };
     const queue = new MessageQueue2<EnhancedMode>(m => JSON.stringify(m));
-    const session = { sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue, mcpServers, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
+    const session = { ...catalog, sessionId: fresh ? null : 'provider-same', path: '/fixture', getNativeMode: () => mode, api: { push: () => ({ sendSessionNotification: vi.fn() }) }, client, queue, mcpServers, onSessionFound: vi.fn(), onThinkingChange: vi.fn() };
     running = claudeNativeLauncher(session as any);
     await vi.advanceTimersByTimeAsync(0);
     const hook = (event: string) => fixture.options.onHook({ event, sessionId: 'provider-same' }, new AbortController().signal);
@@ -961,7 +967,7 @@ describe('native LMC lifecycle', () => {
         expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
             token: 'fixture-token',
             sessionId: 'lmc-same',
-            payload: { kind: 'permission', title: 'Native Session', body: '此会话正在等待工具授权: Bash' },
+            payload: { kind: 'permission', title: 'Native Session', body: '此会话正在等待工具授权: Bash', data: { requestId: 'perm-slow' } },
         }));
         await vi.advanceTimersByTimeAsync(10_000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
@@ -975,7 +981,7 @@ describe('native LMC lifecycle', () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(postSessionPushEvent).toHaveBeenCalledTimes(1);
         expect(postSessionPushEvent).toHaveBeenCalledWith(expect.objectContaining({
-            payload: { kind: 'question', title: 'Native Session', body: '此会话有问题需要您回答' },
+            payload: { kind: 'question', title: 'Native Session', body: '此会话有问题需要您回答', data: { requestId: 'ask-1' } },
         }));
         await f.handlers.get('permission')!({ id: 'ask-1', approved: true });
         await pending;
@@ -1293,6 +1299,19 @@ describe('native LMC lifecycle', () => {
         expect(workerQueue.snapshot().map(i => i.key)).toEqual(['task-2']);
         expect(workerClient.sendSessionEvent.mock.calls.some((c: any[]) => String(c[0]?.message ?? '').includes('切换到后台无头模式'))).toBe(true);
     });
+    it('loads the Owner roster on resume and supplies changed duties through the main native submit hook', async () => {
+        const sp = { id: 'sp_roster001', name: 'QA', role: 'QA', duty: 'Review forms' };
+        let roster = renderActiveSpecialistRoster([sp]);
+        const f = await setup(false, {}, { marketplaceCatalogPrompt: roster, readOwnerSpecialistRoster: async () => roster });
+        expect(fixture.appendSystemPrompt).toContain('Review forms');
+        await f.hook('SessionStart');
+        expect(await f.hook('UserPromptSubmit')).toBeUndefined();
+        roster = renderActiveSpecialistRoster([{ ...sp, duty: 'Review releases' }]);
+        expect(await f.hookEvent({ event: 'UserPromptSubmit', agentId: 'inner' })).toBeUndefined();
+        expect(await f.hook('UserPromptSubmit')).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: roster } });
+        expect(await f.hook('UserPromptSubmit')).toBeUndefined();
+    });
+
     it('passes large marketplace pinned-context prompts untruncated via --append-system-prompt-file and removes the temp file on exit', async () => {
         fixture.appendSystemPrompt = null;
         fixture.appendSystemPromptPath = null;

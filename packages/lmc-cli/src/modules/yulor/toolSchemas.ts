@@ -1,4 +1,4 @@
-import { GROUP_RESOURCE_ACTIONS, GROUP_SPECIALIST_ACTIONS } from './groupActions';
+import { GROUP_RESOURCE_ACTIONS, GROUP_ROOM_ACTIONS, GROUP_SPECIALIST_ACTIONS } from './groupActions';
 import { collabRoomTool } from './collabRoom';
 import { z } from 'zod';
 import { AgentPersonaIconSchema, ShellSkinConfigSchema } from 'lmc-wire';
@@ -621,7 +621,7 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
     collab_room: collabRoomTool,
     team_specialist: {
         title: 'Team Digital Specialists (Roster, Task Dispatch, Run Ledger & Approval Escalation)',
-        description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or escalate a decision point / risky operation to the human owner/approver (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web. Only an active Cyber HR specialist (isHrSpecialist=true) may use hr_create_specialist after checking for duplicates. Provide name, role_title, description, system_instructions and duplicate_check_summary (10–500 characters). The server verifies the session and assigns ownership to the human dispatcher.',
+        description: 'Interact with Yulor team Digital Specialists (数字专员): list authorized on-duty specialists & 7d stats (`action="list"`), browse the public run & deliverable ledger (`action="runs"`), inspect one run (`action="status"`), dispatch a structured task order to a specialist (`action="dispatch"`), OR — when executing as a bound specialist session — update progress (`action="report_progress"`), submit final summary & public deliverable links (`action="report_complete"`), report blocking failure (`action="report_fail"`), or request approval only for unauthorized irreversible production damage, funds transfers or out-of-scope external sharing (`action="request_approval"`). Approvals remain strictly human-controlled in Yulor Web. Only an active Cyber HR specialist (isHrSpecialist=true) may use hr_create_specialist after checking for duplicates. Provide name, role_title, description, system_instructions and duplicate_check_summary (10–500 characters). The server verifies the session and assigns ownership to the human dispatcher.',
         inputSchema: {
             ...hrCreationArgs.partial().shape,
             action: z.enum(['list', 'runs', 'status', 'dispatch', 'report_progress', 'report_complete', 'report_fail', 'request_approval', 'hr_create_specialist'])
@@ -709,6 +709,15 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
 const specialistSchema = YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema;
 const resourceSchema = YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync.inputSchema;
 export const GROUP_TOOL_DEFS = {
+    collab_room: {
+        title: 'Group collaboration rooms',
+        description: 'Create a room with 2–6 public specialists in this group. List or read group rooms, interrupt to start a new round, or stop a room. Only submit public content.',
+        inputSchema: {
+            action: z.enum(GROUP_ROOM_ACTIONS), title: collabRoomTool.inputSchema.title,
+            members: collabRoomTool.inputSchema.members, roomId: collabRoomTool.inputSchema.roomId,
+            text: collabRoomTool.inputSchema.text,
+        },
+    },
     team_specialist: {
         title: 'Public specialists',
         description: 'List or dispatch public business specialists and check public runs. Results return to this group.',

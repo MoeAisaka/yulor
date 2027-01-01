@@ -38,7 +38,8 @@ const groupRuns = new Map<string, GroupPrincipal>();
 
 export function bindGroupRun(run: SpecialistRun, principal: GroupPrincipal) {
     if (!run.dingtalkGroupReplyTarget || run.dingtalkGroupReplyTarget.conversationId !== principal.conversationId
-        || run.triggeredByAccountId || run.triggerKind !== 'manual' || groupRuns.has(run.id)) return;
+        || run.dingtalkGroupReplyTarget.senderStaffId !== principal.speakerStaffId
+        || (run.triggeredByAccountId && run.triggeredByAccountId !== principal.speakerId) || run.triggerKind !== 'manual' || groupRuns.has(run.id)) return;
     groupRuns.set(run.id, { ...principal });
     if (groupRuns.size > 2048) groupRuns.delete(groupRuns.keys().next().value!);
 }
@@ -48,7 +49,9 @@ export function groupRunPrincipal(accountId: string, scope: RuntimeScope | null,
     const principal = groupRuns.get(scope.specialistRunId);
     if (!principal) return null;
     const active = activeRun(accountId, scope, ledger);
-    if (!active || !isGroupPublicSpecialist(active.spec) || active.run.triggeredByAccountId
+    if (!active || !isGroupPublicSpecialist(active.spec)
+        || (active.run.triggeredByAccountId && active.run.triggeredByAccountId !== principal.speakerId)
+        || active.run.dingtalkGroupReplyTarget?.senderStaffId !== principal.speakerStaffId
         || active.run.dingtalkGroupReplyTarget?.conversationId !== principal.conversationId) return null;
     return principal;
 }

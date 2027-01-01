@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { botSessionError, caughtBotSessionFailure } from './botSessionFailure';
 import { readTurnAsset } from './botAssets';
 import { db } from '@/storage/db';
 import { allocateSessionSeqBatch, allocateUserSeq } from '@/storage/seq';
@@ -15,7 +16,7 @@ import { prismaDepartmentStore, resolveAccountDepartment, resolveDepartmentFromD
 import { clusterPoolLoadOpts, isMachineInAccountPool, resolveAccountClusterPoolAccess } from '../clusterPools';
 import { clusterStore } from '../clusterStore';
 import { authorizeDeviceRun, resumeSessionForActor } from '../deviceRuns';
-import { requireCollaborationAgent } from '../execution';
+import { sharedActionTarget, requireCollaborationAgent } from '../execution';
 import { assertModelSelectionAllowed, isStoredSessionSpecialist, isStoredSessionWorker, memberPolicyStore, resolveEffectiveMemberPolicy } from '../memberPolicies';
 import { specialistStore } from '../../specialists/store';
 import { enforceEncryptedUserMessageGovernance } from '../messageGovernance';
@@ -72,8 +73,8 @@ function isContinuableMeta(meta: SessionMeta | null): meta is SessionMeta {
 function safeSpecialistSessionIds(): Set<string> {
     try {
         return specialistStore.listBoundSessionIds();
-    } catch (error) {
-        console.warn('[dingtalk-bot] Failed to read specialists store for session listing; falling back to metadata check:', error instanceof Error ? error.message : String(error));
+    } catch {
+        console.warn('[dingtalk-bot] stage=session_list status=0 code=specialist_store_unavailable');
         return new Set();
     }
 }
@@ -81,8 +82,8 @@ function safeSpecialistSessionIds(): Set<string> {
 function safeIsSpecialistSession(sessionId: string): boolean {
     try {
         return specialistStore.isSpecialistSession(sessionId);
-    } catch (error) {
-        console.warn('[dingtalk-bot] Failed to read specialists store for session usability check:', error instanceof Error ? error.message : String(error));
+    } catch {
+        console.warn('[dingtalk-bot] stage=session_check status=0 code=specialist_store_unavailable');
         return false;
     }
 }
@@ -174,13 +175,13 @@ export function createDingtalkBotBackend(deps: {
         const { workerOnlyEngines } = resolveEffectiveMemberPolicy(accountId, account.role as AccountRole).modelPolicy;
         return BOT_ENGINES.filter((engine) => !workerOnlyEngines.includes(engine));
     };
-    /** False only when no runner is connected; one that predates collaboration still counts as connected. */
+    /** A disconnected runner may be woken. A legacy runner needs an explicit upgrade. */
     const isRunnerOnline = async (accountId: string, sessionId: string, retryDelayMs?: number): Promise<boolean> => {
         try {
             await requireCollaborationAgent(accountId, sessionId, retryDelayMs);
             return true;
         } catch (error) {
-            if (error instanceof AccessError) return error.code !== 'session_offline';
+            if (error instanceof AccessError && error.code === 'session_offline') return false;
             throw error;
         }
     };
@@ -193,16 +194,29 @@ export function createDingtalkBotBackend(deps: {
         return { id: session.id, metadata: session.metadata, dataEncryptionKey: session.dataEncryptionKey };
     };
 
-    /** Wakes an ended session and returns once its runner can take a message. */
-    const wakeSession = async (accountId: string, sessionId: string, opts: { direct: boolean; keepHost?: boolean }): Promise<void> => {
-        await resumeSessionForActor({ actorId: accountId, sessionId, ...(opts.keepHost ? { keepHost: true } : {}) });
+    const waitForRunner = async (accountId: string, sessionId: string): Promise<boolean> => {
         for (let attempt = 0; attempt < RUNNER_ONLINE_ATTEMPTS; attempt += 1) {
             if (attempt > 0) await sleep(RUNNER_ONLINE_INTERVAL_MS);
-            if (!(await isRunnerOnline(accountId, sessionId, 0))) continue;
-            if (opts.direct) await sleep(DIRECT_RUNNER_SETTLE_MS);
-            return;
+            if (await isRunnerOnline(accountId, sessionId, 0)) return true;
         }
-        throw new AccessError(409, 'session_starting', '会话仍在启动，请稍等片刻再试。');
+        return false;
+    };
+
+    /** Wakes an ended session and returns once its runner can take a message. */
+    const wakeSession = async (accountId: string, sessionId: string, opts: { direct: boolean; keepHost?: boolean }): Promise<void> => {
+        try {
+            await resumeSessionForActor({ actorId: accountId, sessionId, ...(opts.keepHost ? { keepHost: true } : {}) });
+        } catch (error) {
+            const failure = caughtBotSessionFailure(error);
+            if (failure) throw botSessionError(failure);
+            // The device supplies the message on resume_failed. Its detail is private to the runner.
+            if (error instanceof AccessError && error.code === 'resume_failed') throw botSessionError('session_retry');
+            throw error;
+        }
+        if (!await waitForRunner(accountId, sessionId)) {
+            throw new AccessError(409, 'session_starting', '会话仍在启动，请稍等片刻再试。');
+        }
+        if (opts.direct) await sleep(DIRECT_RUNNER_SETTLE_MS);
     };
     /** What the machine this session lives on can run, or an empty list when it cannot be told. */
     const sessionMachineCatalog = async (accountId: string, sessionId: string, engine: DingtalkBotEngine): Promise<BotAllowedModel[]> => {
@@ -300,7 +314,12 @@ export function createDingtalkBotBackend(deps: {
             };
         },
         /** Only a session whose runner is alive and still permitted is continued. */
-        async isSessionUsable(accountId, sessionId, engine) {
+        async isSessionUsable(accountId, sessionId, engine, onProbe, context) {
+            const connected = async () => {
+                const online = await isRunnerOnline(accountId, sessionId);
+                onProbe?.(online);
+                return online;
+            };
             const [session, run] = await Promise.all([
                 db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
                 db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, engine: true, machineId: true } }),
@@ -310,12 +329,18 @@ export function createDingtalkBotBackend(deps: {
             if (!run) {
                 // Runs directly on the member's own machine: there is no run row, only the runner's metadata.
                 const meta = await readMetadata(accountId, session);
-                return isContinuableMeta(meta) && sessionEngine(meta) === engine;
+                return context?.mode !== 'group' && isContinuableMeta(meta) && sessionEngine(meta) === engine && await connected();
             }
             if (run.accountId !== accountId || run.engine !== engine) return false;
             // Cluster-backed sessions include both DM and unified group sessions, so do NOT exclude group mode here —
             // only block specialist runs and delegated workers (even if pruned from lmc-specialists.json).
             const meta = await readMetadata(accountId, session);
+            if (context) {
+                const marker = meta?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | undefined;
+                if (!meta || (context.mode === 'group'
+                    ? marker?.mode !== 'group' || marker.conversationId !== context.conversationId
+                    : !isContinuableMeta(meta))) return false;
+            }
             if (meta && (isStoredSessionSpecialist(meta) || isStoredSessionWorker(meta))) return false;
             try {
                 await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
@@ -325,10 +350,25 @@ export function createDingtalkBotBackend(deps: {
                 if (!(error instanceof AccessError)) throw error;
             }
             // v2.10.50: a chat left on a machine outside the member's compute pool starts afresh inside it.
-            if (clusterStore.getMachineMode(run.machineId) !== 'cluster' || !clusterStore.hasCustomPools()) return true;
-            const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
-            if (!account) return false;
-            return isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolAccess(accountId, account.role));
+            if (clusterStore.getMachineMode(run.machineId) === 'cluster' && clusterStore.hasCustomPools()) {
+                const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
+                if (!account || !isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolAccess(accountId, account.role))) return false;
+            }
+            return connected();
+        },
+        isRunnerOnline: (accountId, sessionId, starting) => starting
+            ? waitForRunner(accountId, sessionId) : isRunnerOnline(accountId, sessionId),
+        async abortTurn(accountId, sessionId, stillCurrent) {
+            const session = await requireSession(accountId, sessionId);
+            const target = await sharedActionTarget(accountId, sessionId, 'abort');
+            const params = await accessTransaction(async tx => {
+                await authorizeDeviceRun(tx, sessionId);
+                return lmcAuth.withResourceKey(tx, { accountId, ownerKey: session.dataEncryptionKey, keyMode: 'sealed' },
+                    key => encryptResourceJson(key, { reason: '钉钉用户已停止本轮' }));
+            });
+            // The RPC addresses a session. Never send a delayed abort into a subsequent turn.
+            if (!stillCurrent()) return;
+            await target.timeout(5_000).emitWithAck('rpc-request', { method: sessionId + ':abort', params });
         },
         isSessionBusy: async (sessionId) => isSessionCurrentlyThinking(sessionId),
         /**
@@ -350,10 +390,12 @@ export function createDingtalkBotBackend(deps: {
             }
             const native = { model: optionalText(meta.modelMode) ?? optionalText(meta.currentModelCode), effort: optionalText(meta.effortLevel) };
             if (session.active) {
-                if (!enqueueWhileBusy && isSessionCurrentlyThinking(sessionId)) throw new AccessError(409, 'session_busy', '这个会话正在执行任务，请等它完成后再续接。');
                 await accessTransaction((tx) => authorizeDeviceRun(tx, sessionId));
                 // Marked active but without a runner (a crash not yet noticed): wake it like an ended one.
-                if (await isRunnerOnline(accountId, sessionId)) return { sessionId, engine, native };
+                if (await isRunnerOnline(accountId, sessionId)) {
+                    if (!enqueueWhileBusy && isSessionCurrentlyThinking(sessionId)) throw new AccessError(409, 'session_busy', '这个会话正在执行任务，请等它完成后再续接。');
+                    return { sessionId, engine, native };
+                }
             }
             await wakeSession(accountId, sessionId, { direct: !run });
             return { sessionId, engine, native };
@@ -362,13 +404,16 @@ export function createDingtalkBotBackend(deps: {
          * Wakes the stored session of a group chat, so the group keeps one session. False when it is
          * not that group's ended session, or may not run where it lives any more.
          */
-        async resumeGroupSession({ accountId, sessionId, conversationId }) {
+        async resumeGroupSession({ accountId, sessionId, conversationId, engine }) {
             const [session, run] = await Promise.all([
                 db.session.findFirst({ where: { id: sessionId, accountId }, select: { active: true, metadata: true, dataEncryptionKey: true } }),
-                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, machineId: true } }),
+                db.lmcDeviceRun.findUnique({ where: { sessionId }, select: { accountId: true, machineId: true, engine: true } }),
             ]);
-            if (!session || session.active || !run || run.accountId !== accountId) return false;
-            const marker = (await readMetadata(accountId, session))?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | null | undefined;
+            if (!session?.dataEncryptionKey || !run || run.accountId !== accountId || safeIsSpecialistSession(sessionId)) return false;
+            if (engine && run.engine !== engine) return false;
+            const meta = await readMetadata(accountId, session);
+            if (!meta || isStoredSessionSpecialist(meta) || isStoredSessionWorker(meta)) return false;
+            const marker = meta.dingtalkBot as { mode?: unknown; conversationId?: unknown } | null | undefined;
             if (marker?.mode !== 'group' || marker.conversationId !== conversationId) return false;
             const account = await db.account.findUnique({ where: { id: accountId }, select: { role: true } });
             if (!account) return false;
@@ -377,6 +422,17 @@ export function createDingtalkBotBackend(deps: {
             if (keepHost) {
                 const { poolId } = await loadGroupSessionNodes();
                 if (poolId !== null && clusterStore.getMachinePoolId(run.machineId) !== poolId) return false;
+            }
+            if (session.active) {
+                try {
+                    await accessTransaction(tx => authorizeDeviceRun(tx, sessionId));
+                } catch (error) {
+                    if (error instanceof AccessError && error.status === 403) return false;
+                    throw error;
+                }
+                if (account.role !== 'admin' && clusterStore.getMachineMode(run.machineId) === 'cluster' && clusterStore.hasCustomPools()
+                    && !isMachineInAccountPool(run.machineId, await resolveAccountClusterPoolAccess(accountId, account.role))) return false;
+                if (await isRunnerOnline(accountId, sessionId)) return true;
             }
             await wakeSession(accountId, sessionId, { direct: false, keepHost });
             return true;

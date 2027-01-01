@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SessionObserverEvent } from '@/app/events/eventRouter';
 import { resolveEffectiveMemberPolicy, type EffectiveMemberPolicy, type MemberGovernancePolicy } from '../memberPolicies';
+import { computeCrc32 } from '../../resourceHub/nativeBundleAssets';
 import { AccessError } from '../policy';
 import { evaluatePromptGuardrails } from '../promptGuardrails';
 import {
@@ -50,6 +51,8 @@ import {
     botSpeakerTag,
     selectGroupBotRouting,
     landingSessionKey,
+    dmSessionKey,
+    BOT_CARD_REGISTRY_TTL_MS,
     matchBotModels,
     parseBotSwitchIntent,
     type BotAllowedModel,
@@ -104,9 +107,12 @@ function world(opts: {
     policy?: EffectiveMemberPolicy;
     allowedEngines?: DingtalkBotEngine[];
     governance?: AccessError;
-    dingtalk?: { createStatus?: number; webhookStatus?: number; proactiveStatus?: number };
+    log?: (message: string) => void;
+    transcribeAudio?: (bytes: Uint8Array) => Promise<string | null>;
+    dingtalk?: { createStatus?: number; webhookStatus?: number; proactiveStatus?: number; groupStatus?: number };
     /** Bytes served for a robot message file, by download code; `url` overrides where DingTalk says it is. */
     files?: Record<string, { bytes: Uint8Array; url?: string; contentLength?: number }>;
+    sessionFile?: string;
     sessionTtlMs?: number;
     onGroupTitleSeen?: (conversationId: string, title: string) => void;
     onGroupAllowlistRequest?: Parameters<typeof createDingtalkBotBridge>[0]['onGroupAllowlistRequest'];
@@ -236,16 +242,19 @@ function world(opts: {
         }
         const status = url === DINGTALK_CARD_CREATE_URL ? (opts.dingtalk?.createStatus ?? 200)
             : url === WEBHOOK ? (opts.dingtalk?.webhookStatus ?? 200)
+            : url === DINGTALK_GROUP_SEND_URL ? (opts.dingtalk?.groupStatus ?? 200)
             : url === DINGTALK_PROACTIVE_DM_URL ? (opts.dingtalk?.proactiveStatus ?? 200)
             : 200;
         return { status, ok: status === 200, json: async () => ({ errcode: 0 }) };
     };
     const pending: Array<{ fn: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
     const streams: Array<{ started: number; stopped: number; reconnected: number; clientId: string }> = [];
-    const sessions = createBotSessionStore(join(dataDir, `sessions-${fileCounter += 1}.json`));
+    const sessions = createBotSessionStore(opts.sessionFile ?? join(dataDir, `sessions-${fileCounter += 1}.json`));
     const bridge = createDingtalkBotBridge({
         runtime: () => runtime,
         backend,
+        log: opts.log,
+        transcribeAudio: opts.transcribeAudio,
         fetch: fetchImpl,
         origin: ORIGIN,
         sessions,
@@ -398,6 +407,24 @@ describe('company group specialist receipts', () => {
     const target = { conversationId, senderStaffId: 'staff001', senderNick: 'Alice' };
     const runtime = { botAllowGroup: true, botAllowedGroups: [conversationId] };
 
+    it('keeps repeated marketplace identity lookups read-only and refuses an unregistered receipt', async () => {
+        const sessionFile = join(dataDir, 'marketplace-read-only.json');
+        const w = world({ runtime, sessionFile });
+        const addReceipt = vi.spyOn(w.sessions, 'addReceipt');
+        w.member('staff001');
+        const running = w.bridge.handleMessage(group('查专员'));
+        await settle();
+        const expected = { ...target, turnId: w.posted[0].record.localKey };
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toEqual(expected);
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toEqual(expected);
+        expect(JSON.parse(readFileSync(sessionFile, 'utf8')).receipts).toBeUndefined();
+        expect(await w.bridge.sendGroupMarkdown(expected, '完成', '未派单')).toBe(false);
+        expect(addReceipt).not.toHaveBeenCalled();
+        w.emit('sess-1', turnEnd);
+        await running;
+        expect(JSON.parse(readFileSync(sessionFile, 'utf8')).receipts).toBeUndefined();
+    });
+
     it('binds the active speaker and mentions that person after the shared session moves on', async () => {
         const w = world({ runtime });
         w.member('staff001');
@@ -406,7 +433,7 @@ describe('company group specialist receipts', () => {
             id: 'e', time: 1, role: 'agent', ev: { t: 'turn-end', status: 'completed' },
         } });
         await w.turn(group('查报告'), id => {
-            expect(w.bridge.resolveDingtalkGroupReplyTarget(id)).toEqual(target);
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(id)).toEqual({ ...target, turnId: w.posted[0].record.localKey });
             expect(w.bridge.resolveDingtalkGroupReplyTarget('other')).toBeNull();
             finish(id);
         });
@@ -426,8 +453,12 @@ describe('company group specialist receipts', () => {
 
     it('uses proactive delivery without an active channel, and stops when groups are disabled', async () => {
         const w = world({ runtime });
+        const alice = w.member('staff001');
         expect(await w.bridge.sendGroupMarkdown(target, '完成', '@Alice 结果')).toBe(true);
         expect(w.http).toMatchObject([{ url: DINGTALK_GROUP_SEND_URL, body: { openConversationId: conversationId, msgKey: 'sampleMarkdown' } }]);
+        alice.enabled = false;
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '不得发送')).toBe(false);
+        alice.enabled = true;
         w.runtime.botAllowGroup = false;
         expect(await w.bridge.sendGroupMarkdown(target, '完成', '不得发送')).toBe(false);
         expect(w.http).toHaveLength(1);
@@ -1148,10 +1179,13 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
 const toolStart = (name = 'Bash') => ({ role: 'session', content: { id: 'e', time: 1, role: 'agent', ev: { t: 'tool-call-start', call: 'c', name, title: name, description: '', args: {} } } });
 const unifiedRuntime = { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 };
 const pngBytes = (width: number, height: number) => {
-    const bytes = new Uint8Array(32);
+    const bytes = new Uint8Array(33);
     bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
-    new DataView(bytes.buffer).setUint32(16, width);
-    new DataView(bytes.buffer).setUint32(20, height);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(16, width);
+    view.setUint32(20, height);
+    bytes.set([8, 6, 0, 0, 0], 24); // 8-bit RGBA, standard compression/filtering, no interlace
+    view.setUint32(29, computeCrc32(bytes.subarray(12, 29)));
     return bytes;
 };
 const pdfBytes = () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
@@ -1555,7 +1589,7 @@ describe('delivery: proactive single-chat messages and long answers', () => {
         expect(last.endsWith(wrappedSessLink)).toBe(true);
     });
 
-    it('keeps a group at one message and never sends a robot message there, even when the reply fails', async () => {
+    it('keeps the healthy group webhook compact and falls back to the correct group after both channels fail', async () => {
         const w = world({ runtime: unifiedRuntime });
         w.member('staff001');
         await w.turn(group('q'), (sessionId) => { w.emit(sessionId, agentText(paragraphs(30))); w.emit(sessionId, turnEnd); });
@@ -1567,6 +1601,10 @@ describe('delivery: proactive single-chat messages and long answers', () => {
         failing.member('staff001');
         await failing.turn(group('q'), (sessionId) => { failing.emit(sessionId, agentText('答案')); failing.emit(sessionId, turnEnd); });
         expect(failing.posted).toHaveLength(1);
+        const sent = failing.http.filter(call => call.url === DINGTALK_GROUP_SEND_URL);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].body).toMatchObject({ robotCode: 'dingTESTAPPKEY01', openConversationId: 'cidGROUP0001', msgKey: 'sampleMarkdown' });
+        expect(JSON.parse(sent[0].body.msgParam).text).toBe('答案');
         expect(failing.http.some((call) => call.url === DINGTALK_PROACTIVE_DM_URL)).toBe(false);
     });
 });
@@ -2156,8 +2194,13 @@ describe('group sessions keep to one per group (v2.10.53)', () => {
         w.groupResumes.result = true;
         await w.turn(group('c'));
         expect(w.posted.map((entry) => entry.sessionId)).toEqual(['sess-1', 'sess-1']);
-        expect(w.groupResumes.asked[0]).toEqual({ accountId: 'acct-host-admin', sessionId: 'sess-1', conversationId: 'cidGROUP0001' });
-        for (const result of [false, new AccessError(409, 'agent_upgrade_required', 'offline'), new Error('boom')]) {
+        expect(w.groupResumes.asked[0]).toEqual({ accountId: 'acct-host-admin', sessionId: 'sess-1', conversationId: 'cidGROUP0001', engine: 'agy' });
+        w.usable.clear();
+        w.groupResumes.result = new AccessError(409, 'agent_upgrade_required', 'offline');
+        await w.turn(group('old'));
+        expect(w.created).toHaveLength(1);
+        expect(w.replies().at(-1)).toContain('升级');
+        for (const result of [false, new Error('boom')]) {
             const before = w.created.length;
             w.usable.clear();
             w.groupResumes.result = result;
@@ -2586,6 +2629,11 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(updates(w)).toHaveLength(0);
         expect(cards(w)).toHaveLength(1);
         expect(lastParams(w).title).toBe('Yulor 控制台');
+        expect(lastParams(w).body).toContain('过期');
+        await w.turn(dm('hello'));
+        await w.bridge.handleCardCallback(click({ act: 'new_session' }));
+        expect(w.sessions.get(dmSessionKey('acct-staff001'))?.sessionId).toBe('sess-1');
+        expect(lastParams(w).body).toContain('重试');
     });
 
     it('refuses group spaces, other people\'s cards, unbound or revoked senders, and any unknown action', async () => {
@@ -3202,7 +3250,7 @@ describe('group FIFO queue & quoted bot context hydration (v2.10.224)', () => {
         // Turn 3 fails to deliver reply (webhook + card rejected) -> must NOT overwrite recent exchange history
         const failWorld = world({
             runtime: allowlisted,
-            dingtalk: { createStatus: 500, webhookStatus: 500 },
+            dingtalk: { createStatus: 500, webhookStatus: 500, groupStatus: 500 },
         });
         failWorld.member('s1');
         failWorld.member('s2');
@@ -3269,6 +3317,22 @@ describe('AI reply card and native delivery', () => {
         expect(w.posted[1].record.content.text).not.toContain('forged');
     });
 
+    it('gives the owner a retry hint when a signed action expires and ignores forged clicks', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        await w.turn(dm('提问'));
+        const track = w.http.find(call => call.url === DINGTALK_CARD_CREATE_URL)!.body.outTrackId;
+        const replyToken = actions(w).at(-1).replyFollowToken;
+        const click = (userId: string) => w.bridge.handleCardCallback({ outTrackId: track, userId, corpId: CORP,
+            spaceType: 'IM_ROBOT', spaceId: userId, content: JSON.stringify({ cardPrivateData: { params: { replyAction: 'follow', replyToken } } }) });
+        w.advance(BOT_CARD_REGISTRY_TTL_MS + 1);
+        await click('staff002');
+        expect(w.proactive()).toEqual([]);
+        await click('staff001');
+        expect(w.posted).toHaveLength(1);
+        expect(JSON.parse(w.proactive()[0].msgParam).text).toContain('过期');
+    });
+
     it('rejects cross-group clicks and only submits a fixed public specialist request once', async () => {
         const w = world({ runtime });
         w.member('staff001');
@@ -3286,6 +3350,54 @@ describe('AI reply card and native delivery', () => {
         await click('cidGROUP0001');
         expect(w.posted).toHaveLength(2);
         expect(w.posted[1].record.content.text).toContain('全员公开专员');
+    });
+
+    it('delivers eight authenticated reports once each without expanding the link budget', async () => {
+        const w = world({ runtime });
+        w.member('staff001');
+        const ids = Array.from({ length: 9 }, (_, i) => 'fb9e4d51-299a-4e7a-8553-b1661292fa8' + i);
+        const reads: string[] = [];
+        w.backend.readTurnAsset = async ({ id }) => {
+            reads.push(id);
+            const n = ids.indexOf(id);
+            return { bytes: Buffer.from(n % 2 ? 'SELECT 1' : '# Report'), name: 'report-' + n + (n % 2 ? '.sql' : '.md'), mimeType: 'text/plain' };
+        };
+        await w.turn(group('reports'), sid => {
+            for (const id of [ids[0], ...ids]) {
+                w.emit(sid, { role: 'session', content: { id: 'file-published:' + id, role: 'agent',
+                    ev: { t: 'file', assetId: id, ref: 'asset:' + id } } });
+            }
+            w.emit(sid, agentText('[extra](/saved-files/' + ids[8] + ')'));
+            w.emit(sid, turnEnd);
+        });
+        expect(reads).toEqual(ids.slice(0, 8));
+        const files = w.http.filter(c => c.url === DINGTALK_GROUP_SEND_URL && c.body.msgKey === 'sampleFile');
+        expect(files.map(c => JSON.parse(c.body.msgParam).fileName)).toEqual(reads.map((_, i) => 'report-' + i + '.zip'));
+    });
+
+    it('limits body-only links to four, redacts asset read failures and continues delivery', async () => {
+        const log = vi.fn();
+        const w = world({ runtime, log });
+        w.member('staff001');
+        const ids = Array.from({ length: 8 }, (_, i) => 'fb9e4d51-299a-4e7a-8553-b1661292fa8' + i);
+        const reads: string[] = [];
+        w.backend.readTurnAsset = async input => {
+            expect(input.directPublication).toBe(false);
+            reads.push(input.id);
+            if (input.id === ids[0]) throw new AccessError(403, 'private-code', 'https://example.test/private-token');
+            if (input.id === ids[1]) return null;
+            return { bytes: pdfBytes(), name: 'report.pdf', mimeType: 'application/pdf' };
+        };
+        await w.turn(dm('报告'), sid => {
+            w.emit(sid, agentText(ids.map(id => '[报告](/saved-files/' + id + ')').join(' ')));
+            w.emit(sid, turnEnd);
+        });
+        expect(reads).toEqual(ids.slice(0, 4));
+        expect(w.proactive().filter(item => item.msgKey === 'sampleFile')).toHaveLength(2);
+        expect(log.mock.calls).toEqual([
+            ['DingTalk native attachment stage=read status=403 code=read_failed'],
+            ['DingTalk native attachment stage=read status=0 code=unavailable'],
+        ]);
     });
 
     it('keeps native delivery bound to a live allowlist and freezes the publication list at turn end', async () => {
@@ -3351,5 +3463,677 @@ describe('AI reply card and native delivery', () => {
         const messages = w.http.filter(c => c.url === (isGroup ? DINGTALK_GROUP_SEND_URL : DINGTALK_PROACTIVE_DM_URL));
         expect(messages.map(c => c.body.msgKey)).toEqual(['sampleImageMsg', 'sampleFile']);
         expect(JSON.parse(messages[1].body.msgParam)).toMatchObject({ mediaId: 'media-test', fileName: 'report.pdf' });
+    });
+});
+
+describe('DingTalk engine session recovery', () => {
+    const dmKey = 'dm:acct-staff001';
+    const groupKey = 'group:cidGROUP0001';
+    const lost = 'Antigravity conversation not found on this machine or belongs to another app (private diagnostic). Start a new session.';
+    const retry = '重新发送刚才的消息';
+    const stored = (sessionId: string) => ({ sessionId, engine: 'agy' as const, updatedAt: 10_000_000 });
+
+    it('recognizes a localized missing-session notice without misreading a recovery announcement', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('继续'), sid => {
+            w.emit(sid, agentText('原 Claude 会话记录已失效，将在新会话中继续本次请求。'));
+            w.emit(sid, agentText('已完成'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.sessions.get(dmKey)?.sessionId).toBe('sess-1');
+        w.advance(w.runtime.botUserCooldownSec * 1000);
+        await w.turn(dm('下一步'), sid => {
+            w.emit(sid, agentText('原会话已无法继续，请重新发送刚才的消息。'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.posted).toHaveLength(2);
+        expect(w.sessions.get(dmKey)).toBeNull();
+        expect(w.replies().at(-1)).toContain(retry);
+    });
+
+    it.each([true, false])('intercepts a split runner notice before streaming, resets only the affected binding (group=%s)', async isGroup => {
+        const w = world({ runtime: { ...unifiedRuntime, botCardTemplateId: 'card' } });
+        w.member('staff001');
+        const here = isGroup ? groupKey : dmKey;
+        const other = isGroup ? dmKey : groupKey;
+        w.sessions.set(other, stored('sess-1'));
+        const readAsset = vi.fn<NonNullable<DingtalkBotBackend['readTurnAsset']>>();
+        w.backend.readTurnAsset = readAsset;
+        const payload = isGroup ? group : dm;
+        await w.turn(payload('生成报告'), async sid => {
+            w.emit(sid, toolStart());
+            const assetId = 'fb9e4d51-299a-4e7a-8553-b1661292fa88';
+            w.emit(sid, { role: 'session', content: { id: 'file-published:' + assetId, role: 'agent',
+                ev: { t: 'file', assetId, ref: 'asset:' + assetId } } });
+            w.emit(sid, agentText('Antigravity conver'));
+            await settle();
+            expect(JSON.stringify(w.http.map(call => call.body))).not.toContain('Antigravity conver');
+            w.emit(sid, agentText(lost.slice('Antigravity conver'.length)));
+            w.emit(sid, agentText('late answer'));
+            w.emit(sid, turnEnd);
+        });
+        expect(JSON.stringify(w.http.map(call => call.body))).not.toMatch(/Antigravity conver|private diagnostic|late answer/);
+        const final = w.http.filter(call => call.url === DINGTALK_CARD_STREAM_URL && call.body.isFinalize);
+        expect(final).toHaveLength(1);
+        expect(final[0].body.content).toContain(retry);
+        expect(w.posted).toHaveLength(1);
+        expect(readAsset).not.toHaveBeenCalled();
+        expect(w.sessions.get(here)).toBeNull();
+        expect(w.sessions.get(other)).toEqual(stored('sess-1'));
+        if (!isGroup) expect(w.sessions.get(landingSessionKey(here))).toBeNull();
+        await w.turn(payload('重新发送我的问题'));
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-2']);
+    });
+
+    it.each([
+        { role: 'agent', content: { type: 'event', data: { type: 'message', message: 'Codex error: no rollout found for thread id abc-1' } } },
+        { role: 'agent', content: { type: 'output', data: { type: 'result', is_error: true, result: 'No conversation found with session ID: abc-1' } } },
+        { role: 'session', content: { role: 'agent', ev: { t: 'turn-end', status: 'failed', error: { message: 'Failed to read session abc-1; retry, or load it with session/load' } } } },
+    ])('handles a terminal diagnostic in $content.type without relaying it to a DM', async event => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('继续'), sid => { w.emit(sid, event); w.emit(sid, turnEnd); });
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.replies().join('')).not.toMatch(/session ID|rollout|session\/load/);
+        expect(w.sessions.get(dmKey)).toBeNull();
+    });
+
+    it('closes the original reply with a Chinese notice when a silent-turn continuation loses its session', async () => {
+        const w = world();
+        w.member('staff001');
+        const post = w.backend.postUserMessage;
+        w.backend.postUserMessage = async input => {
+            if (w.posted.length) throw new Error('Failed to read session abc; retry, or load it with session/load');
+            return post(input);
+        };
+        await w.turn(dm('继续'), sid => { w.emit(sid, toolStart()); w.emit(sid, turnEnd); });
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.replies().join('')).not.toMatch(/Failed to read|session\/load/);
+        expect(w.sessions.get(dmKey)).toBeNull();
+        expect(w.calls.readersClosed).toBe(1);
+    });
+
+    it('localizes a runner timeout and keeps the same DM session for a retry', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('继续'), sid => {
+            w.emit(sid, agentText('Antigravity turn timed out: private diagnostic'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.replies().join('')).not.toMatch(/timed out|private diagnostic/);
+        expect(w.sessions.get(dmKey)?.sessionId).toBe('sess-1');
+    });
+
+    it('preserves a newer selection and an unrelated landing session when a late error arrives', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('消息'), sid => {
+            w.sessions.set(dmKey, { ...stored('new-choice'), attached: true });
+            w.sessions.set(landingSessionKey(dmKey), stored('another-landing'));
+            w.emit(sid, agentText(lost));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.sessions.get(dmKey)?.sessionId).toBe('new-choice');
+        expect(w.sessions.get(landingSessionKey(dmKey))?.sessionId).toBe('another-landing');
+    });
+
+    it('keeps a transient session/load failure bound, including when the backend throws before the card opens', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        const post = w.backend.postUserMessage;
+        w.backend.postUserMessage = async () => { throw new AccessError(409, 'resume_failed', 'ACP session/load failed: timeout (private detail)'); };
+        await w.turn(group('继续'));
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.replies().join('')).not.toMatch(/session\/load|private detail/);
+        expect(w.sessions.get(groupKey)?.sessionId).toBe('sess-1');
+        w.backend.postUserMessage = post;
+        await w.turn(group('重发'));
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1']);
+    });
+
+    it('resets an invalid offline group without posting or replaying the failed request', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        await w.turn(group('第一轮'));
+        w.usable.clear();
+        w.groupResumes.result = new Error('Failed to read session abc-1; retry, or load it with session/load');
+        await w.turn(group('第二轮'));
+        expect(w.replies().at(-1)).toContain(retry);
+        expect(w.sessions.get(groupKey)).toBeNull();
+        expect(w.posted).toHaveLength(1);
+        await w.turn(group('重发'));
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-2']);
+    });
+
+    it('leaves explanations, quoted code, tool results, reasoning and subagent output out of recovery', async () => {
+        const w = world();
+        w.member('staff001');
+        const explanation = 'Use session/load when a client resumes. The message “Failed to read session” is documented.';
+        await w.turn(dm('解释会话恢复'), sid => {
+            w.emit(sid, { role: 'user', content: { type: 'text', text: lost } });
+            w.emit(sid, { role: 'agent', content: { type: 'acp', data: { type: 'reasoning', message: lost } } });
+            w.emit(sid, { role: 'session', content: { role: 'agent', subagent: 'child', ev: { t: 'text', text: lost } } });
+            w.emit(sid, { role: 'session', content: { role: 'agent', ev: { t: 'tool-call-end', output: lost } } });
+            w.emit(sid, agentText('~~~text'));
+            w.emit(sid, agentText(lost));
+            w.emit(sid, agentText('~~~'));
+            w.emit(sid, agentText(explanation));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies().at(-1)).toContain(explanation);
+        expect(w.sessions.get(dmKey)?.sessionId).toBe('sess-1');
+    });
+});
+
+describe('DingTalk turn boundaries and recovery', () => {
+    const both = () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        w.member('staff002');
+        return w;
+    };
+    const second = (text: string) => group(text, { senderStaffId: 'staff002', senderNick: 'Bob' });
+    const key = 'group:cidGROUP0001';
+
+    it('isolates expired session events but delivers a dispatched receipt to the original speaker after dequeue', async () => {
+        const w = both();
+        const running = w.bridge.handleMessage(group('Alice'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(target.turnId).toBe(w.posted[0].record.localKey);
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        await w.bridge.handleMessage(second('Bob'));
+        const create = w.backend.createSession;
+        w.backend.createSession = async input => {
+            expect(w.sessions.get(key)).toBeNull();
+            expect(w.observers.has('sess-1')).toBe(false);
+            expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toBeNull();
+            return create(input);
+        };
+        w.fireTimer(BOT_TURN_TIMEOUT_MS);
+        w.emit('sess-1', agentText('迟到的增量'));
+        expect(getActiveGroupSpeakerAccountId('sess-1')).toBeNull();
+        expect(await w.bridge.sendGroupMarkdown({ ...target, turnId: 'unknown' }, '完成', '迟到的伪造回执')).toBe(false);
+        await settle();
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-2']);
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-2')).toMatchObject({
+            senderStaffId: 'staff002', turnId: w.posted[1].record.localKey,
+        });
+        expect(w.posted[1].record.localKey).not.toBe(target.turnId);
+        w.emit('sess-1', agentText('迟到的答案'));
+        w.activity('sess-1', false);
+        w.emit('sess-1', turnEnd);
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '专员回执')).toBe(true);
+        expect(w.http.at(-1)?.body.at.atUserIds).toEqual(['staff001']);
+        w.emit('sess-2', agentText('Bob 的结论'));
+        w.emit('sess-2', turnEnd);
+        await running;
+        expect(w.replies().at(-1)).toBe('Bob 的结论');
+        expect(JSON.stringify(w.http)).not.toContain('迟到');
+        expect(w.live()).toHaveLength(0);
+    });
+
+    it('persists the receipt at dispatch and rechecks group access after a timeout and reload', async () => {
+        const sessionFile = join(dataDir, 'timeout-receipts.json');
+        const w = world({ runtime: unifiedRuntime, sessionFile });
+        const addReceipt = vi.spyOn(w.sessions, 'addReceipt');
+        w.member('staff001');
+        const first = w.bridge.handleMessage(group('查报告'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toEqual(target);
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', { ...target, turnId: 'wrong-turn' })).toBe(false);
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', { ...target, senderStaffId: 'staff002' })).toBe(false);
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', { ...target, conversationId: 'other-group' })).toBe(false);
+        expect(JSON.parse(readFileSync(sessionFile, 'utf8')).receipts).toBeUndefined();
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        expect(addReceipt).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(readFileSync(sessionFile, 'utf8')).receipts?.[key]).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)]);
+        w.fireTimer(BOT_TURN_TIMEOUT_MS);
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toBeNull();
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(false);
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '专员回执')).toBe(true);
+        await first;
+        expect(w.sessions.get(key)).toBeNull();
+        const restored = world({ runtime: unifiedRuntime, sessionFile });
+        restored.member('staff001');
+        expect(await restored.bridge.sendGroupMarkdown(target, '完成', '重启后回执')).toBe(true);
+        restored.runtime.botAllowedGroups = [];
+        expect(await restored.bridge.sendGroupMarkdown(target, '完成', '群已撤权')).toBe(false);
+        expect(restored.http).toHaveLength(1);
+    });
+
+    it('revokes only the explicitly stopped receipt, including after a new turn and reload', async () => {
+        const sessionFile = join(dataDir, 'stopped-receipts.json');
+        const w = world({ runtime: unifiedRuntime, sessionFile });
+        w.member('staff001');
+        const first = w.bridge.handleMessage(group('保留'));
+        await settle();
+        const earlier = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', earlier)).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+        const next = w.bridge.handleMessage(group('取消'));
+        await settle();
+        const stopped = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', stopped)).toBe(true);
+        await w.bridge.handleMessage(group('/stop'));
+        await next;
+        await w.turn(group('下一轮'));
+        expect(await w.bridge.sendGroupMarkdown(stopped, '完成', '已取消')).toBe(false);
+        const restored = world({ runtime: unifiedRuntime, sessionFile });
+        restored.member('staff001');
+        expect(await restored.bridge.sendGroupMarkdown(stopped, '完成', '已取消')).toBe(false);
+        expect(await restored.bridge.sendGroupMarkdown(earlier, '完成', '保留')).toBe(true);
+        expect(restored.http).toHaveLength(1);
+    });
+
+    it('retains only the original group recipient across idle /new, another speaker and a reload', async () => {
+        const sessionFile = join(dataDir, 'reset-receipts.json');
+        const w = world({ runtime: unifiedRuntime, sessionFile });
+        const alice = w.member('staff001');
+        w.member('staff002');
+        const first = w.bridge.handleMessage(group('查报告'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+        await w.turn(second('/new'));
+        expect(w.sessions.get(key)).toBeNull();
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '原回执')).toBe(true);
+        expect(w.http.at(-1)?.body.at.atUserIds).toEqual(['staff001']);
+        await w.turn(second('新问题'));
+        expect(w.posted[1].sessionId).toBe('sess-2');
+        const count = w.http.length;
+        w.runtime.botAllowedGroups = ['cidGROUP0001', 'cidGROUP0002'];
+        expect(await w.bridge.sendGroupMarkdown({ ...target, senderStaffId: 'staff002' }, '完成', '错人')).toBe(false);
+        expect(await w.bridge.sendGroupMarkdown({ ...target, conversationId: 'cidGROUP0002' }, '完成', '错群')).toBe(false);
+        alice.enabled = false;
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '账号已撤权')).toBe(false);
+        alice.enabled = true;
+        w.liveStatus.set('staff001', { kind: 'gone' });
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '已离职')).toBe(false);
+        w.runtime.botAllowedGroups = [];
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '群已撤权')).toBe(false);
+        expect(w.http).toHaveLength(count);
+        const restored = world({ runtime: unifiedRuntime, sessionFile });
+        restored.member('staff001');
+        expect(await restored.bridge.sendGroupMarkdown(target, '完成', '原回执')).toBe(true);
+        expect(restored.http.at(-1)?.body.openConversationId).toBe(target.conversationId);
+        restored.backend.getAppToken = async () => { restored.runtime.botAllowedGroups = []; return 'test'; };
+        expect(await restored.bridge.sendGroupMarkdown(target, '完成', '已撤权')).toBe(false);
+        expect(restored.http).toHaveLength(1);
+    });
+
+    it('rechecks an unbound employee before delivering a delayed group receipt', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.employees.set('staff001', { kind: 'active', name: 'Alice', department: null });
+        const first = w.bridge.handleMessage(group('查报告'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+        await w.turn(group('/new'));
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '原回执')).toBe(true);
+        const count = w.http.length;
+        w.employees.set('staff001', { kind: 'gone' });
+        expect(await w.bridge.sendGroupMarkdown(target, '完成', '已离职')).toBe(false);
+        expect(w.http).toHaveLength(count);
+    });
+
+    it('keeps valid delayed receipts addressed to the original speaker and ignores old tagged events', async () => {
+        const w = both();
+        const tagged = (turn: string, message: ReturnType<typeof agentText> | typeof turnEnd) =>
+            ({ ...message, content: { ...message.content, turn } });
+        const first = w.bridge.handleMessage(group('Alice'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        w.emit('sess-1', tagged('old', turnEnd));
+        await first;
+        await w.turn(second('Bob'), async sid => {
+            expect(await w.bridge.sendGroupMarkdown({ ...target }, '完成', '原回执')).toBe(true);
+            expect(w.http.at(-1)?.body.at.atUserIds).toEqual(['staff001']);
+            w.emit(sid, tagged('old', agentText('前一轮')));
+            w.emit(sid, tagged('old', turnEnd));
+            w.emit(sid, tagged('current', agentText('新结论')));
+            w.emit(sid, tagged('other', agentText('其他轮次')));
+            w.emit(sid, tagged('current', turnEnd));
+        });
+        expect(w.replies().at(-1)).toBe('新结论');
+        expect(w.created).toHaveLength(1);
+    });
+
+    it.each(['/stop', '停止'])('stops a DM immediately and never dispatches %s as a prompt', async command => {
+        const w = world();
+        w.member('staff001');
+        const abort = vi.fn(async () => {});
+        w.backend.abortTurn = abort;
+        const running = w.bridge.handleMessage(dm('原任务'));
+        await settle();
+        await w.bridge.handleMessage(dm(command));
+        w.emit('sess-1', agentText('过期'));
+        await running;
+        expect(abort).toHaveBeenCalledWith('acct-staff001', 'sess-1', expect.any(Function));
+        expect(w.posted).toHaveLength(1);
+        expect(w.replies().join('')).toContain('已停止');
+        expect(w.replies().join('')).not.toContain('过期');
+        await w.bridge.handleMessage(dm(command));
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(w.replies().at(-1)).toContain('没有');
+    });
+
+    it('cools down empty group stop notices per group and sender for 20 seconds, without cooling down DMs', async () => {
+        const w = both();
+        w.runtime.botAllowedGroups.push('cidGROUP0002');
+        const emptyCount = () => w.replies().filter(reply => reply.includes('当前没有你可以停止的任务')).length;
+        await w.bridge.handleMessage(group('/stop'));
+        expect(emptyCount()).toBe(1);
+        w.advance(19_999);
+        await w.bridge.handleMessage(group('停止'));
+        expect(emptyCount()).toBe(1);
+        await w.bridge.handleMessage(second('/stop'));
+        expect(emptyCount()).toBe(2);
+        await w.bridge.handleMessage(group('/stop', { conversationId: 'cidGROUP0002' }));
+        expect(emptyCount()).toBe(3);
+        await w.bridge.handleMessage(dm('/stop'));
+        await w.bridge.handleMessage(dm('/stop'));
+        expect(emptyCount()).toBe(5);
+        w.advance(1);
+        await w.bridge.handleMessage(group('/stop'));
+        expect(emptyCount()).toBe(6);
+    });
+
+    it('confirms a real group stop even during the empty-stop notice cooldown', async () => {
+        const w = both();
+        const abort = vi.fn(async () => {});
+        w.backend.abortTurn = abort;
+        await w.bridge.handleMessage(group('/stop'));
+        const running = w.bridge.handleMessage(group('原任务'));
+        await settle();
+        await w.bridge.handleMessage(group('/stop'));
+        await running;
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(w.replies().at(-1)).toContain('已停止本轮回复');
+        expect(w.posted).toHaveLength(1);
+    });
+
+    it('only lets the active group speaker interrupt and waits for the interrupt before starting the queued turn', async () => {
+        const w = both();
+        let release!: () => void;
+        const abort = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+        w.backend.abortTurn = abort;
+        const running = w.bridge.handleMessage(group('原任务'));
+        await settle();
+        await w.bridge.handleMessage(second('/stop'));
+        expect(abort).not.toHaveBeenCalled();
+        await w.bridge.handleMessage(second('排队'));
+        await w.bridge.handleMessage(group('停止'));
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(w.posted).toHaveLength(1);
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toBeNull();
+        release();
+        await settle();
+        expect(w.posted.at(-1)?.sessionId).toBe('sess-2');
+        w.emit('sess-2', turnEnd);
+        await running;
+        expect(w.posted).toHaveLength(2);
+    });
+
+    it('never applies a delayed stop to a later turn from the same person', async () => {
+        const w = both();
+        const first = w.bridge.handleMessage(group('第一轮'));
+        await settle();
+        let resume!: () => void;
+        const findSender = w.backend.findSender;
+        w.backend.findSender = async (...args) => {
+            await new Promise<void>(resolve => { resume = resolve; });
+            return findSender(...args);
+        };
+        const stop = w.bridge.handleMessage(group('/stop'));
+        await settle();
+        w.backend.findSender = findSender;
+        w.emit('sess-1', turnEnd);
+        await first;
+        const next = w.bridge.handleMessage(group('第二轮'));
+        await settle();
+        resume();
+        await stop;
+        expect(w.bridge.activeTurns()).toBe(1);
+        w.emit('sess-1', agentText('第二轮未被中止'));
+        w.emit('sess-1', turnEnd);
+        await next;
+        expect(w.replies().at(-1)).toBe('第二轮未被中止');
+    });
+
+    it('preserves a newer binding installed by another callback during session creation', async () => {
+        const w = both();
+        const create = w.backend.createSession;
+        w.backend.createSession = async input => {
+            const created = await create(input);
+            w.sessions.set(key, { sessionId: 'newer', engine: 'claude', updatedAt: w.now() });
+            return created;
+        };
+        await w.turn(group('旧请求'));
+        expect(w.sessions.get(key)?.sessionId).toBe('newer');
+        expect(w.posted).toHaveLength(0);
+    });
+
+    it('does not resurrect an old session when /new wins against deferred creation', async () => {
+        const w = both();
+        let release!: () => void;
+        const create = w.backend.createSession;
+        w.backend.createSession = async input => {
+            const made = await create(input);
+            await new Promise<void>(resolve => { release = resolve; });
+            return made;
+        };
+        const running = w.bridge.handleMessage(dm('旧问题'));
+        await settle();
+        await w.bridge.handleMessage(dm('/new'));
+        release();
+        await running;
+        expect(w.posted).toHaveLength(0);
+        expect(w.sessions.get('dm:acct-staff001')).toBeNull();
+        expect(w.sessions.get(landingSessionKey('dm:acct-staff001'))).toBeNull();
+        w.backend.createSession = create;
+        await w.turn(dm('新问题'));
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-2']);
+    });
+
+    it('serializes personal DM entry points that use the same binding', async () => {
+        const w = world({ personal: { ownerAccountId: 'acct-staff001' }, runtime: { botUserCooldownSec: 0 } });
+        const owner = w.member('staff001', { role: 'admin' });
+        w.backend.findOwner = async () => ({ ...owner, corpId: CORP, userId: 'staff001' });
+        await w.turn(dm('第一个问题'), async sid => {
+            await w.turn(dm('另一个入口', { conversationId: 'cidDM0002' }));
+            expect(w.replies().at(-1)).toContain('上一条消息');
+            w.emit(sid, turnEnd);
+        });
+        expect(w.posted).toHaveLength(1);
+        await w.turn(dm('现在可以了', { conversationId: 'cidDM0002' }));
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-1']);
+    });
+
+    it('requires the runner probe even when a legacy adapter reports a live group session', async () => {
+        const w = both();
+        await w.turn(group('第一轮'));
+        w.backend.isRunnerOnline = async (_owner, id) => id !== 'sess-1';
+        await w.turn(group('重建'));
+        expect(w.groupResumes.asked).toHaveLength(1);
+        expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-2']);
+    });
+
+    it('refuses a cold runner and resumes the stored session on retry', async () => {
+        const w = both();
+        w.backend.isRunnerOnline = async () => false;
+        await w.turn(group('冷启动'));
+        expect(w.posted).toEqual([]);
+        expect(w.replies().at(-1)).toContain('启动');
+        w.usable.clear();
+        w.groupResumes.result = true;
+        w.backend.isRunnerOnline = async () => true;
+        await w.turn(group('重新发送'));
+        expect(w.groupResumes.asked).toHaveLength(1);
+        expect(w.posted[0].sessionId).toBe('sess-1');
+        expect(w.created).toHaveLength(1);
+    });
+
+    it('automatically wakes a marked-active but disconnected picked DM without showing another picker', async () => {
+        const w = both();
+        w.recent.push({ sessionId: 'native', title: '项目', active: true, engine: 'claude', updatedAt: w.now(), accountId: 'acct-staff001' } as BotRecentSession);
+        await w.turn(dm('/use 1'));
+        w.backend.isSessionUsable = async (_a, _s, _e, offline) => { offline?.(false); return false; };
+        await w.turn(dm('继续'));
+        expect(w.attach.asked).toHaveLength(2);
+        expect(w.posted[0].sessionId).toBe('native');
+        expect(w.created).toEqual([]);
+    });
+
+    it('never sends the proactive group fallback when allowlisting is withdrawn during token acquisition', async () => {
+        const w = world({ runtime: unifiedRuntime, dingtalk: { webhookStatus: 500 } });
+        w.member('staff001');
+        w.backend.getAppToken = async () => { w.runtime.botAllowedGroups = []; return 'test-only'; };
+        await w.turn(group('测试'), sid => { w.emit(sid, agentText('机密')); w.emit(sid, turnEnd); });
+        expect(w.http.map(r => r.url)).toEqual([WEBHOOK]);
+    });
+
+    it('offers stop in both help screens and staff only in DM', async () => {
+        const w = both();
+        await w.turn(group('/help'));
+        expect(w.replies().at(-1)).toContain('/stop');
+        expect(w.replies().at(-1)).not.toContain('/staff');
+        await w.turn(dm('/help'));
+        expect(w.replies().at(-1)).toContain('/staff');
+    });
+});
+
+describe('admitted group voice, quotes, and user-visible errors', () => {
+    const clip = (over: Record<string, unknown> = {}) => group('', { msgtype: 'audio', text: undefined,
+        content: { recognition: ' ', downloadCode: 'clip' }, ...over });
+    // Narrowband AMR at 4.75 kbit/s. 9,000 frames reach exactly 180 seconds in under 120 KiB.
+    const amr = (frames: number) => Buffer.concat([Buffer.from('#!AMR\n'), Buffer.alloc(13 * frames)]);
+    const files = { clip: { bytes: amr(50) } };
+
+    it('checks declared milliseconds before download and accepts the exact boundary', async () => {
+        const transcribeAudio = vi.fn(async () => '时长合规');
+        const w = world({ runtime: unifiedRuntime, files: { clip: { bytes: Buffer.from('opaque') } }, transcribeAudio });
+        w.member('staff001');
+        for (const duration of [180_001, '180001']) {
+            await w.turn(clip({ content: { duration, downloadCode: 'clip' } }));
+            expect(w.replies().at(-1)).toContain('180 秒');
+        }
+        await w.turn(clip({ content: { duration: 181_000, recognition: '过长语音', downloadCode: 'clip' } }));
+        expect(w.posted).toEqual([]);
+        expect(w.http.some(call => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toBe(false);
+        expect(transcribeAudio).not.toHaveBeenCalled();
+        await w.turn(clip({ content: { duration: '180000', downloadCode: 'clip' } }));
+        expect(transcribeAudio).toHaveBeenCalledOnce();
+        expect(w.posted[0].strictReview?.text).toBe('时长合规');
+    });
+
+    it('refuses low-bitrate audio over 180 seconds with missing or understated metadata and rejects unknown duration', async () => {
+        const transcribeAudio = vi.fn(async () => '边界时长');
+        const w = world({ runtime: unifiedRuntime, files: {
+            long: { bytes: amr(9001) }, exact: { bytes: amr(9000) }, broken: { bytes: Buffer.from('OggS') },
+        }, transcribeAudio });
+        w.member('staff001');
+        for (const duration of [undefined, 1000]) {
+            await w.turn(clip({ content: { duration, downloadCode: 'long' } }));
+            expect(w.replies().at(-1)).toContain('180 秒');
+        }
+        await w.turn(clip({ content: { duration: 'NaN', downloadCode: 'broken' } }));
+        expect(w.replies().at(-1)).toContain('无法确认');
+        expect(transcribeAudio).not.toHaveBeenCalled();
+        expect(w.created).toEqual([]);
+        expect(w.posted).toEqual([]);
+        await w.turn(clip({ content: { downloadCode: 'exact' } }));
+        expect(transcribeAudio).toHaveBeenCalledOnce();
+        expect(w.posted[0].strictReview?.text).toBe('边界时长');
+    });
+
+    it('downloads only after admission, uses the configured robot and strictly reviews the transcript', async () => {
+        const transcribeAudio = vi.fn(async () => '  今天的结论  ');
+        const w = world({ runtime: unifiedRuntime, files, transcribeAudio });
+        w.member('staff001');
+        await w.turn(clip({ conversationId: 'cidBLOCKED01' }));
+        expect(w.http.some(call => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toBe(false);
+        await w.turn(clip({ robotCode: 'forged' }));
+        expect(transcribeAudio).toHaveBeenCalledTimes(1);
+        expect(w.http.find(call => call.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)?.body.robotCode).toBe('dingTESTAPPKEY01');
+        expect(w.posted[0].strictReview?.text).toBe('今天的结论');
+        expect(w.posted[0].record.content.text).not.toContain('clip');
+        expect(w.proactive()).toEqual([]);
+        await w.turn(clip({ content: { recognition: '原生识别', downloadCode: 'clip' } }));
+        expect(w.posted[1].strictReview?.text).toBe('原生识别');
+        expect(transcribeAudio).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not transcribe an oversized clip, execute an empty transcript, or post after revocation', async () => {
+        const transcribeAudio = vi.fn(async () => '');
+        const w = world({ runtime: unifiedRuntime, files: { ...files, huge: { bytes: amr(1), contentLength: 10 * 1024 * 1024 + 1 } }, transcribeAudio });
+        w.member('staff001');
+        await w.turn(clip({ content: { downloadCode: 'huge' } }));
+        expect(w.replies().at(-1)).toContain('10 MiB');
+        expect(transcribeAudio).not.toHaveBeenCalled();
+        await w.turn(clip());
+        expect(w.replies().at(-1)).toContain('文字提问');
+        transcribeAudio.mockImplementationOnce(async () => { w.runtime.botAllowedGroups = []; return '不得提交'; });
+        await w.turn(clip());
+        expect(w.posted).toEqual([]);
+        expect(w.created).toEqual([]);
+    });
+
+    it('waits for dequeue before transcribing and treats a spoken command as question data', async () => {
+        const transcribeAudio = vi.fn(async () => '/new');
+        const w = world({ runtime: unifiedRuntime, files, transcribeAudio });
+        w.member('staff001');
+        const first = w.bridge.handleMessage(group('先问'));
+        await settle();
+        await w.bridge.handleMessage(clip());
+        expect(transcribeAudio).not.toHaveBeenCalled();
+        w.emit('sess-1', turnEnd);
+        await settle();
+        expect(w.posted[1].strictReview?.text).toBe('/new');
+        w.emit('sess-1', turnEnd);
+        await first;
+    });
+
+    it('uses readable captions, skips download codes and explains opaque quotes', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        await w.turn(group('读图', { repliedMsg: { msgType: 'picture', content: { caption: '月报图表', downloadCode: 'secret' } } }));
+        expect(w.posted[0].strictReview?.text).toContain('月报图表');
+        expect(w.posted[0].strictReview?.text).not.toContain('secret');
+        await w.turn(dm('这是什么', { repliedMsg: { msgType: 'file', content: { downloadCode: 'secret' } } }));
+        expect(w.replies().some(text => text.includes('复制文字'))).toBe(true);
+        expect(JSON.stringify(w.posted)).not.toContain('secret');
+    });
+
+    it('translates English runner diagnostics even across stream fragments, preserving the session', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('测试'), sid => {
+            w.emit(sid, agentText('API Err'));
+            w.emit(sid, agentText('or: 429 private-data'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies().at(-1)).toContain('重新发送');
+        expect(w.replies().at(-1)).not.toMatch(/API|private-data/);
+        expect(w.sessions.get('dm:acct-staff001')?.sessionId).toBe('sess-1');
+    });
+
+    it('replaces opaque access errors without exposing upstream details', async () => {
+        const w = world({ governance: new AccessError(502, 'bad_gateway', 'upstream private-data') });
+        w.member('staff001');
+        await w.turn(dm('测试'));
+        expect(w.replies()[0]).toContain('重试');
+        expect(w.replies()[0]).not.toContain('private-data');
     });
 });

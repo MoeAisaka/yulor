@@ -137,9 +137,7 @@ export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs
         markdown: { title: input.title, text: finalText },
         ...(input.isGroup && input.senderStaffId ? { at: { atUserIds: [input.senderStaffId] } } : {}),
     }, {}, deps.timeoutMs ?? 8_000);
-    if (!result || result.status !== 200) return false;
-    const errcode = (result.body as { errcode?: unknown } | null)?.errcode;
-    return errcode === undefined || errcode === null || errcode === 0 || errcode === '0';
+    return parseDingtalkSendResponse(result).ok;
 }
 
 export type DingtalkSendMsgKey = 'sampleMarkdown' | 'sampleImageMsg' | 'sampleFile' | 'sampleAudio';
@@ -157,13 +155,14 @@ function parseDingtalkSendResponse(
     if (!result) return { ok: false, stage: 'network' };
     const body = result.body as {
         code?: unknown;
+        success?: unknown;
         errcode?: unknown;
         invalidStaffIdList?: unknown;
         flowControlledStaffIdList?: unknown;
     } | null;
     const errcode = body?.errcode;
     const hasErrcodeFailure = errcode !== undefined && errcode !== null && errcode !== 0 && errcode !== '0';
-    if (result.status !== 200 || hasErrcodeFailure) {
+    if (result.status !== 200 || body?.success === false || hasErrcodeFailure) {
         const rawCode = typeof body?.code === 'string'
             ? body.code
             : (hasErrcodeFailure ? String(errcode) : undefined);
@@ -459,7 +458,7 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
                 imRobotOpenDeliverModel: { spaceType: 'IM_ROBOT', robotCode: input.target.robotCode },
             }),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    return result && result.status === 200 ? outTrackId : null;
+    return parseDingtalkSendResponse(result).ok ? outTrackId : null;
 }
 
 /**
@@ -546,7 +545,7 @@ export async function streamAiCard(deps: { fetch: FetchLike; getAppToken: () => 
         isFinalize: input.isFinalize,
         isError: input.isError === true,
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    return Boolean(result && result.status === 200);
+    return parseDingtalkSendResponse(result).ok;
 }
 
 export type BotReplySession = ReturnType<typeof createBotReplySession>;
@@ -563,6 +562,9 @@ export function createBotReplySession(deps: {
     now?: () => number;
     throttleMs?: number;
     timeoutMs?: number;
+    log?: (message: string) => void;
+    /** Re-evaluate at the actual network boundary, including after token refresh. */
+    allowGroupSend?: () => boolean;
 }, input: {
     sessionWebhook: unknown;
     title: string;
@@ -587,7 +589,11 @@ export function createBotReplySession(deps: {
     };
     const now = deps.now ?? Date.now;
     const throttleMs = deps.throttleMs ?? BOT_REPLY_THROTTLE_MS;
-    const card = { fetch: deps.fetch, getAppToken: deps.getAppToken, timeoutMs: deps.timeoutMs };
+    const fetchReply: FetchLike = (url, init) => {
+        if (input.isGroup && deps.allowGroupSend && !deps.allowGroupSend()) throw new Error('群聊已停用');
+        return deps.fetch(url, init);
+    };
+    const card = { fetch: fetchReply, getAppToken: deps.getAppToken, timeoutMs: deps.timeoutMs };
 
     let mode: 'card' | 'markdown' = 'markdown';
     let outTrackId: string | null = null;
@@ -680,9 +686,10 @@ export function createBotReplySession(deps: {
         },
         /**
          * Delivers the final text once. Returns the channel that carried it (its first message), or
-         * null when every channel failed.
+         * null when any part could not be delivered.
          *
-         * A group gets exactly one message, cut to the channel limit. Single chat gets up to
+         * Successful group cards and webhooks stay compact. A verified proactive fallback
+         * can carry the entire conclusion in bounded chunks. Single chat gets up to
          * `BOT_REPLY_MAX_CHUNKS` messages: the first on the card or the webhook, the rest sent by the
          * robot itself; and when card and webhook both fail, the robot sends the first one too.
          */
@@ -709,10 +716,18 @@ export function createBotReplySession(deps: {
                 }
             }
             const text = chunks[0] ?? boundOneMessage(finalText, false);
-            const proactive = (chunk: string) => input.isGroup
-                ? Promise.resolve(false)
-                : sendProactiveDmMarkdown(card, { robotCode: input.robotCode, userId: input.senderStaffId, title: input.title, text: chunk, wrapLinks: false });
-            const viaWebhook = (chunk: string) => replyViaSessionWebhook({ fetch: deps.fetch, timeoutMs: deps.timeoutMs }, {
+            const proactive = async (chunk: string) => {
+                if (!input.isGroup) return sendProactiveDmMarkdown(card, {
+                    robotCode: input.robotCode, userId: input.senderStaffId, title: input.title, text: chunk, wrapLinks: false,
+                });
+                if (!deps.allowGroupSend?.()) return false;
+                const result = await sendProactiveGroupMessage(card, {
+                    robotCode: input.robotCode, openConversationId: input.conversationId, msgKey: 'sampleMarkdown',
+                    msgParam: { title: input.title, text: chunk }, wrapLinks: false,
+                });
+                return result.ok;
+            };
+            const viaWebhook = (chunk: string) => replyViaSessionWebhook({ fetch: fetchReply, timeoutMs: deps.timeoutMs }, {
                 sessionWebhook: input.sessionWebhook,
                 title: input.title,
                 text: chunk,
@@ -731,11 +746,19 @@ export function createBotReplySession(deps: {
                 await updateInteractiveCard(card, { outTrackId, cardParamMap: fields });
             }
             if (!channel && await viaWebhook(text)) channel = 'markdown';
-            if (!channel && await proactive(text)) channel = 'proactive';
-            // The rest of a long single-chat answer, in order; a message that cannot be sent ends it.
-            for (const chunk of chunks.slice(1)) {
-                if (!channel) break;
-                if (!(await proactive(chunk) || await viaWebhook(chunk))) break;
+            if (!channel && input.isGroup && deps.allowGroupSend?.()) {
+                chunks = splitBotReplyChunks(wrappedFinal, wrappedSuffix);
+            }
+            if (!channel && await proactive(chunks[0] ?? text)) channel = 'proactive';
+            for (let i = channel ? 1 : 0; i < chunks.length; i++) {
+                if (i > 0 && (await proactive(chunks[i]) || (!input.isGroup && await viaWebhook(chunks[i])))) continue;
+                deps.log?.(`DingTalk robot stage=reply code=chunk_failed part=${i + 1} total=${chunks.length}`);
+                // One short, best-effort notice. Never continue after a gap or replay a delivered part.
+                if (i > 0) {
+                    const note = boundBotReplyText(`回复未能完整送达（第 ${i + 1}/${chunks.length} 段发送失败），请重新提问或稍后重试。`, wrappedSuffix);
+                    if (input.isGroup || !await viaWebhook(note)) await proactive(note);
+                }
+                return null;
             }
             return channel;
         },

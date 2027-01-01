@@ -82,7 +82,7 @@ apiSocket.machineRPC=async(id,method)=>{
  if(method!=='account-quota'||!counts[id])throw Error('Unexpected RPC '+method);
  return id==='quota-fixture'?{snapshot:{providers:structuredClone(all.slice(0,window.accountCount))},machineConcurrency:counts[id]}:{error:'unavailable',machineConcurrency:counts[id]};
 };
-const name=new URLSearchParams(location.search).get('name')||'Aisaka Demo';
+const name=new URLSearchParams(location.search).get('name')||'Sample Demo';
 storage.setState({isDataReady:true,profile:{id:'demo',firstName:name.split(' ')[0],lastName:name.split(' ').slice(1).join(' ')},machines:{'quota-fixture':{id:'quota-fixture',active:true,createdAt:1,metadata:{host:'Demo',accountQuota:true,happyCliVersion:'1.2.256'}},'counts-fixture':{id:'counts-fixture',active:true,createdAt:2,metadata:{host:'Runner',accountQuota:true,happyCliVersion:'1.2.256'}}}});
 window.setTheme=theme=>{UnistylesRuntime.setAdaptiveThemes(false);UnistylesRuntime.setTheme(theme);document.body.style.background=theme==='dark'?'#141414':'#efeff2'};
 function App(){const [size,setSize]=React.useState({w:innerWidth,h:innerHeight});React.useEffect(()=>{const f=()=>setSize({w:innerWidth,h:innerHeight});addEventListener('resize',f);return()=>removeEventListener('resize',f)},[]);
@@ -134,7 +134,7 @@ const server=http.createServer((req,res)=>{
     await context.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
     const page=await context.newPage();page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
     // A long name is what the rings used to squeeze out.
-    await page.goto(origin+'/?lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await page.goto(origin+'/?lang='+language+'&name='+encodeURIComponent('Alex Smith Demo'));
     await page.evaluate(theme=>setTheme(theme),theme);
     const labels=await page.evaluate(()=>{const {t}=moduleExport('getCurrentLanguage');return {
      account:t('lmc.list.accountAndSettings'),five:t('localFeatures.quotaFiveHour'),weekly:t('localFeatures.quotaWeekly'),concurrency:t('localFeatures.quotaConcurrency'),signOut:t('lmc.menu.signOut')}});
@@ -161,7 +161,7 @@ const server=http.createServer((req,res)=>{
     // The ring's dot also marks an account generating above its recommended concurrency.
     assert.equal(await row.getByTestId('avatar-quota-low-codex').count(),1,'Codex is over its concurrency limit');
     assert.equal(await row.getByTestId('avatar-quota-low-claude').count(),0,'Claude is within its limit and its only account is healthy');
-    const nameText=rowFit.texts.find(text=>text.text==='Aisaka Moe Demo');
+    const nameText=rowFit.texts.find(text=>text.text==='Alex Smith Demo');
     assert.ok(nameText,'the row shows the whole name: '+JSON.stringify(rowFit));
     // The name always keeps its guaranteed room. On the narrowest phone that room is all there is, so a
     // fifteen-character name may still be shortened there; everywhere else it is whole.
@@ -338,13 +338,13 @@ const server=http.createServer((req,res)=>{
     await small.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
     await small.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
     const two=await small.newPage();two.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
-    await two.goto(origin+'/?accounts=2&lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await two.goto(origin+'/?accounts=2&lang='+language+'&name='+encodeURIComponent('Alex Smith Demo'));
     await two.evaluate(theme=>setTheme(theme),theme);
     const twoRow=two.getByRole('button',{name:labels.account,exact:true});
     await twoRow.waitFor({timeout:15000});await two.getByTestId('avatar-quota-rings').waitFor({timeout:15000});
     await two.waitForTimeout(300);
     // Two engines leave room on a wide row: the figures come back beside the rings.
-    const twoFit=await twoRow.evaluate((node)=>{const rings=node.querySelector('[data-testid=avatar-quota-rings]');const name=[...node.querySelectorAll('div[dir=auto]')].find(t=>t.innerText==='Aisaka Moe Demo');return {rings:[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22').length,figures:rings.innerText.trim().length>0,nameClipped:name.scrollWidth>name.clientWidth+0.5,name:Math.round(name.getBoundingClientRect().width)}});
+    const twoFit=await twoRow.evaluate((node)=>{const rings=node.querySelector('[data-testid=avatar-quota-rings]');const name=[...node.querySelectorAll('div[dir=auto]')].find(t=>t.innerText==='Alex Smith Demo');return {rings:[...rings.querySelectorAll('svg')].filter(svg=>svg.getAttribute('width')==='22').length,figures:rings.innerText.trim().length>0,nameClipped:name.scrollWidth>name.clientWidth+0.5,name:Math.round(name.getBoundingClientRect().width)}});
     assert.equal(twoFit.rings,2);assert.equal(twoFit.nameClipped,false,'with two engines the name is whole at every width: '+JSON.stringify(twoFit));
     assert.ok(twoFit.name>=100,JSON.stringify(twoFit));
     await twoRow.click();
@@ -361,7 +361,7 @@ const server=http.createServer((req,res)=>{
     await plans.addInitScript(language=>localStorage.setItem(['lmc-signed-out','settings'].join(String.fromCharCode(92)),JSON.stringify({settings:{preferredLanguage:language},version:1})),language);
     await plans.route('**/*',route=>route.request().url().startsWith(origin)||route.request().url().startsWith('data:')?route.continue():route.abort());
     const tp=await plans.newPage();tp.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
-    await tp.goto(origin+'/?traffic=4&accounts=2&lang='+language+'&name='+encodeURIComponent('Aisaka Moe Demo'));
+    await tp.goto(origin+'/?traffic=4&accounts=2&lang='+language+'&name='+encodeURIComponent('Alex Smith Demo'));
     await tp.evaluate(theme=>setTheme(theme),theme);
     const tpRow=tp.getByRole('button',{name:labels.account,exact:true});
     await tpRow.waitFor({timeout:15000});

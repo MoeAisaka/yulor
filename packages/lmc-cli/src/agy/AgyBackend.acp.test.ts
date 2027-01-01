@@ -24,6 +24,7 @@ import type { AgyUsageHandoffFs } from './AgyAcpSession';
 import {
   AgyRunnerShutdownPersistenceError,
   finalizeAgyRunnerShutdown,
+  missingAgySessionPolicy,
 } from './runAgy';
 import { agyUsageRecord, UsageOutbox } from '@/api/usageAnalytics';
 import { AcpSessionManager } from '@/agent/acp/AcpSessionManager';
@@ -4959,7 +4960,13 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.dispose();
   });
 
-  it('auto-recovers confidential sessions with a fresh ACP session/new when session/prompt fails with "Failed to read session" on a scrubbed DB', async () => {
+  it.each([
+    { label: 'confidential', confidential: true, metadata: {}, failResume: false },
+    { label: 'DingTalk group', confidential: false, metadata: { dingtalkBot: { mode: 'group' } }, failResume: true },
+    { label: 'DingTalk DM', confidential: false, metadata: { dingtalkBot: { mode: 'dm' } }, failResume: false },
+    { label: 'migrated missing DB', confidential: false, metadata: {}, failResume: true },
+  ])('recovers $label once and publishes the new ACP ID', async ({ label, confidential, metadata, failResume }) => {
+    const prompts: string[] = [];
     const methods: string[] = [];
     let clearedCount = 0;
     const seenConvIds: string[] = [];
@@ -4969,15 +4976,18 @@ describe('AgyBackend persistent ACP mode', () => {
         if (msg.method === 'initialize') {
           self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
         } else if (msg.method === 'session/resume') {
-          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload(msg.params.sessionId) });
+          self.send(failResume
+            ? { jsonrpc: '2.0', id: msg.id, error: { code: -32002, message: 'Session not found' } }
+            : { jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload(msg.params.sessionId) });
         } else if (msg.method === 'session/new') {
-          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('fresh-conf-conv-2') });
+          self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('fresh-conv-2') });
         } else if (msg.method === 'session/prompt') {
-          if (msg.params.sessionId === 'scrubbed-conf-conv-1') {
+          prompts.push(msg.params.prompt[0].text);
+          if (msg.params.sessionId === 'missing-conv-1') {
             self.send({
               jsonrpc: '2.0',
               id: msg.id,
-              error: { code: -32603, message: 'Failed to read session scrubbed-conf-conv-1; retry, or load it with session/load' },
+              error: { code: -32603, message: 'Failed to read session missing-conv-1; retry, or load it with session/load' },
             });
           } else {
             self.send({
@@ -4993,8 +5003,10 @@ describe('AgyBackend persistent ACP mode', () => {
     const backend = new AgyBackend({
       cwd: '/work',
       permissionMode: 'default',
-      conversationId: 'scrubbed-conf-conv-1',
-      allowFreshSessionOnNotFound: true,
+      conversationId: 'missing-conv-1',
+      allowFreshSessionOnNotFound: missingAgySessionPolicy({
+        confidential, metadata, migratedId: label === 'migrated missing DB' ? 'missing-conv-1' : undefined,
+      }),
       onConversationCleared: () => { clearedCount += 1; },
       onConversationId: (id) => { seenConvIds.push(id); },
       autonomousPollMs: 0,
@@ -5005,10 +5017,65 @@ describe('AgyBackend persistent ACP mode', () => {
     await backend.startSession();
     await expect(backend.sendPrompt('/work', 'hello again')).resolves.toBeUndefined();
     expect(clearedCount).toBe(1);
-    expect(seenConvIds).toEqual(['fresh-conf-conv-2']);
+    expect(seenConvIds).toEqual(['fresh-conv-2']);
     expect(methods).toContain('session/resume');
-    expect(methods).toContain('session/new');
+    expect(methods.filter(method => method === 'session/new')).toHaveLength(1);
+    expect(prompts).toEqual(failResume ? ['hello again'] : ['hello again', 'hello again']);
     await backend.dispose();
+  });
+
+  it('restricts migration recovery to the missing launch ID and recognizes both bot modes', () => {
+    const agyHomeDir = mkdtempSync(join(tmpdir(), 'agy-missing-'));
+    try {
+      const opts = { confidential: false, metadata: {}, agyHomeDir };
+      expect(missingAgySessionPolicy(opts)).toBe(false);
+      for (const botMode of ['group', 'dm']) {
+        expect(missingAgySessionPolicy({ ...opts, runtimeMetadata: { botMode } })).toBe(true);
+      }
+      expect(missingAgySessionPolicy({ ...opts, metadata: { dingtalkBot: { mode: 'unknown' } } })).toBe(false);
+      const policy = missingAgySessionPolicy({ ...opts, migratedId: 'old-id' });
+      if (typeof policy !== 'function') throw new Error('Expected migration check');
+      expect(policy('different')).toBe(false);
+      expect(policy('old-id')).toBe(true);
+      mkdirSync(join(agyHomeDir, 'conversations'));
+      writeFileSync(join(agyHomeDir, 'conversations', 'old-id.db'), '');
+      expect(policy('old-id')).toBe(false);
+    } finally {
+      rmSync(agyHomeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['tool_call', 'agent_message_chunk'])('does not replay a missing bot session after %s', async sessionUpdate => {
+    const cleared = vi.fn();
+    const methods: string[] = [];
+    const spawnFn = (() => createMockAcpProcess((msg, self) => {
+      methods.push(msg.method);
+      if (msg.method === 'initialize') {
+        self.send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+      } else if (msg.method === 'session/resume' || msg.method === 'session/new') {
+        self.send({ jsonrpc: '2.0', id: msg.id, result: sessionCatalogPayload('bot-conv') });
+      } else if (msg.method === 'session/prompt') {
+        const update = sessionUpdate === 'tool_call'
+          ? { sessionUpdate, toolCallId: 'tc-write', title: 'Bash', kind: 'execute', rawInput: { command: 'touch output' } }
+          : { sessionUpdate, content: { type: 'text', text: 'Started' } };
+        self.send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'bot-conv', update } });
+        self.send({ jsonrpc: '2.0', id: msg.id, error: { code: -32002, message: 'Session not found' } });
+      }
+    })) as unknown as SpawnFn;
+    const backend = new AgyBackend({
+      cwd: '/work', permissionMode: 'default', conversationId: 'bot-conv', autonomousPollMs: 0, spawnFn,
+      allowFreshSessionOnNotFound: missingAgySessionPolicy({ confidential: false, metadata: { botMode: 'group' } }),
+      onConversationCleared: cleared,
+    });
+    try {
+      await backend.startSession();
+      await expect(backend.sendPrompt('/work', 'run once')).rejects.toThrow(/not found/i);
+      expect(cleared).not.toHaveBeenCalled();
+      expect(methods).not.toContain('session/new');
+      expect(methods.filter(method => method === 'session/prompt')).toHaveLength(1);
+    } finally {
+      await backend.dispose();
+    }
   });
 
   it('auto-approves safe lmc/change_title permission requests in default mode while still rejecting spoofed tool calls', async () => {
@@ -5914,6 +5981,17 @@ describe('AgyBackend persistent ACP mode', () => {
     } finally {
       await backend.dispose();
       rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('only shows localized recovery advice for DingTalk runner failures', () => {
+    for (const [detail, advice] of [
+      ['session not found', '原会话'], ['Authentication required', '登录'], ['quota exceeded', '额度'],
+      ['Unknown model ID: x', '切换模型'], ['stream idle timeout', '超时'], ['unexpected', '稍后'],
+    ]) {
+      const visible = formatAgyStatusMessageText(detail + ' private-diagnostic', true);
+      expect(visible).toContain(advice);
+      expect(visible).not.toMatch(/[a-z]/i);
     }
   });
 

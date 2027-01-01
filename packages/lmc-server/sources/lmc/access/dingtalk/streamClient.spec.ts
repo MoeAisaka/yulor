@@ -7,9 +7,18 @@ import {
     DINGTALK_STREAM_OPEN_URL,
     STREAM_BACKOFF_MAX_MS,
     streamBackoffMs,
+    streamErrorText,
     type DingtalkStreamState,
     type StreamSocketLike,
 } from './streamClient';
+
+it('explains stream failures in Chinese without exposing unexpected diagnostics', () => {
+    expect(streamErrorText(null)).toBeNull();
+    expect(streamErrorText('gateway_rejected')).toContain('配置');
+    expect(streamErrorText('socket_open_timeout')).toContain('超时');
+    expect(streamErrorText('private upstream error')).toContain('重试');
+    expect(streamErrorText('private upstream error')).not.toContain('private');
+});
 
 const ENDPOINT = 'wss://wss-open-connection.dingtalk.com:443/connect';
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));

@@ -74,7 +74,7 @@ import { CodexDisplay } from "@/ui/ink/CodexDisplay";
 import { trimIdent } from "@/utils/trimIdent";
 import { notifyDaemonSessionStarted } from "@/daemon/controlClient";
 import { encodeBase64, decodeBase64 } from '@/api/encryption';
-import type { Session as ApiSession, UserMessage } from '@/api/types';
+import type { Metadata, Session as ApiSession, UserMessage } from '@/api/types';
 import { registerKillSessionHandler } from "@/claude/registerKillSessionHandler";
 import { connectionState } from '@/utils/serverConnectionErrors';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
@@ -85,7 +85,11 @@ import {
     mapCodexMcpMessageToSessionEnvelopes,
     mapCodexProcessorMessageToSessionEnvelopes,
 } from './utils/sessionProtocolMapper';
-import { resumeExistingThread } from './resumeExistingThread';
+import { ConversationUnavailable, unchangedTranscript } from '@/modules/common/missingConversation';
+import {
+    canRecoverCodexThread, codexRefreshPending, codexResumeId, missingCodexThread,
+    resumeExistingThread, sendWithThreadRecovery, updateCodexThreadBinding,
+} from './resumeExistingThread';
 import { emitReadyIfIdle } from './emitReadyIfIdle';
 import { enqueueCodexUserText, isCodexClearText } from './codexClearCommand';
 import { downloadCodexFileEventAttachment } from './utils/attachmentEvents';
@@ -127,7 +131,9 @@ import {
     loadLastKnownGoodMcpSnapshot,
     materializeMarketplaceSkillsAndWorkflows,
     publishMarketplaceSummaryToSession,
+    sessionMarketplaceToken,
     renderMarketplaceSessionPromptBlocks,
+    resolveMarketplaceTurnPrompt,
     saveLastKnownGoodMcpSnapshot,
 } from '@/modules/marketplace/marketplaceRuntime';
 import { startOwnerMarketplaceBlindProxy, type OwnerMarketplaceBlindProxy } from '@/modules/marketplace/blindMcpProxy';
@@ -360,9 +366,7 @@ export async function runCodex(opts: {
         ? resolveSharedAccountOverrideForSession(process.env.HAPPY_RECONNECT_SESSION_ID, configuration.lmcHomeDir)
         : null;
     // Overlap Marketplace bundle fetch with skill discovery, session creation, and daemon registration.
-    const prefetchedMarketplaceToken = sharedRuntime
-        ? sharedRuntime.token
-        : (preSessionOverrideAccountId ? null : opts.credentials.token);
+    const prefetchedMarketplaceToken = sessionMarketplaceToken(sharedRuntime, preSessionOverrideAccountId, () => opts.credentials.token);
     const prefetchedMarketplacePromise = prefetchedMarketplaceToken
         ? fetchMarketplaceRuntimeBundle(prefetchedMarketplaceToken).catch(() => null)
         : null;
@@ -466,7 +470,10 @@ export async function runCodex(opts: {
         if (refreshCursor !== undefined) session.resumeIncomingMessagesFrom(Number(refreshCursor));
         else session.skipExistingMessages();
         await session.updateMetadata((meta) => ({
-            ...refreshSessionRuntimeMetadata(meta, metadata),
+            // Legacy resume records may predate flavor. Preserve their binding
+            // (including a conflicting one) so resume can compare it to --resume.
+            ...refreshSessionRuntimeMetadata(!meta.flavor && meta.codexThreadId && process.env.HAPPY_REFRESH_ENGINE_SWITCH !== '1'
+                ? { ...meta, flavor: 'codex' } : meta, metadata),
             sessionCapabilities: metadata.sessionCapabilities,
             sessionConfiguration: true, sessionConfigState: refreshCursor !== undefined ? 'verifying' : 'applied', sessionConfigError: undefined,
             sessionConfigErrorKind: undefined, sessionConfigStage: undefined,
@@ -1162,7 +1169,8 @@ export async function runCodex(opts: {
     const hostCodexHomeDir = process.env.CODEX_HOME || join(os.homedir(), '.codex');
     // For legacy override sessions (`sessionOverrideAccountId` without `sharedRuntime`), `session.getAuthToken()`
     // is the host owner's token — never fetch the owner's Marketplace bundle for a shared member session.
-    const effectiveMarketplaceToken = typeof session.getAuthToken === 'function' ? session.getAuthToken() : null;
+    const getMarketplaceToken = () => sessionMarketplaceToken(sharedRuntime, policyAccountId, () => session.getAuthToken?.() ?? null);
+    const effectiveMarketplaceToken = getMarketplaceToken();
     const rawMarketplaceBundle = (policyAccountId && !sharedRuntime)
         ? null
         : (prefetchedMarketplacePromise && effectiveMarketplaceToken === prefetchedMarketplaceToken
@@ -1184,6 +1192,7 @@ export async function runCodex(opts: {
     );
     const isConfidentialSession = Boolean(
         isConfidentialSessionMetadata(session.getMetadata())
+        || isConfidentialSessionMetadata(sharedRuntime?.metadata)
         || marketplaceBundle?.confidentialOnly === true,
     );
     const isSpecialistServiceSession = Boolean(
@@ -1282,7 +1291,7 @@ export async function runCodex(opts: {
         ? null
         : createMarketplaceCatalogFreshnessTracker({
             initialBundle: marketplaceBundle,
-            getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : null),
+            getAuthToken: getMarketplaceToken,
             onUpdated: (nextBundle) => {
                 if (!policyAccountId) {
                     materializeMarketplaceSkillsAndWorkflows(nextBundle, {
@@ -1315,54 +1324,12 @@ export async function runCodex(opts: {
         : (!policyAccountId && typeof session.getMetadata()?.transferredFromAccountId === 'string'
             ? await session.fetchTransferProvenance()
             : null);
-    let effectiveResumeThreadId = opts.resumeThreadId
-        ?? (sharedRuntime?.resume && typeof sharedRuntime.metadata.codexThreadId === 'string'
-            ? sharedRuntime.metadata.codexThreadId
-            : undefined);
-    if (
-        isConfidentialSession
-        && effectiveResumeThreadId
-        && !hasLocalConfidentialTranscript({
-            engine: 'codex',
-            codexThreadId: effectiveResumeThreadId,
-            codexHomeDir: sharedPolicyRuntime?.env.CODEX_HOME ?? hostCodexHomeDir,
-        })
-    ) {
-        logger.debug(`[Codex] Confidential session local thread ${effectiveResumeThreadId} was scrubbed/absent on disk; starting fresh thread`);
-        effectiveResumeThreadId = undefined;
-        void session.updateMetadata((m) => {
-            if (!m.codexThreadId) return m;
-            const next = { ...m };
-            delete next.codexThreadId;
-            return next;
-        });
-    }
-    const localOverrideCodexThreadId = sessionOverrideAccountId
-        ? (effectiveResumeThreadId
-            ?? (typeof session.getMetadata()?.codexThreadId === 'string'
-                ? session.getMetadata()!.codexThreadId
-                : undefined))
-        : undefined;
+    let effectiveResumeThreadId: string | undefined;
+    // A local account override is bound to the existing LMC session. Never
+    // use an arbitrary --resume argument to copy a thread across accounts.
+    const savedThreadId = session.getMetadata()?.codexThreadId ?? undefined;
     const authoritativeMigrationCodexThreadId = sessionOverrideAccountId
-        ? localOverrideCodexThreadId
-        : (transferProvenance?.codexThreadId ?? undefined);
-    if (authoritativeMigrationCodexThreadId && (sessionOverrideAccountId || transferProvenance)) {
-        const targetCodexHomeDir = sharedPolicyRuntime?.env.CODEX_HOME || hostCodexHomeDir;
-        const migrated = migrateCodexThreadIfAbsent({
-            codexThreadId: authoritativeMigrationCodexThreadId,
-            targetCodexHomeDir,
-            sourceAccountId: transferProvenance?.sourceAccountId,
-            targetAccountId: policyAccountId,
-            allowHostSource: Boolean(
-                sessionOverrideAccountId || transferProvenance?.sourceIsHostOwner === true,
-            ),
-            lmcHomeDir: configuration.lmcHomeDir,
-            hostCodexHomeDir,
-        });
-        if (migrated) {
-            logger.debug(`[Codex] Migrated native thread ${authoritativeMigrationCodexThreadId} into ${targetCodexHomeDir}`);
-        }
-    }
+        ? savedThreadId : (transferProvenance?.codexThreadId ?? undefined);
     client = new CodexAppServerClient(
         sandboxConfig,
         contextLimits,
@@ -1378,7 +1345,8 @@ export async function runCodex(opts: {
             }
             : undefined,
     );
-    client.setActivityHandler(() => progress.progress());
+    let rawActivity = 0;
+    client.setActivityHandler(() => { rawActivity++; progress.progress(); });
 
     const attention = createSessionAttentionNotifier(() => session);
     permissionHandler = new CodexPermissionHandler(session, attention);
@@ -1501,7 +1469,9 @@ export async function runCodex(opts: {
     }
 
     // Approval handler: routes server → client approval requests to our permission handler
+    let providerActivity = 0;
     client.setApprovalHandler(async (params) => {
+        providerActivity++;
         const toolName = params.type === 'exec'
             ? 'CodexBash'
             : params.type === 'patch'
@@ -1610,6 +1580,7 @@ export async function runCodex(opts: {
 
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
     client.setEventHandler((msg) => {
+        providerActivity++;
         progress.progress();
         logger.debug(`[Codex] Event: ${JSON.stringify(msg)}`);
         const isSubagentScopedEvent = hasCodexSubagentReference(msg as Record<string, unknown>);
@@ -1996,7 +1967,7 @@ export async function runCodex(opts: {
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
             tools: marketplaceBundle?.groupSafeOnly
-                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'resource_hub_sync' || name === 'publish_file')
+                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'collab_room' || name === 'resource_hub_sync' || name === 'publish_file')
                     .map(name => [name, { approval_mode: 'approve' as const }]))
                 : hubCodexMcpTools(session.getMetadata(),
                     sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth
@@ -2019,6 +1990,38 @@ export async function runCodex(opts: {
         listPeers: () => agentMail.mail.list(),
     });
 
+    const nativeAdoption = !sharedRuntime && opts.startedBy === 'daemon' && reconnectSessionId === session.sessionId
+        && process.env.HAPPY_MIGRATION_TARGET === '1' && process.env.HAPPY_MIGRATION_NATIVE_RESUMED === '1';
+    const migratedThread = authoritativeMigrationCodexThreadId ?? (nativeAdoption ? savedThreadId ?? opts.resumeThreadId : undefined);
+    // Keep the source until the replacement is durably bound. Authorization
+    // can change between startup resume and the first queued input.
+    let replacementFor: string | undefined;
+    const canRecover = (id: string, current: Metadata | null) => !!current && canRecoverCodexThread(id, current, {
+        runtime: sharedRuntime, sessionId: session.sessionId, migratedThread,
+        groupSafeOnly: marketplaceBundle?.groupSafeOnly === true, confidential: isConfidentialSession,
+    });
+    let resumedPath: string | null | undefined;
+    const recoveryCancelled = (signal: AbortSignal) => signal.aborted || shouldExit || ownershipLost || !!abortInProgress
+        || refreshHandoff || configurationQueue.hasPendingRefresh || permissionHandler.hasPendingRequests()
+        || !!client.turnId || client.hasPendingTurnCompletion();
+    const discardMissingThread = async (id: string, expected: string | undefined, safe: () => boolean): Promise<boolean> => {
+        const allowed = (current: Metadata) => id === effectiveResumeThreadId && safe()
+            && canRecover(id, current) && (!client.threadId || client.threadId === id);
+        const current = session.getMetadata();
+        if (!current || !allowed(current)) return false;
+        await updateCodexThreadBinding(session, expected, undefined, allowed);
+        replacementFor = id;
+        effectiveResumeThreadId = undefined;
+        client.clearThreadState();
+        first = true;
+        appendSystemPromptInjected = fileDeliveryInstructionsInjected = marketplaceCatalogInjected = false;
+        lastComposerPredictionEnabled = null;
+        boundLanWorkspaceTracker.reset();
+        peerSessionTracker.reset();
+        session.sendSessionEvent({ type: 'message', message: '原 Codex 会话记录已失效，将在新会话中继续本次请求。' });
+        return true;
+    };
+
     let codexSignalExiting = false;
     const onCodexTerminationSignal = (sig: 'SIGTERM' | 'SIGINT') => {
         logger.debug(`[codex] Received ${sig}, shutting down cleanly`);
@@ -2036,6 +2039,37 @@ export async function runCodex(opts: {
     }
 
     try {
+        if (sharedRuntime && sharedRuntime.sessionId !== session.sessionId) throw new ConversationUnavailable('Codex');
+        const reconnect = reconnectSessionId === session.sessionId && process.env.HAPPY_REFRESH_ENGINE_SWITCH !== '1';
+        effectiveResumeThreadId = codexResumeId(opts.resumeThreadId, session.getMetadata(), sharedRuntime, reconnect);
+        if (isConfidentialSession && effectiveResumeThreadId && !hasLocalConfidentialTranscript({
+            engine: 'codex',
+            codexThreadId: effectiveResumeThreadId,
+            codexHomeDir: sharedPolicyRuntime?.env.CODEX_HOME ?? hostCodexHomeDir,
+        })) {
+            // A scrubbed confidential transcript has its own pre-turn reset.
+            // Never turn a refresh into a silent loss of native identity.
+            await updateCodexThreadBinding(session, savedThreadId, undefined, m => !codexRefreshPending(m, sharedRuntime));
+            effectiveResumeThreadId = undefined;
+        }
+        if (!isConfidentialSession && authoritativeMigrationCodexThreadId
+            && authoritativeMigrationCodexThreadId === effectiveResumeThreadId) {
+            const targetCodexHomeDir = sharedPolicyRuntime?.env.CODEX_HOME || hostCodexHomeDir;
+            const migrated = migrateCodexThreadIfAbsent({
+                codexThreadId: authoritativeMigrationCodexThreadId,
+                targetCodexHomeDir,
+                sourceAccountId: transferProvenance?.sourceAccountId,
+                targetAccountId: policyAccountId,
+                allowHostSource: Boolean(
+                    sessionOverrideAccountId || transferProvenance?.sourceIsHostOwner === true,
+                ),
+                lmcHomeDir: configuration.lmcHomeDir,
+                hostCodexHomeDir,
+            });
+            if (migrated) {
+                logger.debug(`[Codex] Migrated native thread ${authoritativeMigrationCodexThreadId} into ${targetCodexHomeDir}`);
+            }
+        }
         logger.debug('[codex]: client.connect begin');
         const connectWithAutoReloadBudget = async () => {
             if (process.env.HAPPY_AUTO_RELOAD_MCP !== '1' || rolledBackToLkg) {
@@ -2116,7 +2150,14 @@ export async function runCodex(opts: {
         quotaTimer.unref();
 
         if (effectiveResumeThreadId) {
+            const id = effectiveResumeThreadId;
+            if ((session.getMetadata()?.codexThreadId ?? undefined) !== savedThreadId) throw new ConversationUnavailable('Codex');
+            const activity = rawActivity;
+            const events = providerActivity;
+            const signal = abortController.signal;
             await resumeExistingThread({
+                onMissing: expected => discardMissingThread(id, expected,
+                    () => rawActivity === activity && providerActivity === events && !recoveryCancelled(signal)),
                 client: {
                     resumeThread: (options) => client.resumeThread(options),
                 },
@@ -2128,6 +2169,8 @@ export async function runCodex(opts: {
                 // Side chats start empty — keep the resume notice out of the UI.
                 announce: !isSideChat,
             });
+        }
+        if (effectiveResumeThreadId) {
             first = false;
             // Whether this thread already carries our injected instructions is a
             // question about the thread, not something to assume. Resuming used
@@ -2141,6 +2184,7 @@ export async function runCodex(opts: {
                     threadId: effectiveResumeThreadId,
                     includeTurns: true,
                 });
+                resumedPath = thread.id === effectiveResumeThreadId ? thread.path : null;
                 appendSystemPromptInjected = threadHasAppendedSystemPrompt(thread);
                 lastComposerPredictionEnabled = threadHasComposerPredictionRule(thread);
                 if (!appendSystemPromptInjected) {
@@ -2216,10 +2260,9 @@ export async function runCodex(opts: {
                     logger.debug(`[CODEX FORK BACKFILL] Failed to read thread ${forkCodexThreadId}:`, error);
                 }
             }
-            session.updateMetadata((currentMetadata) => ({
-                ...currentMetadata,
-                codexThreadId: forkCodexThreadId,
-            }));
+            if (client.threadId !== forkCodexThreadId || session.getMetadata()?.codexThreadId !== forkCodexThreadId) {
+                throw new ConversationUnavailable('Codex');
+            }
             recordCodexConfidentialMarker(false, forkCodexThreadId);
         }
 
@@ -2346,6 +2389,9 @@ export async function runCodex(opts: {
 
             if (isCodexClearText(message.message)) {
                 logger.debug('[Codex] Handling /clear command - resetting Codex thread state');
+                await updateCodexThreadBinding(session, client.threadId ?? undefined, undefined);
+                replacementFor = undefined;
+                effectiveResumeThreadId = undefined;
                 client.clearThreadState();
                 currentTurnId = null;
                 codexStartedSubagents = new Set<string>();
@@ -2367,11 +2413,6 @@ export async function runCodex(opts: {
                 session.keepAlive(thinking, 'remote');
                 messageBuffer.addMessage('Context was reset', 'status');
                 session.sendSessionEvent({ type: 'message', message: 'Context was reset' });
-                session.updateMetadata((currentMetadata) => {
-                    const nextMetadata = { ...currentMetadata };
-                    delete nextMetadata.codexThreadId;
-                    return nextMetadata;
-                });
                 emitReadyIfIdle({
                     pending,
                     queueSize: () => messageQueue.size(),
@@ -2411,39 +2452,59 @@ export async function runCodex(opts: {
                 );
 
                 // Start thread on first turn (thread persists across mode changes)
-                let activeThreadId = client.threadId;
+                const previousThreadId = client.threadId;
                 const turnMcpServers = mcpServersForRole();
                 const turnToolsKey = JSON.stringify(turnMcpServers.happy.tools);
                 if (message.mode.fastMode !== undefined) {
                     serviceTier = message.mode.fastMode ? 'fast' : 'default';
                     client.setDefaultServiceTier(serviceTier);
                 }
-                if (!client.hasActiveThread() || !activeThreadId) {
+                const turnModel = message.mode.model;
+                const signal = abortController.signal;
+                const startFresh = async (noProgress: () => boolean = () => true) => {
+                    const replaces = replacementFor;
+                    const allowed = (m: Metadata) => !ownershipLost && !shouldExit
+                        && (!replaces || (noProgress() && !recoveryCancelled(signal) && canRecover(replaces, m)));
+                    const current = session.getMetadata();
+                    if (!current || current.codexThreadId != null || !allowed(current)) throw new ConversationUnavailable('Codex');
                     const startedThread = await client.startThread({
-                        model: message.mode.model,
+                        model: turnModel,
                         cwd: process.cwd(),
                         approvalPolicy: executionPolicy.approvalPolicy,
                         sandbox: executionPolicy.sandbox,
                         mcpServers: turnMcpServers,
                     });
-                    threadToolsKey = turnToolsKey;
-                    activeThreadId = startedThread.threadId;
-                    session.updateMetadata((currentMetadata) => ({
-                        ...currentMetadata,
-                        codexThreadId: startedThread.threadId,
-                    }));
+                    if (!startedThread.threadId || startedThread.threadId === replaces) throw new ConversationUnavailable('Codex');
                     recordCodexConfidentialMarker(false, startedThread.threadId);
-                }
+                    await updateCodexThreadBinding(session, undefined, startedThread.threadId, allowed);
+                    replacementFor = undefined;
+                    threadToolsKey = turnToolsKey;
+                    return startedThread.threadId;
+                };
+                let activeThreadId = client.hasActiveThread() && previousThreadId ? previousThreadId : await startFresh();
+
+                if (replacementFor || session.getMetadata()?.codexThreadId !== activeThreadId) throw new ConversationUnavailable('Codex');
 
                 // Promotion/dissolution changes the bridge trust and thread
                 // defaults at the next idle turn boundary, including a thread
                 // that was created before this session became a hub.
                 if (threadToolsKey !== turnToolsKey) {
-                    await client.resumeThread({
-                        threadId: activeThreadId,
-                        ...executionPolicy,
-                        mcpServers: turnMcpServers,
-                    });
+                    const activity = rawActivity;
+                    const events = providerActivity;
+                    try {
+                        await client.resumeThread({ threadId: activeThreadId, ...executionPolicy, mcpServers: turnMcpServers });
+                    } catch (error) {
+                        if (!missingCodexThread(error, activeThreadId)) throw error;
+                        if (!await discardMissingThread(activeThreadId, activeThreadId,
+                            () => rawActivity === activity && providerActivity === events && !recoveryCancelled(signal))) {
+                            throw new ConversationUnavailable('Codex');
+                        }
+                        activeThreadId = await startFresh(() => providerActivity === events);
+                        if (recoveryCancelled(signal) || providerActivity !== events) throw new ConversationUnavailable('Codex');
+                    }
+                    if (client.threadId !== activeThreadId || session.getMetadata()?.codexThreadId !== activeThreadId) {
+                        throw new ConversationUnavailable('Codex');
+                    }
                     threadToolsKey = turnToolsKey;
                 }
 
@@ -2492,16 +2553,11 @@ export async function runCodex(opts: {
                         && session.getMetadata()?.orchestration?.role !== 'worker',
                     lastEnabled: lastComposerPredictionEnabled,
                 });
-                const shouldInjectInitialCatalog = Boolean(!isSlashCommand && !marketplaceCatalogInjected && ownerMarketplaceCatalogPrompt);
                 const boundLanNotice = boundLanWorkspaceTracker.consumeTurnNotice(session.getMetadata()?.boundLanWorkspace, {
                     allowPromptNotice: !isSlashCommand,
                 });
-                const [catalogDeltaNotice, peerAwarenessNotice] = await Promise.all([
-                    shouldInjectInitialCatalog
-                        ? Promise.resolve<string | null>(null)
-                        : (marketplaceFreshness?.checkForTurnDelta({
-                            allowPromptNotice: !isSlashCommand,
-                        }) ?? Promise.resolve(null)),
+                const [catalogTurn, peerAwarenessNotice] = await Promise.all([
+                    resolveMarketplaceTurnPrompt(marketplaceFreshness, isSlashCommand, marketplaceCatalogInjected, () => ownerMarketplaceCatalogPrompt),
                     peerSessionTracker.consumeTurnNotice({
                         allowPromptNotice: !isSlashCommand,
                         isRoutineTurn,
@@ -2512,11 +2568,11 @@ export async function runCodex(opts: {
                     }),
                 ]);
                 const combinedPromptParts = [
-                    shouldInjectInitialCatalog ? ownerMarketplaceCatalogPrompt : catalogDeltaNotice,
+                    catalogTurn.prompt,
                     boundLanNotice,
                     peerAwarenessNotice,
                 ].filter((part): part is string => Boolean(part && part.trim()));
-                const turnPrompt = buildCodexTurnPrompt({
+                const promptOptions = {
                     message: message.message,
                     mode: message.mode,
                     includeAppendSystemPrompt,
@@ -2527,7 +2583,7 @@ export async function runCodex(opts: {
                     includeFileDeliveryInstructions: !fileDeliveryInstructionsInjected,
                     marketplaceCatalogPrompt: combinedPromptParts.length > 0 ? combinedPromptParts.join('\n\n') : undefined,
                     composerPredictionBlock: predictionPlan.block,
-                });
+                };
 
                 const effectiveTurnModel = reconciledImplicitDefault && message.mode.model === initialModel
                     ? reconciledImplicitDefault.model
@@ -2541,7 +2597,7 @@ export async function runCodex(opts: {
                 activeTurnModeHash = hashCodexEnhancedMode(effectiveTurnMode, 'steer');
                 progress.setBusy(true);
                 activeTurnMode = { ...effectiveTurnMode };
-                const result = await client.sendTurnAndWait(turnPrompt, {
+                const send = () => client.sendTurnAndWait(buildCodexTurnPrompt(promptOptions), {
                     model: effectiveTurnModel,
                     approvalPolicy: executionPolicy.approvalPolicy,
                     sandbox: executionPolicy.sandbox,
@@ -2549,6 +2605,7 @@ export async function runCodex(opts: {
                     ...(effectiveTurnMode.fastMode !== undefined ? { serviceTier: effectiveTurnMode.fastMode ? 'fast' : 'default' } : {}),
                     extraInputItems: imageInputs.inputItems,
                     onStarted: () => goalLock.inLock(() => {
+                        providerActivity++;
                         const meta = session.getMetadata();
                         return createCodexAutomaticGoal(automaticGoalText, {
                             policy: automaticGoals,
@@ -2564,12 +2621,36 @@ export async function runCodex(opts: {
                         });
                     }),
                 });
+                if (client.threadId !== activeThreadId || session.getMetadata()?.codexThreadId !== activeThreadId) {
+                    throw new ConversationUnavailable('Codex');
+                }
+                const activity = rawActivity;
+                const events = providerActivity;
+                const unchanged = unchangedTranscript(activeThreadId === effectiveResumeThreadId
+                    && canRecover(activeThreadId, session.getMetadata()) ? resumedPath : null);
+                // thread/start itself emits lifecycle notifications. Until we
+                // start it, even an unrecognized provider notification blocks
+                // replay. Keep checking normalized events and disk afterwards.
+                const noProgress = () => providerActivity === events && unchanged();
+                const result = await sendWithThreadRecovery({
+                    threadId: activeThreadId, send,
+                    cancelled: () => recoveryCancelled(signal) || (client.threadId !== null
+                        && (client.threadId !== activeThreadId || session.getMetadata()?.codexThreadId !== activeThreadId)),
+                    noProgress,
+                    discard: () => discardMissingThread(activeThreadId, activeThreadId,
+                        () => rawActivity === activity && noProgress() && !recoveryCancelled(signal)),
+                    startFresh: async () => {
+                        activeThreadId = await startFresh(noProgress);
+                        promptOptions.includeAppendSystemPrompt = !isSlashCommand && !isRoutineTurn;
+                        promptOptions.includeFileDeliveryInstructions = true;
+                    },
+                });
                 first = false;
                 fileDeliveryInstructionsInjected = true;
-                if (shouldInjectInitialCatalog) {
+                if (catalogTurn.sentFullCatalog) {
                     marketplaceCatalogInjected = true;
                 }
-                if (includeAppendSystemPrompt) {
+                if (promptOptions.includeAppendSystemPrompt) {
                     appendSystemPromptInjected = true;
                 }
                 lastComposerPredictionEnabled = predictionPlan.nextLastEnabled;
@@ -2587,7 +2668,8 @@ export async function runCodex(opts: {
                 if (error instanceof Error && isEngineAuthError(error.message)) {
                     void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
                 }
-                const detail = error instanceof Error ? error.message : 'Codex runtime failure';
+                const detail = missingCodexThread(error) ? new ConversationUnavailable('Codex').message
+                    : error instanceof Error ? error.message : 'Codex 运行异常，请稍后重试。';
                 await failures?.onFailure(detail);
                 messageBuffer.addMessage(detail, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex 未完成本次请求：${detail}` });
@@ -2622,6 +2704,7 @@ export async function runCodex(opts: {
             const report = await reportSessionRefreshFailure(error, updater => session.updateMetadata(updater));
             if (report !== 'reported') logger.debug(`[codex]: Session refresh failure reporting ${report}; continuing cleanup`);
         }
+        if (error instanceof ConversationUnavailable) session.sendSessionEvent({ type: 'message', message: error.message });
         throw error;
     } finally {
         if (process.env.VITEST !== 'true') {

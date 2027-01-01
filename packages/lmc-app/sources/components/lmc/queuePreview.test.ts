@@ -12,7 +12,7 @@ describe('queue strip entries that are mail, not typed prompts', () => {
         expect(parseQueuePreview('[handoff from Antigravity] You are taking over')).toEqual({ kind: 'handoff', from: 'Antigravity' });
     });
     it('still recognises a header the strip cut off before its closing bracket', () => {
-        expect(parseQueuePreview('[from your worker · yukinamnideMini · Claude · 【部署】company-134-base-egr…')).toEqual({ kind: 'workerReport', from: '【部署】company-134-base-egr' });
+        expect(parseQueuePreview('[from your worker · demo-build-node · Claude · 【部署】company-134-base-egr…')).toEqual({ kind: 'workerReport', from: '【部署】company-134-base-egr' });
         expect(parseQueuePreview('[from your worker · yu…')).toEqual({ kind: 'workerReport', from: '' });
     });
     it('recognises scheduled routines (local, remote-relayed, truncated, and legacy wrapped)', () => {

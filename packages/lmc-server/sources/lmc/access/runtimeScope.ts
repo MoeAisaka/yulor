@@ -120,7 +120,7 @@ export function shouldSyncPortableSshForSessionMetadata(meta: unknown): boolean 
  * personal Marketplace catalog/mutations (only group-safe `/runtime` & `/revisions` stay open),
  * starting further runs or workers, and agent directory/mail.
  */
-function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string): boolean {
+function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string, action: unknown): boolean {
     const transcript = pathname.match(/^\/v3\/sessions\/([^/]+)\/messages$/) ?? pathname.match(/^\/v1\/lmc\/sessions\/([^/]+)\/transcript$/);
     if (transcript && transcript[1] !== encodeURIComponent(scope.sessionId)) return true;
     if (pathname === '/v1/lmc/ssh/profile' || pathname === '/v1/lmc/ssh/setup-ticket' || /^\/v1\/lmc\/machines\/[^/]+\/ssh(?:\/|$)/.test(pathname)) return true;
@@ -144,7 +144,7 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
     if (pathname === '/v1/lmc/liaison' || pathname.startsWith('/v1/lmc/liaison/')) return true;
     if (pathname === '/v1/lmc/executive' || pathname.startsWith('/v1/lmc/executive/')) return true;
     if (/^\/v1\/lmc\/(?:resource-hub|specialists)(?:\/|$)/.test(pathname)) {
-        return !allowsPublicGroupOperation(method, pathname);
+        return !allowsPublicGroupOperation(method, pathname, action);
     }
     // Account-wide published files, cloud file uploads/shares, and shared machine directories are private to the hosting account.
     if (/^\/v1\/lmc\/runtime\/[^/]+\/published-files$/.test(pathname)) return true;
@@ -155,7 +155,9 @@ function deniedForGroupBot(scope: RuntimeScope, method: string, pathname: string
 }
 
 // Handlers additionally enforce the public audience, current revision and authenticated group binding.
-function allowsPublicGroupOperation(method: string, pathname: string): boolean {
+function allowsPublicGroupOperation(method: string, pathname: string, action?: unknown): boolean {
+    if (method === 'POST' && pathname === '/v1/lmc/specialists/collab-room')
+        return typeof action === 'string' && ['list', 'read', 'create', 'interrupt', 'stop'].includes(action);
     if (method === 'POST') return /^\/v1\/lmc\/specialists\/sp_[a-z0-9]{8,24}\/dispatch$/.test(pathname);
     return method === 'GET' && (
         pathname === '/v1/lmc/specialists'
@@ -301,7 +303,10 @@ async function allowsSpecialistServiceRuntimeHttp(
     if (method === 'POST' && pathname === '/v1/lmc/specialists/hr-intake') {
         return !child && !!scope.specialistRunId && !!scope.specialistId && !scope.botMode && !scope.quickAsk && !scope.confidential;
     }
-    // Specialist run self-status and self-report ONLY (strictly forbids dispatching other specialists).
+    // The ledger handler filters by visibility. Individual status and reports remain self-only.
+    if (method === 'GET' && pathname === '/v1/lmc/specialists/runs') {
+        return !child && !!scope.specialistRunId && !!scope.specialistId && !scope.botMode && !scope.quickAsk && !scope.confidential;
+    }
     if (!child && scope.specialistRunId) {
         const rid = encodeURIComponent(scope.specialistRunId);
         if (method === 'GET' && pathname === `/v1/lmc/specialists/runs/${rid}`) return true;
@@ -374,7 +379,7 @@ export async function allowsRuntimeHttp(
             return hasLiveGroupSpeaker(scope.sessionId) && (existing ? existing.runtimeSessionId === scope.sessionId : create);
         }
     }
-    if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname)) return false;
+    if (scope.botMode === 'group' && deniedForGroupBot(scope, method, pathname, body?.action)) return false;
     if (scope.quickAsk === true) return allowsQuickAskRuntimeHttp(scope, method, pathname, body);
     if (scope.confidential === true && deniedForConfidentialSession(scope, method, pathname, body)) return false;
     if (method === 'GET' && pathname === `/v1/sessions/${sid}`) return true;
@@ -527,7 +532,7 @@ export async function allowsRuntimeHttp(
     // Executive & Admin 5-source cross-team intelligence (route additionally enforces admin || executiveBriefing).
     if (method === 'GET' && pathname === '/v1/lmc/executive/intelligence') return true;
     if (method === 'GET' && /^\/v1\/lmc\/executive\/member-sessions\/[\w-]{1,191}\/transcript$/.test(pathname)) return true;
-    if (allowsPublicGroupOperation(method, pathname)) return true;
+    if (allowsPublicGroupOperation(method, pathname, scope.botMode === 'group' ? body?.action : undefined)) return true;
     // Remaining Resource Hub operations exclude group bots.
     if (method === 'GET' && pathname === '/v1/lmc/resource-hub/publications') {
         return searchParams?.get('sessionId') === scope.sessionId;
@@ -545,10 +550,10 @@ export async function allowsRuntimeHttp(
         return body?.sessionId === scope.sessionId;
     }
     if (method === 'POST' && pathname === '/v1/lmc/specialists/collab-room') {
-        return !scope.confidential && !scope.quickAsk && !scope.botMode && body?.action !== 'send';
+        return !scope.confidential && !scope.quickAsk && scope.botMode !== 'group' && body?.action !== 'send';
     }
     if (method === 'POST' && pathname === '/v1/lmc/specialists/context-query')
-        return !scope.confidential && !scope.quickAsk && !scope.botMode;
+        return !scope.confidential && !scope.quickAsk && scope.botMode !== 'group';
     // Digital Specialists: own-session bound run progress/completion/escalation callback.
     // Owner approvals (/decision), cancellations (/cancel), admin CRUD (/admin/*), and webhooks (/hooks/*) remain strictly denied to session tokens.
     if (method === 'POST' && /^\/v1\/lmc\/specialists\/runs\/sr_[a-z0-9]{10,32}\/report$/.test(pathname)) {

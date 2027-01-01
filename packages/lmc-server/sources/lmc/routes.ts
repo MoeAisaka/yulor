@@ -133,6 +133,7 @@ import { canMintLead, requireLeadRun } from './specialists/leadWorkers';
 import { canUseChildMachine, childSlots, reserveChildSlot, resolveChildPermissionMode } from './specialists/leadPolicy';
 import { deliverSpecialistReceipt } from './specialists/receipts';
 import { specialistToolchainGrant, specialistWorkspacePolicy } from './specialists/workspace';
+import { isCurrentGroupBinding } from './specialists/groupAccess';
 import { registerSpecialistRoutes, type SpecialistRouteDeps } from './specialists/routes';
 import { isOwnerExclusiveSpecialist, SPECIALIST_EFFORTS } from './specialists/types';
 import { resolveSpecialistMemoryGrant } from './specialists/memoryPolicy';
@@ -1468,6 +1469,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             const run = specialistStore.getRun(runId);
             if (!run) return null;
             if (specialistId && run.specialistId !== specialistId) return null;
+            // Group attribution never delegates a personal identity to the runtime.
+            if (run.dingtalkGroupReplyTarget) return null;
             if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
                 return null;
             }
@@ -4630,9 +4633,19 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         stopSpecialistSession: NonNullable<SpecialistRouteDeps['stopSpecialistSession']>;
     } = {
         resolveDingtalkGroupReplyTarget: dingtalkBot.resolveDingtalkGroupReplyTarget,
+        registerDingtalkGroupReceipt: dingtalkBot.registerDingtalkGroupReceipt,
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
-        loadAccount: async (userId: string) => {
+        loadAccount: async (userId, groupTarget) => {
+            if (groupTarget) {
+                const binding = await db.lmcDingtalkBinding.findUnique({
+                    where: { accountId: userId }, select: { userId: true, corpId: true, offboardedAt: true },
+                });
+                const runtime = resolveDingtalkRuntime();
+                if (!runtime.botActive || !runtime.botAllowGroup || !runtime.botAllowedGroups.includes(groupTarget.conversationId)
+                    || !isCurrentGroupBinding(binding, groupTarget.senderStaffId, runtime.credentials?.corpId,
+                        memberPolicyStore.isApprovalPending(userId))) return null;
+            }
             const acct = await db.account.findUnique({
                 where: { id: userId },
                 select: { id: true, role: true, enabled: true, username: true, firstName: true, lastName: true },
@@ -5508,11 +5521,12 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             try {
                 await db.lmcAccessAudit.create({
                     data: {
-                        actorId,
+                        // The audit index requires a string. Keep the nullable speaker in the event itself.
+                        actorId: actorId ?? 'dingtalk_group:unbound',
                         targetId: typeof detail?.specialistId === 'string' ? detail.specialistId : 'specialists',
                         kind: 'account',
                         action,
-                        after: (detail ?? {}) as unknown as Prisma.InputJsonValue,
+                        after: (actorId === null ? { ...detail, actorId: null } : detail ?? {}) as Prisma.InputJsonValue,
                     },
                 });
             } catch { /* best-effort */ }

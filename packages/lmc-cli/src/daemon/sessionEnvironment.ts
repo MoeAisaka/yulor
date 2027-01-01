@@ -33,6 +33,9 @@ export const SESSION_SCOPED_ENV_KEYS = [
     'HAPPY_FORK_CODEX_THREAD_ID',
     'HAPPY_FORK_AGY_CONVERSATION_ID',
     'HAPPY_SIDE_CHAT',
+    // A daemon started by a Worker must not bind the next Owner Hub to the old duty.
+    'HAPPY_HUB_SESSION_ID',
+    'HAPPY_SESSION_TITLE',
     'HAPPY_HTTP_MCP_URL',
     'HAPPY_HTTP_MCP_TOKEN',
     'LMC_MCP_INCLUDE_ADMIN',

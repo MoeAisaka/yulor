@@ -6,6 +6,7 @@ import {
     createAndDeliverAiCard,
     createBotReplySession,
     DINGTALK_CARD_CREATE_URL,
+    DINGTALK_GROUP_SEND_URL,
     DINGTALK_CARD_STREAM_URL,
     DINGTALK_PROACTIVE_DM_URL,
     DINGTALK_CARD_UPDATE_URL,
@@ -444,5 +445,63 @@ describe('interactive cards and the AI Card quick-action bar (v2.10.55)', () => 
         expect(call.body).toEqual({ outTrackId: 'track-1', userIdType: 1, cardData: { cardParamMap: { title: '模型已切换' } }, cardUpdateOptions: { updateCardDataByKey: true } });
         expect(await updateInteractiveCard({ fetch: fake.fetch, getAppToken: async () => { throw new Error('no'); } }, { outTrackId: 't', cardParamMap: {} })).toBe(false);
         expect(await updateInteractiveCard({ fetch: async () => ({ status: 404, ok: false, json: async () => ({}) }), getAppToken: async () => 't' }, { outTrackId: 't', cardParamMap: {} })).toBe(false);
+    });
+});
+
+describe('bounded proactive fallback', () => {
+    const getAppToken = async () => 'test-only';
+    const answer = '🌸'.repeat(BOT_REPLY_MAX_CHARS * 2 + 1);
+    it('treats explicit card and webhook business refusals as failures even on HTTP 200', async () => {
+        const fake = fakeDingtalk();
+        const fetch: FetchLike = async (url, init) => {
+            const result = await fake.fetch(url, init);
+            if (url === DINGTALK_CARD_STREAM_URL) return { ...result, json: async () => ({ success: false }) };
+            if (url === WEBHOOK) return { ...result, json: async () => ({ errcode: 310000 }) };
+            return result;
+        };
+        const reply = createBotReplySession({ fetch, getAppToken, allowGroupSend: () => true },
+            { ...target, isGroup: true, cardTemplateId: 'tpl' });
+        await reply.start('处理中');
+        expect(await reply.finish('完整结果')).toBe('proactive');
+        expect(fake.calls.map(c => c.url)).toEqual([DINGTALK_CARD_CREATE_URL, DINGTALK_CARD_STREAM_URL, WEBHOOK, DINGTALK_GROUP_SEND_URL]);
+    });
+
+    it('delivers the whole group conclusion in code-point safe chunks and never calls the DM endpoint', async () => {
+        const fake = fakeDingtalk();
+        const reply = createBotReplySession({ fetch: fake.fetch, getAppToken, allowGroupSend: () => true },
+            { ...target, sessionWebhook: null, isGroup: true, cardTemplateId: null });
+        expect(await reply.finish(answer)).toBe('proactive');
+        expect(fake.calls.map(c => c.url)).toEqual(Array(3).fill(DINGTALK_GROUP_SEND_URL));
+        const parts = fake.calls.map(c => JSON.parse(c.body.msgParam).text as string);
+        expect(parts.map(s => Array.from(s).length)).toEqual([BOT_REPLY_MAX_CHARS, BOT_REPLY_MAX_CHARS, 1]);
+        expect(parts.join('')).toBe(answer);
+    });
+
+    it('revalidates permission after each token acquisition and suppresses the notice after revocation', async () => {
+        const fake = fakeDingtalk();
+        let count = 0;
+        const reply = createBotReplySession({ fetch: fake.fetch, allowGroupSend: () => count < 2,
+            getAppToken: async () => { count++; return 'test-only'; } },
+            { ...target, sessionWebhook: null, isGroup: true, cardTemplateId: null });
+        expect(await reply.finish(answer)).toBeNull();
+        expect(fake.calls.map(c => c.url)).toEqual([DINGTALK_GROUP_SEND_URL]);
+    });
+
+    it.each([true, false])('stops at the first missing segment with a short Chinese notice and sanitized logs (group=%s)', async isGroup => {
+        const fake = fakeDingtalk();
+        const logs: string[] = [];
+        let sends = 0;
+        const fetch: FetchLike = async (url, init) => {
+            if (url === WEBHOOK) throw new Error('private upstream diagnostics');
+            const response = await fake.fetch(url, init);
+            if (++sends === 2) return { status: 403, ok: false, json: async () => ({ code: 'private-data' }) };
+            return response;
+        };
+        const reply = createBotReplySession({ fetch, getAppToken, allowGroupSend: () => true, log: text => logs.push(text) },
+            { ...target, isGroup, cardTemplateId: null });
+        expect(await reply.finish(answer)).toBeNull();
+        expect(fake.calls).toHaveLength(3);
+        expect(JSON.parse(fake.calls[2].body.msgParam).text).toContain('第 2/3 段发送失败');
+        expect(logs).toEqual(['DingTalk robot stage=reply code=chunk_failed part=2 total=3']);
     });
 });

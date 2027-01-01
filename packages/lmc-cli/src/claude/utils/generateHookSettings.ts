@@ -5,6 +5,7 @@
  * to notify our HTTP server when sessions change (new session, resume, compact, etc.)
  */
 
+import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { writeFileSync, mkdirSync, unlinkSync, existsSync } from 'node:fs';
 import { configuration } from '@/configuration';
@@ -19,6 +20,7 @@ import { projectPath } from '@/projectPath';
  */
 export interface GenerateHookSettingsOptions {
     isolatedSharedAccount?: boolean;
+    localRosterHookUrl?: string;
 }
 
 export function generateHookSettingsFile(port: number, opts: GenerateHookSettingsOptions = {}): string {
@@ -26,7 +28,11 @@ export function generateHookSettingsFile(port: number, opts: GenerateHookSetting
     mkdirSync(hooksDir, { recursive: true });
 
     // Unique filename per process to avoid conflicts
-    const filename = `session-hook-${process.pid}.json`;
+    const rosterPrefix = `http://127.0.0.1:${port}/hook/roster/`;
+    const url = opts.localRosterHookUrl;
+    const rosterUrl = !opts.isolatedSharedAccount && url?.startsWith(rosterPrefix) && /^[0-9a-f-]{36}$/.test(url.slice(rosterPrefix.length))
+        ? url : undefined;
+    const filename = rosterUrl ? `local-session-hook-${randomUUID()}.json` : `session-hook-${process.pid}.json`;
     const filepath = join(hooksDir, filename);
 
     // Path to the hook forwarder script
@@ -42,6 +48,7 @@ export function generateHookSettingsFile(port: number, opts: GenerateHookSetting
             }
             : {}),
         hooks: {
+            ...(rosterUrl ? { UserPromptSubmit: [{ hooks: [{ type: 'http', url: rosterUrl, timeout: 5 }] }] } : {}),
             SessionStart: [
                 {
                     matcher: "*",
@@ -56,7 +63,7 @@ export function generateHookSettingsFile(port: number, opts: GenerateHookSetting
         }
     };
 
-    writeFileSync(filepath, JSON.stringify(settings, null, 2));
+    writeFileSync(filepath, JSON.stringify(settings, null, 2), rosterUrl ? { flag: 'wx', mode: 0o600 } : undefined);
     logger.debug(`[generateHookSettings] Created hook settings file: ${filepath}`);
 
     return filepath;

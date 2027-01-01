@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyMarketplaceDeltaToClaudeMessage, claudeRemote } from './claudeRemote';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { getProjectPath } from './utils/path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyMarketplaceDeltaToClaudeMessage, ClaudeContextResetRequired, claudeRemote } from './claudeRemote';
+import { MessageQueue2 } from '@/utils/MessageQueue2';
+import { waitForClaudeReset } from './utils/claudeResumeRecovery';
 import { normalizeClaudeAppPromptForDedupe } from './runClaude';
 import { query } from '@/claude/sdk';
 import * as sharedRuntime from '@/daemon/sharedRuntime';
@@ -441,4 +447,179 @@ it('publishes pushed quota during a turn without a result or usage API', async (
         await vi.waitFor(()=>expect(onUsageLimits).toHaveBeenCalled());
         expect(onUsageLimits.mock.calls[0][0].windows[0].utilization).toBe(42);
     } finally {finish();await running;}
+});
+
+
+describe('missing Claude session', () => {
+    let root: string;
+    let transcript: string;
+    beforeEach(() => {
+        root = mkdtempSync(join(tmpdir(), 'claude-resume-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+        mkdirSync(getProjectPath(root), { recursive: true });
+        transcript = join(getProjectPath(root), 'old-id.jsonl');
+        writeFileSync(transcript, JSON.stringify({ uuid: 'previous' }));
+        vi.mocked(query).mockReset();
+    });
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        rmSync(root, { force: true, recursive: true });
+    });
+    const options = () => ({
+        sessionId: 'old-id', claudeArgs: ['--resume', 'old-id'], path: root, hookSettingsPath: 'fixture',
+        metadata: { botMode: 'group' }, allowedTools: [], discardMissingSession: vi.fn(async () => true),
+        nextMessage: vi.fn(async () => ({ message: 'request', mode })),
+        checkMarketplaceDelta: vi.fn(async () => 'one notice'),
+        onReady: vi.fn(), canCallTool: vi.fn(), isAborted: () => false, onSessionFound: vi.fn(), onMessage: vi.fn(),
+    });
+
+    it.each(['metadata', 'argument'])('blocks an ordinary missing %s identity before dequeue', async source => {
+        rmSync(transcript);
+        const opts = { ...options(), metadata: {}, sessionId: source === 'argument' ? null : 'old-id' };
+        const failure = claudeRemote(opts);
+        await expect(failure).rejects.toBeInstanceOf(ClaudeContextResetRequired);
+        await expect(failure).rejects.toMatchObject({
+            resumeId: 'old-id', message: expect.stringMatching(/原始记录.*暂停.*\/clear.*清理上下文.*新建会话.*重新发送/),
+        });
+        expect(opts.nextMessage).not.toHaveBeenCalled();
+        expect(opts.discardMissingSession).not.toHaveBeenCalled();
+        expect(query).not.toHaveBeenCalled();
+    });
+
+    it.each(['throw', 'result', 'progress'])('stops an ordinary runtime %s without taking the next input', async kind => {
+        const opts = { ...options(), metadata: {} };
+        vi.mocked(query).mockImplementation(() => ({
+            async *[Symbol.asyncIterator]() {
+                if (kind === 'progress') yield { type: 'assistant' };
+                if (kind !== 'result') throw new Error('No conversation found with session ID: old-id');
+                yield { type: 'result', subtype: 'error_during_execution', errors: [], result: 'session not found' };
+            },
+        }) as any);
+        await expect(claudeRemote(opts)).rejects.toMatchObject({
+            resumeId: 'old-id', message: expect.stringMatching(/停止自动重试.*核对.*\/clear.*新建会话.*重新发送/),
+        });
+        expect(opts.nextMessage).toHaveBeenCalledOnce();
+        expect(query).toHaveBeenCalledOnce();
+        expect(opts.discardMissingSession).not.toHaveBeenCalled();
+        expect(opts.onReady).not.toHaveBeenCalled();
+    });
+
+    it('rejects a missing session during refresh even if normally eligible for replay', async () => {
+        vi.stubEnv('HAPPY_REFRESH_RECEIVE_SEQ', '0');
+        const opts = options();
+        vi.mocked(query).mockImplementation(() => { throw new Error('session not found'); });
+        await expect(claudeRemote(opts)).rejects.toThrow('恢复记录不可用');
+        expect(query).toHaveBeenCalledOnce();
+        expect(opts.discardMissingSession).not.toHaveBeenCalled();
+    });
+
+    it('drops a missing record and never reloads the same --resume argument', async () => {
+        rmSync(transcript);
+        const opts = options();
+        vi.mocked(query).mockReturnValue({ async *[Symbol.asyncIterator]() { } } as any);
+        await claudeRemote(opts);
+        expect(opts.discardMissingSession).toHaveBeenCalledWith('old-id');
+        expect(vi.mocked(query).mock.calls[0][0].options?.resume).toBeUndefined();
+        vi.stubEnv('HAPPY_REFRESH_RECEIVE_SEQ', '1');
+        await expect(claudeRemote(opts)).rejects.toThrow('恢复记录不可用');
+        expect(opts.nextMessage).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        ['group', 'throw'], ['group', 'result'], ['dm', 'result'], ['migration', 'throw'],
+    ])('replays one unpersisted %s input on %s and records the new ID', async (source, kind) => {
+        const opts = {
+            ...options(), metadata: { botMode: source },
+            migratedSessionId: source === 'migration' ? 'old-id' : undefined,
+        };
+        const sent: string[] = [];
+        vi.mocked(query).mockImplementation(({ prompt, options }: any) => ({
+            async *[Symbol.asyncIterator]() {
+                sent.push((await prompt[Symbol.asyncIterator]().next()).value.message.content);
+                if (options.resume) {
+                    if (kind === 'throw') throw new Error('No conversation found with session ID: old-id');
+                    yield { type: 'result', is_error: true, subtype: 'error_during_execution', errors: ['session not found'] };
+                } else {
+                    writeFileSync(join(getProjectPath(root), 'new-id.jsonl'), '{}');
+                    yield { type: 'system', subtype: 'init', session_id: 'new-id' };
+                }
+            },
+        }) as any);
+        await claudeRemote(opts);
+        expect(sent).toEqual([expect.stringContaining('request'), sent[0]]);
+        expect(opts.checkMarketplaceDelta).toHaveBeenCalledOnce();
+        expect(opts.nextMessage).toHaveBeenCalledOnce();
+        expect(opts.discardMissingSession).toHaveBeenCalledOnce();
+        expect(opts.onSessionFound).toHaveBeenCalledWith('new-id');
+    });
+
+    it.each(['assistant', 'tool', 'persisted', 'unrelated', 'cancelled', 'second failure'])('stops on %s', async kind => {
+        const opts = options();
+        const controller = new AbortController();
+        if (kind === 'unrelated') opts.metadata.botMode = 'unknown';
+        vi.mocked(query).mockImplementation(({ options }: any) => ({
+            async *[Symbol.asyncIterator]() {
+                if (kind === 'assistant') yield { type: 'assistant' };
+                if (kind === 'tool') await options.canCallTool('Read', {}, {});
+                if (kind === 'persisted') appendFileSync(transcript, 'new input');
+                if (kind === 'cancelled') controller.abort();
+                throw new Error('session not found');
+            },
+        }) as any);
+        await expect(claudeRemote({ ...opts, signal: controller.signal })).rejects.toThrow('无法恢复原会话');
+        expect(query).toHaveBeenCalledTimes(kind === 'second failure' ? 2 : 1);
+        expect(opts.discardMissingSession).toHaveBeenCalledTimes(kind === 'second failure' ? 1 : 0);
+    });
+});
+
+describe('ordinary Claude recovery queue', () => {
+    it('unblocks on close without claiming the prompt or replacing queue listeners', async () => {
+        const onMessage = vi.fn();
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode', onMessage);
+        const waiting = waitForClaudeReset(queue, new AbortController().signal);
+        queue.push('keep', mode);
+        await Promise.resolve();
+        queue.close();
+        expect(await waiting).toBe(false);
+        expect(onMessage).toHaveBeenCalledOnce();
+        expect(queue.size()).toBe(1);
+    });
+
+    it('keeps input and attachments until authorized /clear, then preserves history without replay', async () => {
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        const released = vi.fn();
+        const withdrawn = vi.fn();
+        const authorize = vi.fn(async () => true);
+        queue.setExecutionGuard(authorize);
+        queue.setLifecycleHandlers(released, withdrawn);
+        const attachment = { name: 'report.txt', mimeType: 'text/plain', data: new Uint8Array([1]) };
+        queue.push('first', mode, [attachment], { key: 'first' });
+        const reset = waitForClaudeReset(queue, new AbortController().signal);
+        queue.push('second', mode, undefined, { key: 'second' });
+        await Promise.resolve();
+        expect(queue.queue[0].attachments).toEqual([attachment]);
+        expect(queue.size()).toBe(2);
+        expect(released).not.toHaveBeenCalled();
+        expect(authorize).not.toHaveBeenCalled();
+        queue.pushIsolated('/clear', mode, undefined, { key: 'reset' });
+        queue.push('resent', mode, undefined, { key: 'resent' });
+        expect(await reset).toBe(true);
+        expect(authorize).toHaveBeenCalledExactlyOnceWith('reset');
+        expect(released).toHaveBeenCalledWith(['first', 'second', 'reset']);
+        expect(withdrawn).not.toHaveBeenCalled();
+        expect(queue.snapshot().map(item => item.key)).toEqual(['resent']);
+    });
+
+    it('does not take a normal prompt when reset is rejected or the wait is cancelled', async () => {
+        const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
+        queue.push('keep', mode, undefined, { key: 'keep' });
+        queue.pushIsolated('/clear', mode, undefined, { key: 'denied' });
+        queue.setExecutionGuard(async () => false);
+        const controller = new AbortController();
+        const reset = waitForClaudeReset(queue, controller.signal);
+        await Promise.resolve();
+        controller.abort();
+        expect(await reset).toBe(false);
+        expect(queue.snapshot().map(item => item.key)).toEqual(['keep']);
+    });
 });

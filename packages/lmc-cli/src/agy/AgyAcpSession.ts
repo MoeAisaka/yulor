@@ -1,4 +1,4 @@
-import { allowsGroupAction } from '@/modules/yulor/groupActions';
+import { allowsGroupAction, GROUP_OUTPUT_NAME, HUMAN_ROOM_ACTIONS } from '@/modules/yulor/groupActions';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -44,7 +44,9 @@ import {
   readAgyConversationStateSnapshot,
   type AgyConversationStateSnapshot,
 } from './contextUsage';
+import { allowsGroupMemoryRead, GROUP_MEMORY_READS } from '@/modules/marketplace/groupMemoryReads';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS } from '@/modules/marketplace/marketplaceRuntime';
+import { isLocalPublicationRequest } from '@/modules/common/fileDelivery';
 import { SQL_READONLY_TOOL_NAMES } from '@/modules/sqlReadonly/sqlToolSchemas';
 import {
   isSpecialistSafeMcpToolName,
@@ -798,7 +800,19 @@ export function isSafeChangeTitlePermissionRequest(params: Record<string, any>):
 }
 
 export function isSafeReadonlyLmcPermissionRequest(params: Record<string, any>): boolean {
+  return isSessionLmcPermissionRequest(params, 'read-only');
+}
+
+export function isSessionLmcPermissionRequest(params: Record<string, any>, mode: PermissionMode): boolean {
   const toolCall = asPlainObject(params.toolCall);
+  const call = parseMcpToolCall(toolCall);
+  if (call?.server === 'lmc' || call?.server === 'happy') {
+    if (call.tool === 'collab_room') {
+      if (mode === 'read-only' || mode === 'plan') return call.args.action === 'list' || call.args.action === 'read';
+      return HUMAN_ROOM_ACTIONS.some(action => call.args.action === action);
+    }
+    if (call.tool === 'team_liaison') return call.args.action === 'ask_context';
+  }
   const rawInput = extractToolArgs(toolCall);
   const keys = Object.keys(rawInput);
 
@@ -964,7 +978,8 @@ export function isGroupSafeMcpPermissionRequest(
       && SQL_READONLY_TOOLS.has(call.tool)
       && (database === undefined || (typeof database === 'string' && directSqlServers.has(database.trim())));
   }
-  if (call.server === 'nowledge-mem') return readOnlyNmem && GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool);
+  if (call.server === 'nowledge-mem') return readOnlyNmem && (opts?.groupSafeOnly
+    ? allowsGroupMemoryRead(call.tool, call.args) : GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool));
   return allowedServers.has(call.server);
 }
 
@@ -1006,7 +1021,7 @@ function allowsGroupFile(tool: Record<string, any>, cwd?: string, turn?: GroupTu
       const dir = join(outputs, turn.sessionId);
       const leaf = basename(target);
       if (dirname(target) !== dir || leaf.includes('..')
-          || !/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]{0,180}\.(?:xlsx|pdf|docx|csv|png|jpe?g)$/iu.test(leaf)) return false;
+          || !GROUP_OUTPUT_NAME.test(leaf)) return false;
       // Create one level at a time. A dangling symlink is never a missing path.
       for (const parent of [outputs, dir]) {
         try { mkdirSync(parent, { mode: 0o700 }); }
@@ -1105,7 +1120,7 @@ function isSpecialistSafeReadFileRequest(
           && (
             !opts.mcpSchemasOnly
             || fileLower === 'instructions.md'
-            || (fileLower.endsWith('.json') && GROUP_SAFE_NMEM_READONLY_TOOLS.has(toolStem))
+            || (fileLower.endsWith('.json') && (opts.groupSafeOnly ? GROUP_MEMORY_READS : GROUP_SAFE_NMEM_READONLY_TOOLS).has(toolStem))
           );
       } else if (serverSeg === 'lmc' || serverSeg === 'happy') {
         if (!opts.mcpSchemasOnly) {
@@ -1114,7 +1129,7 @@ function isSpecialistSafeReadFileRequest(
           const hasSql = (opts.directSqlServers?.size ?? 0) > 0;
           serverAllowed = fileLower === 'instructions.md'
             || (fileLower.endsWith('.json') && (toolStem === 'change_title'
-              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'team_specialist' || toolStem === 'resource_hub_sync' || toolStem === 'publish_file'))
+              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'collab_room' || toolStem === 'team_specialist' || toolStem === 'resource_hub_sync' || toolStem === 'publish_file'))
               || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
         }
       } else {
@@ -1202,11 +1217,12 @@ function isSpecialistSafeReadFileRequest(
 const SPECIALIST_LOCAL_TOOLS = new Set([
   'read_file', 'write_file', 'edit_file', 'run_command', 'command_status', 'send_command_input',
   'list_dir', 'view_file', 'find_by_name', 'grep_search', 'write_to_file', 'replace_file_content',
-  'multi_replace_file_content', 'update_steps',
+  'multi_replace_file_content', 'update_steps', 'search_web', 'read_url_content', 'view_content_chunk',
+  'manage_task', 'task_status',
 ]);
 
 /**
- * Autonomous execution applies to known local tools only. MCP calls are independently
+ * Autonomous execution applies to known native tools only. MCP calls are independently
  * authorized against the mounted catalog and the memory route in every mode.
  */
 export function isSpecialistAuthorizedPermissionRequest(
@@ -1223,7 +1239,21 @@ export function isSpecialistAuthorizedPermissionRequest(
 ): boolean {
   if (!opts.mode) return false;
   const toolCall = asPlainObject(params.toolCall);
-  if (opts.mode === 'yolo' && SPECIALIST_LOCAL_TOOLS.has(toolCall.name)) return true;
+  if (opts.mode === 'yolo') {
+    if (SPECIALIST_LOCAL_TOOLS.has(toolCall.name)) return true;
+    // Native resource discovery has no server argument. Named MCP resources still
+    // go through the mounted-server and memory restrictions below.
+    if (toolCall.name === 'list_resources' || toolCall.name === 'read_resource') {
+      if (toolCall.args === undefined && toolCall.rawInput === undefined) return true;
+      const input = extractVerifiedToolInput(toolCall);
+      if (input && !('ServerName' in input)) {
+        if (!Object.keys(input).length) return true;
+        if (toolCall.name === 'list_resources') return false;
+        return Object.keys(input).length === 1 && typeof input.Uri === 'string'
+          && /^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(input.Uri) && input.Uri.length <= SAFE_RESOURCE_URI_MAX_LEN;
+      }
+    }
+  }
   if (isSafeUpdateStepsPermissionRequest(toolCall)) return true;
   if (isSafeMcpResourcePermissionRequest(toolCall, {
     allowedServers: opts.allowedServers,
@@ -1242,6 +1272,8 @@ export function isSpecialistAuthorizedPermissionRequest(
     if (['list_machines', 'list_marketplace', 'get_quota_status', 'read_session_transcript', 'read_member_workspace'].includes(call.tool)
       && specialistToolAllowed(call.tool)) return true;
     if (call.tool === 'team_specialist') return specialistToolAllowed(call.tool);
+    if (call.tool === 'collab_room') return specialistToolAllowed(call.tool)
+      && (call.args.action === 'read' || (call.args.action === 'send' && call.args.text !== '/stop'));
     if (call.tool === 'change_title') {
       const keys = Object.keys(call.args);
       return keys.length > 0 && keys.every((k) => k === 'title');
@@ -1256,7 +1288,7 @@ export function isSpecialistAuthorizedPermissionRequest(
       if (opts.mode !== 'read-only') return true;
       return typeof call.args.action === 'string' && SPECIALIST_READONLY_HUB_ACTIONS.has(call.args.action);
     }
-    if (call.tool === 'publish_file' && opts.mode !== 'read-only') return true;
+    if (call.tool === 'publish_file') return opts.mode !== 'read-only' || isLocalPublicationRequest(call.args);
     return false;
   }
 
@@ -3419,7 +3451,7 @@ export class AgyAcpSession {
             (!isGroupBotMode && (isSkipPermissionsMode(this.currentPermissionMode) || this.currentPermissionMode === 'safe-yolo')) ||
             (isGroupBotMode
               ? isSafeChangeTitlePermissionRequest(params)
-              : isSafeReadonlyLmcPermissionRequest(params)) ||
+              : isSessionLmcPermissionRequest(params, this.currentPermissionMode)) ||
             isGroupSafeMcpPermissionRequest(
               params,
               this.groupSafeMcpServers,

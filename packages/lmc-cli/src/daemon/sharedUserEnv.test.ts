@@ -19,6 +19,7 @@ import {
 import { startSharedAccountPolicyRuntime, type SharedAccountPolicyRuntime } from './sharedAccountPolicyProxy';
 import {
     ALL_MEMBER_GLOBAL_RULES_MD,
+    YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS,
     applySharedRuntimeProcessEnv,
     buildIsolatedSshEnv,
     classifySshFailure,
@@ -44,6 +45,15 @@ import {
 } from './sharedUserEnv';
 
 describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
+    it('keeps routine specialist completion consistent across global rules and the on-demand playbook', () => {
+        const playbook = YULOR_PLATFORM_ON_DEMAND_PLAYBOOKS.find(p => p.slug === 'yulor-platform-features-and-shortcuts');
+        for (const text of [ALL_MEMBER_GLOBAL_RULES_MD, playbook?.content]) {
+            expect(text).toContain('finish with `report_complete`');
+            expect(text).toContain('Never use `request_approval` for routine authorized work');
+            expect(text).toContain('irreversible production damage');
+        }
+    });
+
     it('never accepts host passthrough from environment flags or for an isolated launch', () => {
         const flags = { LMC_SPECIALIST_ADMIN_EXCLUSIVE: '1', LMC_SPECIALIST_ID: 'sp_12345678', GH_TOKEN: 'fixture' };
         const forged = { ...flags };
@@ -526,6 +536,13 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsText).toContain('install_companion');
         expect(agentsText).toContain('migrating prior AI context/Skills');
         expect(agentsText).toContain('manage_extensions');
+        for (const rules of [agentsText, claudeText]) {
+            const dispatch = rules.split('YULOR-HUB-AUTO-DISPATCH v7 BEGIN')[1]?.split('YULOR-HUB-AUTO-DISPATCH END')[0];
+            expect(dispatch).toContain('CR/质检专员优先');
+            expect(dispatch).toContain('交付小严');
+            expect(dispatch).toContain('优先派给该专员统筹独立跨模型 CR');
+            expect(dispatch).toContain('禁止绕开该专员另派通用 CR Worker');
+        }
         expect(agentsText).toContain('Dual-Delivery File Card Rule');
         expect(agentsText).toContain('publish_file');
         expect(agentsText).toContain('dingtalk-dm');

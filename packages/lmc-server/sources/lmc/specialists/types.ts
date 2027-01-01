@@ -105,7 +105,7 @@ export const DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE = [
     '事件详情：',
     '{{body}}',
     '',
-    '请按你的岗位职责核查处理，完成后通过 team_specialist 回传简明结论与成果链接；若涉及高风险变更或需人工拍板，请调用 team_specialist(action="request_approval") 挂起等待负责人确认。',
+    '请在岗位授权范围内独立完成核查和处理，通过 team_specialist(action="report_complete") 回传结论与成果链接。仅在未获明确授权且涉及不可逆生产破坏、资金变动或越权外发时调用 request_approval。',
 ].join('\n');
 
 const SAFE_RELATIVE_DELIVERABLE_RE = /^\/(?:saved-files|session|resources)\/[A-Za-z0-9._-]+$/;
@@ -267,6 +267,8 @@ export interface SpecialistRunExecutionSnapshot {
 
 /** Internal server binding, never accepted from a dispatch payload or serialized into a client view. */
 export interface DingtalkGroupReplyTarget {
+    /** Opaque DingTalk turn binding. Older persisted receipts have no turn ID. */
+    turnId?: string;
     conversationId: string;
     senderStaffId?: string;
     senderNick?: string;

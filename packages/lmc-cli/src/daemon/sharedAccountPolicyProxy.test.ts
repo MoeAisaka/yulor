@@ -27,6 +27,7 @@ import {
     guardNmemMemberRequest,
     guardNmemReadOnlyRequest,
 } from './nmemReadOnlyFirewall';
+import { GROUP_MEMORY_READS } from '@/modules/marketplace/groupMemoryReads';
 import { GROUP_SAFE_NMEM_READONLY_TOOLS, type MarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 
 interface RecordedRequest {
@@ -1418,7 +1419,7 @@ describe('sharedAccountPolicyProxy', () => {
             '/settings/agent-profiles': { key: 'agentProfiles', rows: profiles },
             '/settings/rules': { key: 'rules', rows: rules },
         };
-        const tools = [...GROUP_SAFE_NMEM_READONLY_TOOLS, 'memory_add', 'sync_thread', 'thread_search', 'mem_fs']
+        const tools = [...GROUP_MEMORY_READS, 'memory_add', 'sync_thread']
             .map((name) => ({ name, description: `${name} 说明`, inputSchema: { type: 'object' } }));
         const upstream = await startMockUpstreamServer((req, body, res) => {
             const path = (req.url ?? '/').split('?')[0];
@@ -1913,11 +1914,26 @@ describe('sharedAccountPolicyProxy', () => {
             expect((await call('memory_search', args)).upstream[0].message.params.arguments).toEqual({ space_id: 'shared-all' });
         }
 
-        // Write, thread, file and unknown tools never reach upstream.
+        for (const name of GROUP_MEMORY_READS) {
+            const args = name === 'mem_fs' ? { op: 'ls', path: '/' } : { query: 'fixture' };
+            const { upstream } = await call(name, { ...args, space_id: 'private' });
+            expect(upstream[0]?.message.params, name).toEqual({ name, arguments: { ...args, space_id: 'shared-all' } });
+        }
+        expect((await call('mem_fs', { command: 'find', path: '/', pattern: 'report' })).upstream).toHaveLength(1);
+        for (const args of [{ command: 'write' }, { op: 'write' }, { action: 'ls', unknown: true }, { op: 'ls', action: 'read' },
+            { op: 'ls', path: '/../private' }, { op: 'ls', path: '//other' }]) {
+            expect((await call('mem_fs', args)).upstream).toEqual([]);
+        }
+        for (const nested of [{ file_action: 'update' }, { action_on_match: 'remove' },
+            { actionOnMatch: 'remove' }, { op1: 'write' }, { headers: {} }, { space_id: 'private' }, { link: 'http://localhost' }]) {
+            expect((await call('memory_search', { nested: [nested] })).upstream).toEqual([]);
+        }
+
+        // Write, unqualified file and unknown tools never reach upstream.
         for (const name of [
-            'memory_add', 'memory_update', 'memory_evolves_revise', 'artifact_add', 'artifact_update', 'sync_thread', 'thread_search',
-            'thread_fetch_messages', 'mem_fs', 'trigger_memory_catchup', 'list_timeline_reviews', 'resolve_timeline_review',
-            'report_skill_outcome', 'visibility_reason', 'Memory_Search', ' memory_search', '', null, ['memory_search'], undefined,
+            'memory_add', 'memory_update', 'memory_evolves_revise', 'artifact_add', 'artifact_update', 'sync_thread',
+            'mem_fs', 'trigger_memory_catchup', 'list_timeline_reviews', 'resolve_timeline_review',
+            'report_skill_outcome', 'Memory_Search', ' memory_search', '', null, ['memory_search'], undefined,
         ]) {
             const { text, upstream } = await call(name, { space_id: 'shared-all' });
             expect(JSON.parse(text), String(name)).toMatchObject({ jsonrpc: '2.0', id: 5, error: { code: -32602 } });
@@ -1952,7 +1968,7 @@ describe('sharedAccountPolicyProxy', () => {
         expect((await fetch(mcp.url, { method: 'POST', body: JSON.stringify(allowed) })).status).toBe(401);
 
         // tools/list shows the read tools only, in both response formats, and never relays what it cannot read.
-        const readTools = [...GROUP_SAFE_NMEM_READONLY_TOOLS];
+        const readTools = [...GROUP_MEMORY_READS];
         const list = () => send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
         const asJson = JSON.parse((await list()).text);
         expect(asJson.result.tools.map((tool: { name: string }) => tool.name)).toEqual(readTools);
@@ -2254,6 +2270,8 @@ describe('sharedAccountPolicyProxy', () => {
         const names = (await call('')).result.tools.map((tool: any) => tool.name);
         expect(names.includes('memory_add')).toBe(personal);
         expect(names).not.toContain('sync_thread');
+        expect(names).not.toContain('mem_fs');
+        expect(names).not.toContain('thread_search');
         const readable = tier === 'caller' ? ['member-caller', 'dept-caller', dept, 'shared-all'] : personal ? [own, owner, dept, 'shared-all'] : tier === 'department' ? [dept, 'shared-all'] : ['shared-all'];
         const before = nmem.mcpCalls().length;
         await call('memory_search', { query: 'test' });

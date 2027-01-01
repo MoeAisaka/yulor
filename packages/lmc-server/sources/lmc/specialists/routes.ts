@@ -83,6 +83,7 @@ export interface SpecialistActor {
     tokenKind: 'web' | 'device' | 'session';
     scopedSessionId: string | null;
     groupSessionId?: string;
+    groupDispatch?: { target: DingtalkGroupReplyTarget; speakerId: string | null; speaker: { id: string; displayName: string } | null };
     specialistService?: boolean;
     specialistRunId?: string | null;
     specialistScope?: ReturnType<typeof parseRuntimeScope>;
@@ -122,11 +123,13 @@ export interface SpecialistAdminOptions {
 
 export interface SpecialistRouteDeps {
     resolveDingtalkGroupReplyTarget?: (sessionId: string) => DingtalkGroupReplyTarget | null;
+    registerDingtalkGroupReceipt?: (sessionId: string, expected: DingtalkGroupReplyTarget) => boolean;
     readBusinessSummary?: ContextReader;
     readKnowledgeSource?: KnowledgeReader;
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind?: string; extras?: unknown } | null>;
-    loadAccount: (userId: string) => Promise<{ id: string; role: AccountRole; storedRole?: AccountRole; username?: string | null; enabled: boolean; displayName: string } | null>;
+    /** With a group target, reject stale, offboarded or mismatched staff and company bindings. */
+    loadAccount: (userId: string, groupTarget?: DingtalkGroupReplyTarget) => Promise<{ id: string; role: AccountRole; storedRole?: AccountRole; username?: string | null; enabled: boolean; displayName: string } | null>;
     resolveOwnerDepartmentId?: (accountId: string) => Promise<string | null>;
     loadAudienceContext?: (accountId: string) => Promise<AccountAudienceContext | null>;
     ownsSession: (accountId: string, sessionId: string) => Promise<boolean>;
@@ -187,7 +190,7 @@ export interface SpecialistRouteDeps {
         runId: string;
         approvalId: string;
         decision: 'approve' | 'reject';
-        actorId: string;
+        actorId: string | null;
         actorDisplayName: string;
     }) => void;
     onRunFinished?: (input: {
@@ -196,7 +199,7 @@ export interface SpecialistRouteDeps {
         recipientAccountIds: string[];
     }) => Promise<void>;
     notifyRealtime?: (accountIds: string[]) => void;
-    onAudit?: (actorId: string, action: string, detail?: Record<string, unknown>) => Promise<void>;
+    onAudit?: (actorId: string | null, action: string, detail?: Record<string, unknown>) => Promise<void>;
     schedulerIntervalMs?: number;
     enableScheduler?: boolean;
     now?: () => number;
@@ -301,7 +304,8 @@ export function buildSpecialistDispatchPrompt(
         '',
         '--- 运行台账与人工审批回传规范（必须遵守） ---',
         `1. 关键阶段推进时，可调用 \`team_specialist(action="report_progress", run_id="${run.id}", note="<简明进展>")\` 更新公开台账。`,
-        `2. 如遇高风险变更、对外发布、跨团队拍板或权限外操作，严禁擅自执行；必须先调用 \`team_specialist(action="request_approval", run_id="${run.id}", reason="<原因>", proposed_action="<拟执行方案>")\` 挂起并等待负责人审批。`,
+        '2. 默认独立端到端完成派单。单内明确或岗位职责内已授权的工作区读写、调用已授权 MCP 查数、撰写报告、发布公开成果和人事建岗，须直接执行并 report_complete，严禁为常规授权操作调用 request_approval。始终遵守当前只读限制、能力授权和平台发布审核。',
+        `仅对未明确授权的不可逆生产破坏、资金变动或越权外发，才调用 \`team_specialist(action="request_approval", run_id="${run.id}", reason="<原因>", proposed_action="<拟执行方案>")\` 挂起并等待负责人审批。`,
         `3. 任务完成后，必须调用 \`team_specialist(action="report_complete", run_id="${run.id}", summary="<结构化结论摘要>", deliverables=[...])\` 登记最终结论与成果链接（如资源中心链接或 publish_file 链接）。`,
         `4. 若遇到无法恢复的阻塞，请调用 \`team_specialist(action="report_fail", run_id="${run.id}", error="<阻塞原因>")\`。`,
         '',
@@ -404,6 +408,47 @@ export function registerSpecialistRoutes(
         const parsed = groupReplyTargetSchema.safeParse(deps.resolveDingtalkGroupReplyTarget?.(sessionId));
         return parsed.success ? parsed.data : null;
     };
+    const loadRequester = async (id: string, target?: DingtalkGroupReplyTarget) => {
+        const account = await deps.loadAccount(id, target);
+        if (!account?.enabled || account.id !== id || isSpecialistServiceUsername(account.username)) return null;
+        const role = account.storedRole ?? account.role;
+        if (await isPendingApprovalBlocked(id, async () => role)) return null;
+        return { ...account, role };
+    };
+    const resolveGroupDispatch = async (actor: SpecialistActor) => {
+        const sid = actor.groupSessionId;
+        if (!sid) return;
+        if (!actor.groupDispatch) throw new AccessError(403, 'group_binding_missing', '当前会话未绑定可回传的钉钉群');
+        const { target, speakerId } = actor.groupDispatch;
+        const speaker = speakerId && target.senderStaffId ? await loadRequester(speakerId, target) : null;
+        const current = groupTarget(sid);
+        if (!current || current.turnId !== target.turnId || current.conversationId !== target.conversationId
+            || current.senderStaffId !== target.senderStaffId || speakerId !== getActiveGroupSpeakerAccountId(sid)) {
+            throw new AccessError(403, 'group_binding_changed', '群聊授权或提问人已变更，请重新派单');
+        }
+        actor.groupDispatch.speaker = speaker;
+    };
+    // Only committed manual orders (including room orders) may authorize a later reply.
+    const bindDispatch = (actor: SpecialistActor, run: SpecialistRun): boolean => {
+        if (!actor.groupSessionId || !actor.groupDispatch) return true;
+        const { target, speaker } = actor.groupDispatch;
+        let registered = false;
+        try {
+            registered = deps.registerDingtalkGroupReceipt?.(actor.groupSessionId, target) === true;
+        } catch {
+            deps.log?.('[specialists] group receipt registration failed');
+        }
+        if (!registered) {
+            specialistStore.markRunDispatchFailed(run.id, '群回执登记失败，请重新派单', now());
+            return false;
+        }
+        if (!hasLiveGroupSpeaker(actor.groupSessionId)) return true;
+        const speakerId = speaker?.id ?? null;
+        if (speakerId === getActiveGroupSpeakerAccountId(actor.groupSessionId)) {
+            bindGroupRun(run, { hostId: actor.id, speakerId, speakerStaffId: target.senderStaffId, conversationId: target.conversationId });
+        }
+        return true;
+    };
     // Never reuse the bot host's private view. Apply the same text and link rules as the group receipt.
     const groupRunView = (run: SpecialistRun) => ({
         id: run.id, specialistId: run.specialistId, specialistName: run.specialistName,
@@ -484,7 +529,7 @@ export function registerSpecialistRoutes(
         const reviewStatus = spec.publishReview?.status ?? 'none';
         const canReviewPublish = canReviewSpecialistPublish(actor.role) && reviewStatus === 'pending';
         const includePrivateConfig = canManage || canApprove || canReviewPublish;
-        const recentRuns = normalVisible
+        const recentRuns = normalVisible && !actor.specialistService
             ? runs.filter((r) => r.specialistId === spec.id
                 && (!r.executionSnapshot?.inheritMember || canManage || canApprove || r.triggeredByAccountId === actor.id)).slice(0, 3).map((r) => toClientRun(r, spec, actor))
             : [];
@@ -893,6 +938,11 @@ export function registerSpecialistRoutes(
         if (opts?.runtimeReportOnly && tokenKind === 'web') {
             throw new AccessError(403, 'runtime_token_required', '仅运行中的专员会话可回传执行进度与成果');
         }
+        // Capture the turn before waiting for account I/O or a dispatch lock. A new
+        // turn, even by the same speaker, cannot authorize an older request.
+        const target = groupSessionId && req.method === 'POST' ? groupTarget(groupSessionId) : null;
+        const groupDispatch = target && groupSessionId
+            ? { target, speakerId: getActiveGroupSpeakerAccountId(groupSessionId), speaker: null } : undefined;
         const acct = await deps.loadAccount(verified.userId);
         if (!acct || !acct.enabled) {
             throw new AccessError(403, 'account_disabled', '当前账号已被停用或不存在');
@@ -911,7 +961,7 @@ export function registerSpecialistRoutes(
             displayName: groupSessionId ? '钉钉群聊' : acct.displayName,
             tokenKind,
             scopedSessionId: runtimeScope?.sessionId ?? null,
-            ...(groupSessionId ? { groupSessionId } : {}),
+            ...(groupSessionId ? { groupSessionId, groupDispatch } : {}),
             ...(isSpecService ? { specialistService: true, specialistRunId: runtimeScope?.specialistRunId ?? null,
                 specialistScope: verified.kind === 'session' ? runtimeScope : null } : {}),
         };
@@ -953,7 +1003,7 @@ export function registerSpecialistRoutes(
         let deliveryNote: string | null = null;
         const snapshotMachineId = run.executionSnapshot?.machineId || run.machineId || specialist?.execution.machineId || '';
         const snapshotAllowedItems = run.executionSnapshot?.allowedMarketplaceItemIds ?? specialist?.execution.allowedMarketplaceItemIds ?? [];
-        const snapshotPermissionMode = run.executionSnapshot?.permissionMode ?? specialist?.execution.permissionMode ?? 'default';
+        const snapshotPermissionMode = run.executionSnapshot?.permissionMode ?? specialist?.execution.permissionMode ?? 'yolo';
 
         if (run.sessionId && snapshotMachineId) {
             if (body.decision === 'reject') {
@@ -1034,7 +1084,7 @@ export function registerSpecialistRoutes(
             return reply.code(500).send({ error: '数字专员服务暂时不可用', code: 'internal_error' });
         });
 
-        registerCollabRoom(scope, deps, { requireActor, checkRate, dispatchCreatedRun, revokeSessionTokensBestEffort });
+        registerCollabRoom(scope, deps, { requireActor, checkRate, dispatchCreatedRun, revokeSessionTokensBestEffort, resolveGroupDispatch, bindDispatch });
 
         const knowledgePath = '/v1/lmc/specialists/:id/knowledge';
         const knowledgeAction = (action: 'list' | 'subscribe' | 'revoke' | 'distill' | 'delete') => async (req: FastifyRequest) => {
@@ -1110,11 +1160,14 @@ export function registerSpecialistRoutes(
             const actor = await requireActor(req, { allowGroup: true });
             reply.header('Cache-Control', 'no-store');
             if (actor.groupSessionId) {
-                const specialists = specialistStore.listSpecialists().filter(isGroupPublicSpecialist)
-                    .map(({ id, name, role, duty, description, enabled, triggers }) => ({
-                        id, name, role, duty, description, enabled, canDispatch: triggers.manualEnabled,
-                    }));
-                return { specialists, canManage: false, canCreateSpecialist: false, canReviewPublish: false };
+                const publicSpecs = specialistStore.listSpecialists().filter(isGroupPublicSpecialist);
+                const specialists = publicSpecs.map(({ id, name, role, duty, description, enabled, triggers, isHrSpecialist }) => ({
+                    id, name, role, duty, description, enabled, canDispatch: triggers.manualEnabled,
+                    ...(isHrSpecialist ? { isHrSpecialist: true } : {}),
+                }));
+                const hr = activeHr(publicSpecs);
+                return { specialists, canManage: false, canCreateSpecialist: false, canReviewPublish: false,
+                    ...(hr ? { hrGateEnforced: true, hrSpecialistId: hr.id, hrSpecialistName: hr.name } : {}) };
             }
             const audienceCtx = actor.role === 'admin'
                 ? null
@@ -1261,10 +1314,12 @@ export function registerSpecialistRoutes(
                 || binding.confidential || !hr || !hr.enabled || !hr.isHrSpecialist || hr.serviceAccountId !== service.id
                 || !run || run.specialistId !== hr.id || run.sessionId !== binding.sessionId || run.status !== 'running'
                 || !run.executionSnapshot?.hrAtDispatch || run.executionSnapshot.machineId !== binding.machineId
+                || (run.dingtalkGroupReplyTarget && (!isGroupPublicSpecialist(hr) || !run.executionSnapshot.groupPublicAtDispatch
+                    || run.executionSnapshot.inheritMember || !run.dingtalkGroupReplyTarget.senderStaffId))
                 || run.triggerKind !== 'manual' || !run.triggeredByAccountId || run.triggeredByAccountId === service.id) {
                 throw new AccessError(403, 'hr_specialist_required', '仅运行中的赛博人事可为本次派单人建岗');
             }
-            return { hr, requesterId: run.triggeredByAccountId };
+            return { hr, requesterId: run.triggeredByAccountId, target: run.dingtalkGroupReplyTarget };
         };
 
         const assertCreateRate = (actor: SpecialistActor) => {
@@ -1273,7 +1328,7 @@ export function registerSpecialistRoutes(
             }
         };
 
-        type Intake = { service: SpecialistActor; data: z.infer<typeof SpecialistHrIntakeSchema> };
+        type Intake = { service: SpecialistActor; target?: DingtalkGroupReplyTarget; data: z.infer<typeof SpecialistHrIntakeSchema> };
         const createForRequester = async (
             actor: SpecialistActor, input: z.infer<typeof SpecialistMemberCreateInputSchema>,
             opts: SpecialistCreatorOptions, reply: FastifyReply, intake?: Intake,
@@ -1338,7 +1393,8 @@ export function registerSpecialistRoutes(
             if (input.shareTier === 'department') {
                 audience = normalizeMarketplaceAudience({ mode: 'targeted', deptIds: departmentIds, accountIds: [], excludeAccountIds: [] });
             } else if (input.shareTier === 'public') {
-                if (canReviewSpecialistPublish(actor.role)) {
+                // Executive group intake can publish this role, without granting admin device or review access.
+                if (canReviewSpecialistPublish(actor.role) || (intake?.target && actor.role === 'executive')) {
                     audience = normalizeMarketplaceAudience({ mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] });
                     publishReview = {
                         status: 'approved',
@@ -1409,19 +1465,34 @@ export function registerSpecialistRoutes(
                 if (actor.role !== 'admin' && specialistStore.countOwnedSpecialists(actor.id) >= MAX_MEMBER_OWNED_SPECIALISTS) {
                     throw new AccessError(409, 'member_specialist_quota_reached', `每位成员最多可创建 ${MAX_MEMBER_OWNED_SPECIALISTS} 位数字员工`);
                 }
+                await validateWorkspace(machine.id, actor.id, audience, publishReview?.status === 'pending');
+                if (input.boundContextSessionIds?.length && input.shareTier !== 'exclusive')
+                    throw new AccessError(403, 'context_not_shareable', '共享专员不可绑定私人业务会话');
+                await readBusinessContext(createPayload, actor.id, deps.readBusinessSummary);
                 if (intake) {
-                    const fresh = await deps.loadAccount(actor.id);
-                    if (!fresh?.enabled || isSpecialistServiceUsername(fresh.username) || fresh.id !== actor.id || fresh.role !== actor.role
-                        || requireHrRun(intake.service).requesterId !== actor.id) {
+                    // Recheck after async validation and lock contention. Never use the current
+                    // chat turn here, as a different employee may already be speaking.
+                    const latest = await loadCreatorOptionsForActor(actor);
+                    const allowed = latest.machines.find(m => m.id === machine.id);
+                    if (!allowed || allowed.ownership !== machine.ownership || allowed.defaultDirectory !== machine.defaultDirectory
+                        || allowed.lockDirectory !== machine.lockDirectory || !allowed.agents.includes(input.execution.agent)
+                        || safeAllowedItems.some(id => !latest.marketplaceItems.some(item => item.id === id))
+                        || (input.shareTier === 'department' && !canReviewSpecialistPublish(actor.role)
+                            && departmentIds.some(id => id !== latest.ownDepartment?.id))) {
+                        throw new AccessError(403, 'hr_permission_changed', '申请人的执行设备、能力或部门权限已变更，请重新派单');
+                    }
+                    const owned = await deps.ownsSession(intake.service.id, intake.service.scopedSessionId!);
+                    const fresh = await loadRequester(actor.id, intake.target);
+                    const live = requireHrRun(intake.service);
+                    if (!owned || fresh?.role !== actor.role || live.requesterId !== actor.id
+                        || live.target?.turnId !== intake.target?.turnId
+                        || live.target?.conversationId !== intake.target?.conversationId
+                        || live.target?.senderStaffId !== intake.target?.senderStaffId) {
                         throw new AccessError(403, 'hr_specialist_required', '人事派单或申请人权限已失效');
                     }
                 } else {
                     assertDirectCreation(actor);
                 }
-                await validateWorkspace(machine.id, actor.id, audience, publishReview?.status === 'pending');
-                if (input.boundContextSessionIds?.length && input.shareTier !== 'exclusive')
-                    throw new AccessError(403, 'context_not_shareable', '共享专员不可绑定私人业务会话');
-                await readBusinessContext(createPayload, actor.id, deps.readBusinessSummary);
                 return specialistStore.createSpecialist(createPayload, actor.id, nowMs);
             });
 
@@ -1494,12 +1565,10 @@ export function registerSpecialistRoutes(
 
         scope.post('/v1/lmc/specialists/hr-intake', { bodyLimit: 32 * 1024 }, async (req, reply) => {
             const service = await requireActor(req);
-            const { hr, requesterId } = requireHrRun(service);
+            const { hr, requesterId, target } = requireHrRun(service);
             const data = SpecialistHrIntakeSchema.parse(req.body ?? {});
-            const requester = await deps.loadAccount(requesterId);
-            if (!requester?.enabled || isSpecialistServiceUsername(requester.username) || requester.id !== requesterId
-                || !await deps.ownsSession(service.id, service.scopedSessionId!)
-                || await isPendingApprovalBlocked(requesterId, async () => requester.role)) {
+            const requester = await loadRequester(requesterId, target);
+            if (!requester || !await deps.ownsSession(service.id, service.scopedSessionId!)) {
                 throw new AccessError(403, 'hr_specialist_required', '申请人或人事会话已失效');
             }
             const actor: SpecialistActor = { ...requester, tokenKind: 'session', scopedSessionId: null };
@@ -1529,7 +1598,7 @@ export function registerSpecialistRoutes(
                     systemInstructions: data.systemInstructions,
                 },
             });
-            return createForRequester(actor, input, opts, reply, { service, data });
+            return createForRequester(actor, input, opts, reply, { service, data, target });
         });
 
         // 1f. Owner self-service update specialist
@@ -1891,6 +1960,23 @@ export function registerSpecialistRoutes(
                     .map((s) => s.id),
             );
 
+            if (actor.specialistService) {
+                const scope = actor.specialistScope;
+                if (!scope?.specialistId || !scope.specialistRunId || scope.specialistChildWorker || scope.botMode
+                    || scope.quickAsk || scope.confidential) throw new AccessError(403, 'specialist_forbidden', '无权读取专员台账');
+                const own = snap.runs.find(run => run.id === scope.specialistRunId);
+                if (!own || own.specialistId !== scope.specialistId || own.sessionId !== scope.sessionId
+                    || own.executionSnapshot?.machineId !== scope.machineId || specById.get(own.specialistId)?.serviceAccountId !== actor.id) {
+                    throw new AccessError(403, 'specialist_forbidden', '专员运行身份已失效');
+                }
+                const runs = pendingOnly ? [] : snap.runs.filter(run =>
+                    (!query.specialistId || run.specialistId === query.specialistId)
+                    && (!query.status || run.status === query.status)
+                    && (run === own || (!mineOnly && !run.executionSnapshot?.inheritMember && visibleSpecIds.has(run.specialistId)
+                        && canGroupReadRun(run, specById.get(run.specialistId)))))
+                    .slice(0, limit).map(groupRunView);
+                return { pendingApprovalsCount: 0, runs };
+            }
             let pendingApprovalsCount = 0;
             const filtered: ClientSpecialistRun[] = [];
             for (const run of snap.runs) {
@@ -1963,11 +2049,6 @@ export function registerSpecialistRoutes(
             if (!SPECIALIST_ID_RE.test(id)) {
                 throw new AccessError(400, 'invalid_specialist_id', '专员 ID 格式无效');
             }
-            const target = actor.groupSessionId ? groupTarget(actor.groupSessionId) : null;
-            const speakerId = actor.groupSessionId ? getActiveGroupSpeakerAccountId(actor.groupSessionId) : null;
-            if (actor.groupSessionId && !target) {
-                throw new AccessError(403, 'group_binding_missing', '当前会话未绑定可回传的钉钉群');
-            }
             const input = (actor.groupSessionId ? SpecialistDispatchInputSchema.strict() : SpecialistDispatchInputSchema)
                 .parse(req.body ?? {});
             let resolvedSourceSessionId: string | null = null;
@@ -1992,13 +2073,9 @@ export function registerSpecialistRoutes(
                 : await deps.loadAudienceContext?.(actor.id).catch(() => null);
 
             const { specialist, run } = await withSpecialistLock(id, async () => {
+                await resolveGroupDispatch(actor);
+                const { target, speaker } = actor.groupDispatch ?? {};
                 const existing = specialistStore.getSpecialist(id);
-                if (target && actor.groupSessionId) {
-                    const current = groupTarget(actor.groupSessionId);
-                    if (!current || current.conversationId !== target.conversationId || current.senderStaffId !== target.senderStaffId) {
-                        throw new AccessError(403, 'group_binding_changed', '群聊授权或提问人已变更，请重新派单');
-                    }
-                }
                 const visible = existing && (actor.groupSessionId
                     ? isGroupPublicSpecialist(existing)
                     : (!existing.execution.allowChildWorkers || actor.role === 'admin')
@@ -2013,24 +2090,26 @@ export function registerSpecialistRoutes(
                     throw new AccessError(403, 'manual_dispatch_disabled', '该数字专员未开启人工派单入口');
                 }
                 if (!target) await readBusinessContext(existing, actor.id, deps.readBusinessSummary);
-                return specialistStore.createRun({
+                const created = specialistStore.createRun({
                     specialistId: id,
                     triggerKind: 'manual',
                     ...(target ? { dingtalkGroupReplyTarget: target } : {}),
-                    triggeredByAccountId: target ? null : actor.id,
-                    triggeredByName: actor.displayName,
+                    triggeredByAccountId: target ? speaker?.id ?? null : actor.id,
+                    triggeredByName: speaker?.displayName ?? actor.displayName,
                     sourceSessionId: resolvedSourceSessionId,
                     inputTitle: input.title,
                     inputPrompt: input.prompt,
                     contextSummary: input.contextSummary ?? null,
                 }, now());
+                if (!bindDispatch(actor, created.run)) {
+                    throw new AccessError(503, 'group_receipt_unavailable', '群回执登记失败，请重新派单');
+                }
+                return created;
             });
 
-            if (target && actor.groupSessionId && hasLiveGroupSpeaker(actor.groupSessionId) && speakerId === getActiveGroupSpeakerAccountId(actor.groupSessionId)) {
-                bindGroupRun(run, { hostId: actor.id, speakerId, speakerStaffId: target.senderStaffId, conversationId: target.conversationId });
-            }
             const dispatchedRun = await dispatchCreatedRun(specialist, run);
-            await deps.onAudit?.(actor.id, 'specialist.dispatch', {
+            await deps.onAudit?.(run.triggeredByAccountId, 'specialist.dispatch', {
+                ...(run.dingtalkGroupReplyTarget ? { source: 'dingtalk_group' } : {}),
                 specialistId: specialist.id,
                 runId: dispatchedRun.id,
                 status: dispatchedRun.status,

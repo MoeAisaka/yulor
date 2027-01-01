@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.235` · `Agent 1.2.375`** — Personaliza el chat en el taller. Durante tu ausencia, tu IA puede responder a partir de resúmenes de trabajo. Elige de qué chats puede aprender un especialista.
+> **`v2.10.236` · `Agent 1.2.376`** — Los bots de DingTalk pueden recuperar sesiones perdidas de forma segura y enviar informes y código en archivos ZIP. El centro asigna cada tarea primero a un especialista de guardia con el perfil adecuado.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

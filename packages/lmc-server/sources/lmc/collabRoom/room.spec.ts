@@ -16,6 +16,8 @@ describe('project room transactions', () => {
     const stopped: string[] = [];
     const dispatched: string[] = [];
     const onApprovalResolved = vi.fn();
+    const onAudit = vi.fn(async () => {});
+    const registerDingtalkGroupReceipt = vi.fn(() => true);
     const prompts: string[] = [];
     const post = (payload: Record<string, unknown>, token = 'owner', path = url) =>
         app.inject({ method: 'POST', url: path, headers: { authorization: 'Bearer ' + token }, payload });
@@ -26,10 +28,19 @@ describe('project room transactions', () => {
         specialistStore.resetCacheForTests();
         stopped.length = dispatched.length = prompts.length = 0;
         onApprovalResolved.mockClear();
+        onAudit.mockClear();
+        registerDingtalkGroupReceipt.mockClear();
         app = Fastify();
         registerSpecialistRoutes(app, {
             origin: '', enableScheduler: false,
+            registerDingtalkGroupReceipt,
+            resolveDingtalkGroupReplyTarget: id => id === 'group-a' ? { conversationId: 'cidA' }
+                : id === 'group-b' ? { conversationId: 'cidB' } : null,
             verifyToken: async token => {
+                if (['group-a', 'group-b', 'unmapped', 'dm'].includes(token)) {
+                    return { kind: 'session', userId: 'owner', extras: { sessionId: token, machineId: 'machine',
+                        botMode: token === 'dm' ? 'dm' : 'group' } };
+                }
                 const run = token.startsWith('sr_') ? specialistStore.getRun(token) : null;
                 return run ? { kind: 'session', userId: 'service-' + run.specialistId, extras: {
                     sessionId: run.sessionId, machineId: 'machine', specialistService: true,
@@ -43,7 +54,7 @@ describe('project room transactions', () => {
                 dispatched.push('session-' + run.id);
                 return { ok: true, sessionId: 'session-' + run.id };
             },
-            onApprovalResolved,
+            onApprovalResolved, onAudit,
             stopSpecialistSession: async ({ sessionId }) => { stopped.push(sessionId); return { ok: true }; },
         });
         members = [];
@@ -67,6 +78,115 @@ describe('project room transactions', () => {
         specialistStore.resetCacheForTests();
         rmSync(dir, { recursive: true, force: true });
     });
+    it('allows DM owners to create, list, read, interrupt and stop rooms but never send as a specialist', async () => {
+        const created = await post({ action: 'create', title: 'Direct meeting', members }, 'dm');
+        expect(created.statusCode, created.body).toBe(200);
+        roomId = created.json().result.roomId;
+        expect((await post({ action: 'list' }, 'dm')).body).toContain(roomId);
+        expect((await action('read', {}, 'dm')).statusCode).toBe(200);
+        const started = await action('interrupt', { text: 'Start' }, 'dm');
+        expect(started.statusCode, started.body).toBe(200);
+        const { runs, result } = started.json();
+        expect(runs).toHaveLength(2);
+        expect(specialistStore.getRun(runs[0].id)?.triggeredByAccountId).toBe('owner');
+        expect(onAudit).toHaveBeenCalledWith('owner', 'collabRoom.interrupt', expect.objectContaining({ roomId }));
+        const send = { to: members[1], parent: result.messageId, roomEpoch: result.roomEpoch, text: 'Relay' };
+        expect((await action('send', send, 'dm')).statusCode).toBe(403);
+        expect((await action('send', send, runs[0].id)).statusCode).toBe(200);
+        expect((await action('stop', {}, 'dm')).statusCode).toBe(200);
+        expect((await action('read', {}, 'owner')).json().result.stopped).toBe(true);
+        expect((await post({ action: 'unknown' }, 'dm')).statusCode).toBe(400);
+    });
+
+    it('confines groups to their own currently public collaboration', async () => {
+        expect((await action('read', {}, 'group-a')).statusCode).toBe(403);
+        expect((await post({ action: 'list' }, 'unmapped')).statusCode).toBe(403);
+        const create = () => post({ action: 'create', title: 'Group meeting\ntoken=redact', members }, 'group-a');
+        expect((await create()).statusCode).toBe(403);
+        const audience = { mode: 'all' as const, accountIds: [], deptIds: [], excludeAccountIds: [] };
+        for (const id of members) specialistStore.updateSpecialist(id, { audience });
+        specialistStore.updateSpecialist(members[0], { boundContextSessionIds: ['private'] });
+        expect((await create()).statusCode).toBe(403);
+        specialistStore.updateSpecialist(members[0], { boundContextSessionIds: [] });
+        const created = await create();
+        expect(created.statusCode, created.body).toBe(200);
+        expect(created.body).not.toMatch(/redact|cidA|owner/);
+        roomId = created.json().result.roomId;
+        for (const token of ['dm', 'owner', 'group-b']) {
+            expect((await action('read', {}, token)).statusCode).toBe(403);
+            expect((await post({ action: 'list' }, token)).body).not.toContain(roomId);
+        }
+        specialistStore.updateSpecialist(members[1], { isHrSpecialist: true });
+        const denied = await action('interrupt', { text: 'Create role' }, 'group-a');
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json().code).toBe('hr_group_speaker_required');
+        expect(specialistStore.listRuns()).toHaveLength(0);
+        expect(registerDingtalkGroupReceipt).not.toHaveBeenCalled();
+        specialistStore.updateSpecialist(members[1], { isHrSpecialist: false });
+        const start = await action('interrupt', { text: 'secret input' }, 'group-a');
+        expect(start.statusCode, start.body).toBe(200);
+        expect(registerDingtalkGroupReceipt).toHaveBeenCalledWith('group-a', { conversationId: 'cidA' });
+        registerDingtalkGroupReceipt.mockClear();
+        const runId = start.json().runs[0].id;
+        const run = specialistStore.getRun(runId)!;
+        expect(run.triggeredByAccountId).toBeNull();
+        expect(run.executionSnapshot?.inheritMember).toBeUndefined();
+        expect(run.dingtalkGroupReplyTarget?.conversationId).toBe('cidA');
+        specialistStore.reportFromSession({ runId, sessionId: run.sessionId!, action: 'complete',
+            summary: 'Public result\n[debug] hidden\nhttps://example.invalid/private' });
+        specialistStore.resetCacheForTests();
+        const read = await action('read', {}, 'group-a');
+        expect(read.statusCode).toBe(200);
+        expect(read.body).toContain('Public result');
+        expect(read.body).not.toMatch(/redact|secret input|hidden|example.invalid|owner|cidA|sessionId/);
+        const other = start.json().runs[1].id;
+        const pending = specialistStore.reportFromSession({
+            runId: other, sessionId: 'session-' + other, action: 'escalate', reason: 'Check', proposedAction: 'Proceed',
+        }).run.pendingApproval!;
+        expect((await action('stop', {}, 'group-b')).statusCode).toBe(403);
+        expect((await action('stop', {}, 'group-a')).statusCode).toBe(200);
+        expect(registerDingtalkGroupReceipt).not.toHaveBeenCalled();
+        for (const name of ['create', 'interrupt', 'stop']) {
+            expect(onAudit).toHaveBeenCalledWith(null, 'collabRoom.' + name,
+                expect.objectContaining({ roomId, source: 'dingtalk_group' }));
+            expect(onAudit).not.toHaveBeenCalledWith('owner', 'collabRoom.' + name, expect.objectContaining({ roomId }));
+        }
+        expect(onApprovalResolved).toHaveBeenCalledWith(expect.objectContaining({
+            runId: other, approvalId: pending.id, actorId: null, actorDisplayName: '钉钉群聊',
+        }));
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.getRun(other)).toMatchObject({
+            status: 'cancelled', approvalHistory: [{ decision: 'rejected', resolvedByAccountId: null, resolvedByName: '钉钉群聊' }],
+        });
+        specialistStore.updateSpecialist(members[1], { enabled: false });
+        expect((await action('read', {}, 'group-a')).statusCode).toBe(403);
+        expect((await post({ action: 'list' }, 'group-a')).json().result).toEqual([]);
+    });
+
+    it('cancels a stale unbound group run on a late report without accepting its result', async () => {
+        for (const id of members) specialistStore.updateSpecialist(id, {
+            audience: { mode: 'all', accountIds: [], deptIds: [], excludeAccountIds: [] },
+        });
+        const created = await post({ action: 'create', title: 'Group meeting', members }, 'group-a');
+        roomId = created.json().result.roomId;
+        const start = await action('interrupt', { text: 'Start' }, 'group-a');
+        const runId = start.json().runs[0].id;
+        // Simulate a recovered ledger where a generation advanced before the old run was cancelled.
+        const file = join(dir, 'staff.json');
+        const state = JSON.parse(readFileSync(file, 'utf8'));
+        state.rooms.find((r: { id: string }) => r.id === roomId).roomEpoch++;
+        writeFileSync(file, JSON.stringify(state));
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.roomBinding(runId)?.expired).toBe(true);
+        specialistStore.reportFromSession({
+            runId, sessionId: 'session-' + runId, action: 'complete', summary: 'obsolete',
+        });
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.getRun(runId)).toMatchObject({
+            status: 'cancelled', triggeredByAccountId: null, error: '协同指令已过期', summary: null,
+        });
+    });
+
     it('derives relay identity and hops from a live scoped run and frames messages', async () => {
         expect((await action('read', {}, 'stranger')).statusCode).toBe(403);
         const { runs, result } = (await action('interrupt', { text: 'Start' })).json();

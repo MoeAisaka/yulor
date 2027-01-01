@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { AccessError } from '../access/policy';
+import { BOT_GROUP_ID_RE } from '../access/dingtalk/config';
+import { isGroupPublicSpecialist } from '../specialists/groupAccess';
+import { cleanGroupSummary } from '../specialists/groupReceipt';
 import { frameUntrustedSpecialistInput } from '../specialists/inputFrame';
 import { SPECIALIST_ID_RE, SPECIALIST_RUN_ID_RE, type DigitalSpecialist, type SpecialistRun } from '../specialists/types';
 import type { SpecialistActor } from '../specialists/routes';
@@ -18,7 +21,7 @@ const message = z.object({
 });
 export const MAX_ROOMS = 200;
 export const roomsSchema = z.array(z.object({
-    id: roomId, owner: z.string().min(1), title, members, roomEpoch: epoch, stopped: z.boolean(),
+    id: roomId, owner: z.string().min(1), groupConversationId: z.string().regex(BOT_GROUP_ID_RE).optional(), title, members, roomEpoch: epoch, stopped: z.boolean(),
     runs: z.array(z.object({ id: z.string().regex(SPECIALIST_RUN_ID_RE), epoch })),
     messages: z.array(message).max(64),
 })).max(MAX_ROOMS);
@@ -47,13 +50,18 @@ const deny = (): never => { throw new AccessError(403, 'room_forbidden', '无权
 const stale = (): never => { throw new AccessError(409, 'room_expired', '房间已停止或此轮协作已过期'); };
 const active = (r: SpecialistRun) => ['running', 'queued', 'needs_approval'].includes(r.status);
 const summary = (room: Room) => ({
-    roomId: room.id, title: room.title, members: room.members, roomEpoch: room.roomEpoch, stopped: room.stopped,
+    roomId: room.id, title: room.groupConversationId ? cleanGroupSummary(room.title) : room.title, members: room.members, roomEpoch: room.roomEpoch, stopped: room.stopped,
 });
 
 /** All bindings and epochs come from the same draft as the run ledger. No I/O until it commits. */
 export function applyRoomCommand(draft: Draft, actor: SpecialistActor, input: Command, visible: (s: DigitalSpecialist) => boolean) {
     const { rooms, specialists, runs } = draft;
     const service = actor.specialistService;
+    const group = actor.groupDispatch?.target.conversationId;
+    if (actor.groupSessionId && !group) return deny();
+    const ownsRoom = (room: Room) => room.owner === actor.id && room.groupConversationId === group;
+    const stillPublic = (room: Room) => !room.groupConversationId || room.members.every(id =>
+        specialists.some(spec => spec.id === id && isGroupPublicSpecialist(spec)));
     const queued: Job[] = [];
     const cancelled: SpecialistRun[] = [];
     const validate = (ids: string[]) => {
@@ -64,27 +72,28 @@ export function applyRoomCommand(draft: Draft, actor: SpecialistActor, input: Co
         }
     };
     if (service && input.action !== 'read' && input.action !== 'send') return deny();
-    if (input.action === 'list') return { result: rooms.filter(r => r.owner === actor.id).map(summary), queued, cancelled };
+    if (input.action === 'list') return { result: rooms.filter(r => ownsRoom(r) && stillPublic(r)).map(summary), queued, cancelled };
     if (input.action === 'create') {
         validate(input.members);
         if (rooms.length >= MAX_ROOMS) {
             const closed = rooms.findIndex(r => r.stopped);
             if (closed >= 0) rooms.splice(closed, 1);
         }
-        if (rooms.length >= MAX_ROOMS || rooms.filter(r => r.owner === actor.id && !r.stopped).length >= 10)
+        if (rooms.length >= MAX_ROOMS || rooms.filter(r => ownsRoom(r) && !r.stopped).length >= 10)
             throw new AccessError(429, 'room_limit', '协同房间数量已达上限');
-        const room: Room = { id: 'cr_' + key(), owner: actor.id, title: input.title, members: input.members,
+        const room: Room = { id: 'cr_' + key(), owner: actor.id, ...(group ? { groupConversationId: group } : {}), title: input.title, members: input.members,
             roomEpoch: 1, stopped: false, runs: [], messages: [] };
         rooms.push(room);
         return { result: summary(room), queued, cancelled };
     }
     const room = rooms.find(r => r.id === input.roomId);
-    if (!room || (!service && room.owner !== actor.id)) return deny();
+    if (!room || (!service && !ownsRoom(room)) || !stillPublic(room)) return deny();
     const scoped = actor.specialistScope;
     let sender: string | null = null;
     if (service) {
         const own = runs.find(r => r.id === actor.specialistRunId);
         if (!own || !scoped || scoped.specialistChildWorker || scoped.confidential || scoped.quickAsk || scoped.botMode
+            || own.dingtalkGroupReplyTarget?.conversationId !== room.groupConversationId
             || !own.sessionId || own.sessionId !== actor.scopedSessionId || own.specialistId !== scoped.specialistId
             || !room.members.includes(own.specialistId) || !room.runs.some(b => b.id === own.id)
             || !specialists.some(s => s.id === own.specialistId && s.enabled && s.serviceAccountId === actor.id)) return deny();
@@ -114,11 +123,14 @@ export function applyRoomCommand(draft: Draft, actor: SpecialistActor, input: Co
         return { result: { ...summary(room), cancelled: cancelled.length }, queued, cancelled };
     }
     if (input.action === 'read') {
-        const messages = room.messages.filter(m => !sender || !m.to || m.to === sender || m.from === sender)
+        // Never relay orders, peer messages, progress, errors or raw execution metadata to a group.
+        const messages = group ? [] : room.messages.filter(m => !sender || !m.to || m.to === sender || m.from === sender)
             .map(({ text, path, ...m }) => ({ ...m, hop: path.length, data: frameUntrustedSpecialistInput(text, 'room') }));
         const outputs = room.runs.filter(b => b.epoch === room.roomEpoch).flatMap(b => {
             const r = runs.find(r => r.id === b.id);
-            if (!r) return [];
+            if (!r || r.dingtalkGroupReplyTarget?.conversationId !== room.groupConversationId) return [];
+            if (group) return [{ runId: r.id, specialistId: r.specialistId, status: r.status,
+                data: cleanGroupSummary(r.summary ?? '') }];
             return [{ runId: r.id, specialistId: r.specialistId, status: r.status,
                 ...(!service && { data: frameUntrustedSpecialistInput(r.summary || r.error || r.progressNote || '', 'room-result') }) }];
         });

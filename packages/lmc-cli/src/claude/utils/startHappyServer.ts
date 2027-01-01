@@ -9,6 +9,7 @@ import { fetchMarketplaceRuntimeBundle } from '@/modules/marketplace/marketplace
  */
 
 import axios from 'axios';
+import { GROUP_OUTPUT_NAME } from '@/modules/yulor/groupActions';
 import { runCollabRoom } from '@/modules/yulor/collabRoom';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { renderTranscript, type TranscriptEntry } from '@/utils/sessionTranscript';
@@ -39,7 +40,7 @@ import { logger } from "@/ui/logger";
 import { ApiSessionClient, hubTitleFixed } from "@/api/apiSession";
 import { AGENT_MAIL_MAX_HOPS, type AgentMailClient, type DirectoryEntry } from "@/modules/agentMail/agentMail";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { groupPublishTool, FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
+import { isLocalPublicationRequest, groupPublishTool, FILE_PUBLISH_TOOL, FILE_SHARE_TOOL, fileDeliveryResult } from '@/modules/common/fileDelivery';
 import { normalizeAutoSessionTitle } from '@/modules/common/sessionAutoTitle';
 import type { ShareFileInput } from '@/modules/common/fileShares';
 import type { FilePublication } from '@/modules/common/filePublications';
@@ -134,7 +135,6 @@ export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string
     'manage_feedback',
     'manage_shop_workshop',
     'team_liaison',
-    'collab_room',
     'executive_intel_search',
     // Admin governance, extension management, outbound notification/sharing and review-queue writes:
     // a group-bot session may be hosted under an admin account, but it acts for the whole chat.
@@ -309,6 +309,10 @@ export function createMcpServer(
     });
     if (publishFile && offered('publish_file')) mcp.registerTool('publish_file', groupBot ? groupPublishTool(yulor?.sessionId) : FILE_PUBLISH_TOOL, async (args) => {
         try {
+            if (specialistSession && readSpecialistBirthFromEnv()?.permissionMode === 'read-only'
+                && !isLocalPublicationRequest(args)) {
+                throw new Error('Read-only specialists can only publish local deliverables.');
+            }
             if (groupBot && (!yulor?.sessionId || ('device_alias' in args && args.device_alias)
                 || (!args.job_id && !groupOutputFile(yulor.sessionId, args.path, actorOptions?.outputRoot)))) {
                 throw new Error('Group delivery requires a generated file under outputs/<session-id>/.');
@@ -626,11 +630,11 @@ export function createMcpServer(
                 }
                 return wrapYulor(() => runTeamLiaison(yulor, args as any))();
             });
-            if (offered('collab_room')) mcp.registerTool('collab_room', YULOR_PLATFORM_TOOL_DEFS.collab_room, async args => {
-                if (isCallerIsolated()) return { content: [{ type: 'text', text: 'Isolated sessions cannot join project rooms.' }], isError: true };
-                return wrapYulor(() => runCollabRoom(yulor, args))();
-            });
             const scopedPort = groupBot ? { ...yulor, isGroupBot: true } : yulor;
+            if (offered('collab_room')) mcp.registerTool('collab_room', groupBot ? GROUP_TOOL_DEFS.collab_room : YULOR_PLATFORM_TOOL_DEFS.collab_room, async args => {
+                if (isCallerIsolated()) return { content: [{ type: 'text', text: 'Isolated sessions cannot join project rooms.' }], isError: true };
+                return wrapYulor(() => runCollabRoom(scopedPort, args))();
+            });
             if (offered('team_specialist')) mcp.registerTool('team_specialist', groupBot ? GROUP_TOOL_DEFS.team_specialist : YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
                 if (isCallerIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
@@ -772,7 +776,7 @@ export function groupOutputFile(sessionId: string, path?: string, cwd = process.
         const root = resolve(realpathSync(cwd), 'outputs', sessionId);
         const full = resolve(realpathSync(cwd), path);
         const leaf = relative(root, full);
-        if (!/^[\p{L}\p{N}_ -][\p{L}\p{N}_. -]{0,180}\.(?:xlsx|pdf|docx|csv|png|jpe?g)$/iu.test(leaf)
+        if (!GROUP_OUTPUT_NAME.test(leaf)
             || realpathSync(full) !== full) return false;
         const info = lstatSync(full);
         return info.isFile() && info.nlink === 1;

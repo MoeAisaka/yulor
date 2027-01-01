@@ -1,3 +1,4 @@
+import { canReplaceConversation, ConversationUnavailable, unchangedTranscript } from '@/modules/common/missingConversation';
 import { EnhancedMode } from "./loop";
 import { claudeChromeChoice } from '@/runtime/computerUse';
 import { query, type CanCallToolOptions, type QueryOptions, type SDKMessage, type SDKSystemMessage, AbortError, SDKUserMessage } from '@/claude/sdk'
@@ -64,7 +65,10 @@ export async function applyMarketplaceDeltaToClaudeMessage(
     return nextBlocks;
 }
 
-export async function claudeRemote(opts: {
+type RemoteOptions = {
+    metadata?: unknown;
+    migratedSessionId?: string;
+    discardMissingSession?: (id: string) => Promise<boolean>;
 
     // Fixed parameters
     sessionId: string | null,
@@ -109,40 +113,36 @@ export async function claudeRemote(opts: {
     onSDKMetadata?: (metadata: { tools?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[]; skills?: string[] }) => void,
     /** Per-turn plan rate-limit delta; the launcher merges it into agent state. */
     onUsageLimits?: (patch: UsageLimitsPatch) => void
-}) {
+};
 
-    // Check if session is valid
-    let startFrom = opts.sessionId;
-    if (opts.sessionId && !claudeCheckSession(opts.sessionId, opts.path)) {
-        if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) throw new Error('Claude 恢复记录不可用，已拒绝创建替代会话');
-        startFrom = null;
+function missingClaudeSession(error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return /\b(?:no conversation found with session id|no (?:conversation|session) found for|(?:session|conversation)(?: with id)?(?: [a-z0-9_-]+)? (?:not found|does not exist)|could not find (?:session|conversation))\b/i.test(reason);
+}
+
+export class ClaudeContextResetRequired extends ConversationUnavailable {
+    constructor(readonly resumeId: string, beforeInput: boolean) {
+        super('Claude');
+        this.message = 'Claude 无法恢复原会话，原始记录缺失或不可用。'
+            + (beforeInput ? '已暂停发送排队消息。' : '已停止自动重试，请先核对本轮执行结果。')
+            + '请发送 /clear 清理上下文，或新建会话，然后重新发送需要处理的消息。';
     }
-    
-    // Extract --resume from claudeArgs if present (for first spawn)
-    if (!startFrom && opts.claudeArgs) {
-        for (let i = 0; i < opts.claudeArgs.length; i++) {
-            if (opts.claudeArgs[i] === '--resume') {
-                // Check if next arg exists and looks like a session ID
-                if (i + 1 < opts.claudeArgs.length) {
-                    const nextArg = opts.claudeArgs[i + 1];
-                    // If next arg doesn't start with dash and contains dashes, it's likely a UUID
-                    if (!nextArg.startsWith('-') && nextArg.includes('-')) {
-                        startFrom = nextArg;
-                        logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
-                        break;
-                    } else {
-                        // Just --resume without UUID - SDK doesn't support this
-                        logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
-                        break;
-                    }
-                } else {
-                    // --resume at end of args - SDK doesn't support this
-                    logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
-                    break;
-                }
-            }
+}
+
+export async function claudeRemote(opts: RemoteOptions) {
+    // Resolve both sources once, before validation. A failed record must never
+    // re-enter via --resume when the replacement query starts.
+    const index = opts.claudeArgs?.indexOf('--resume') ?? -1;
+    const arg = index >= 0 ? opts.claudeArgs?.[index + 1] : null;
+    let startFrom = opts.sessionId ?? (arg && !arg.startsWith('-') && arg.includes('-') ? arg : null);
+    const checkReplacement = (id: string, beforeInput: boolean) => {
+        if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {
+            throw new Error('Claude 恢复记录不可用，已拒绝创建替代会话');
         }
-    }
+        if (!canReplaceConversation(id, opts.migratedSessionId, opts.metadata, getSharedRuntime()?.metadata)) {
+            throw new ClaudeContextResetRequired(id, beforeInput);
+        }
+    };
 
     // Set environment variables for Claude Code SDK
     if (opts.claudeEnvVars) {
@@ -156,7 +156,9 @@ export async function claudeRemote(opts: {
     // unknown option to older binaries, so only the environment is used.
     process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG ??= '1';
 
-    // Get initial message
+    // nextMessage releases queue receipts, starts missions and saves attachments.
+    // Check before those side effects, and again after a potentially long wait.
+    if (startFrom && !claudeCheckSession(startFrom, opts.path)) checkReplacement(startFrom, true);
     const initial = await opts.nextMessage();
     if (!initial) { // No initial message - exit
         return;
@@ -180,9 +182,41 @@ export async function claudeRemote(opts: {
         return;
     }
 
+    const discard = async (id: string, replaySafe: boolean) => {
+        checkReplacement(id, false);
+        if (!replaySafe || opts.signal?.aborted || !await opts.discardMissingSession?.(id) || opts.signal?.aborted) {
+            throw new ConversationUnavailable('Claude');
+        }
+        opts.onCompletionEvent?.('原 Claude 会话记录已失效，将在新会话中继续本次请求。');
+    };
+    if (startFrom && !claudeCheckSession(startFrom, opts.path)) {
+        await discard(startFrom, true);
+        startFrom = null;
+    }
+    const unchanged = unchangedTranscript(startFrom ? join(getProjectPath(opts.path), startFrom + '.jsonl') : null);
+    const attempt: { active: boolean; content?: MessageParam['content'] } = { active: false };
+    try {
+        await runQuery(opts, initial, startFrom, specialCommand.type === 'compact', attempt);
+    } catch (error) {
+        if (error instanceof AbortError || !missingClaudeSession(error)) throw error;
+        if (!startFrom) throw new ConversationUnavailable('Claude');
+        await discard(startFrom, !attempt.active && unchanged() && specialCommand.type !== 'compact');
+        // Reuse the exact prepared input. No second dequeue, attachment save,
+        // goal creation or marketplace delta consumption.
+        try {
+            await runQuery(opts, initial, null, false, attempt);
+        } catch (retryError) {
+            if (missingClaudeSession(retryError)) throw new ConversationUnavailable('Claude');
+            throw retryError;
+        }
+    }
+}
+
+async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<ReturnType<RemoteOptions['nextMessage']>>>,
+    startFrom: string | null, compact: boolean, attempt: { active: boolean; content?: MessageParam['content'] }) {
     // Handle /compact command
     let isCompactCommand = false;
-    if (specialCommand.type === 'compact') {
+    if (compact) {
         logger.debug('[claudeRemote] /compact command detected - will process as normal but with compaction behavior');
         isCompactCommand = true;
         if (opts.onCompletionEvent) {
@@ -237,6 +271,7 @@ export async function claudeRemote(opts: {
             : initial.mode.disallowedTools,
         effort: initial.mode.effort,
         canCallTool: async (toolName: string, input: unknown, options: CanCallToolOptions) => {
+            attempt.active = true;
             // A headless read-only specialist cannot answer an interactive permission card.
             if (specialistBirth?.permissionMode === 'read-only') {
                 const args = (input ?? {}) as Record<string, unknown>;
@@ -312,10 +347,8 @@ export async function claudeRemote(opts: {
     if (initial.mode.fastMode !== undefined) {
         await applyFastMode(initial.mode.fastMode);
     }
-    const preparedInitial = await prepare(initial);
-    const initialContent = await applyMarketplaceDeltaToClaudeMessage(preparedInitial.message, opts.checkMarketplaceDelta, {
-        isRoutineTurn: Boolean(initial.isRoutineTurn),
-    });
+    const initialContent = attempt.content ??= await applyMarketplaceDeltaToClaudeMessage((await prepare(initial)).message,
+        opts.checkMarketplaceDelta, { isRoutineTurn: Boolean(initial.isRoutineTurn) });
     messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: initialContent } });
 
     // Expose query control methods to permission handler
@@ -439,6 +472,14 @@ export async function claudeRemote(opts: {
         for await (const message of response) {
             logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
 
+            if (message.type === 'result' && (message.is_error || message.subtype?.startsWith('error_'))) {
+                const failure = [
+                    'errors' in message && Array.isArray(message.errors) ? message.errors.join(' ') : '',
+                    'result' in message ? message.result : '',
+                ].join(' ');
+                if (missingClaudeSession(failure)) throw new Error(failure);
+            }
+            if (message.type !== 'rate_limit_event') attempt.active = true;
             // Handle messages. During /compact, Claude emits the generated
             // summary as a normal assistant text message before the result.
             // Mark it so downstream UI/protocol mapping can treat it as
@@ -483,7 +524,7 @@ export async function claudeRemote(opts: {
                         // launch is visible in the app rather than a silent
                         // "dead instance".
                         logger.debug(`[claudeRemote] WARNING: session transcript ${systemInit.session_id} never appeared after 30s`);
-                        opts.onCompletionEvent?.('⚠️ Claude session did not produce a transcript — the agent may be unresponsive. Try sending your message again.');
+                        opts.onCompletionEvent?.('Claude 暂未保存会话记录，请先核对本轮结果再决定是否重试。');
                     }
                     opts.onSessionFound(systemInit.session_id);
                 }
@@ -572,6 +613,7 @@ export async function claudeRemote(opts: {
             throw e;
         }
     } finally {
+        messages.end();
         usageStopped = true;
         if (usageTimer) clearInterval(usageTimer);
         updateThinking(false);

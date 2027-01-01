@@ -129,7 +129,7 @@ describe('TeamUserAnalyticsSection member remark display', () => {
             users: [
                 makeUserRow({
                     accountId: 'u-measured',
-                    username: 'Yukina',
+                    username: 'Sample',
                     memory: { activeSessions: 2, liveMemoryBytes: Math.round(1.69 * 1024 * 1024 * 1024), peakMemoryBytes: Math.round(1.78 * 1024 * 1024 * 1024) },
                     traffic: {
                         aiUpBytes: 15 * 1024 * 1024,

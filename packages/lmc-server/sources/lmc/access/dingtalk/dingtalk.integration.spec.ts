@@ -103,8 +103,13 @@ describe.skipIf(!enabled)('DingTalk sign-in against a real database', () => {
         expect((await inject({ method: 'GET', url: '/v1/lmc/dingtalk/me', headers: { authorization: 'Bearer ' + token } })).statusCode).toBe(404);
         const me = await inject({ method: 'GET', url: '/v1/lmc/accounts/me', headers: { authorization: 'Bearer ' + token } });
         expect(me.statusCode).toBe(200);
-        expect(me.body).not.toContain('dingtalk');
-        expect(Object.keys(me.json().capabilities)).toEqual(['version', 'fileSharing', 'sessionSharing', 'sharedExecution', 'deviceSharing', 'modelIdentity']);
+        // Bot access policy exists independently of whether DingTalk sign-in is configured.
+        const { capabilities } = me.json();
+        expect(Object.keys(capabilities)).toEqual(expect.arrayContaining([
+            'version', 'fileSharing', 'sessionSharing', 'sharedExecution', 'deviceSharing', 'modelIdentity',
+        ]));
+        expect(Object.keys(capabilities).filter(key => /^dingtalk/i.test(key))).toEqual([]);
+        expect(me.body.replaceAll('"dingtalkBotAccess":', '')).not.toContain('dingtalk');
     });
 
     it('admin switches it on; secret is sealed and never echoed', async () => {

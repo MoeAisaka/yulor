@@ -27,9 +27,12 @@ import {
     AI_PERSONALIZATION_END,
     MARKETPLACE_CATALOG_BEGIN,
     MARKETPLACE_CATALOG_END,
+    sanitizePromptText,
     PINNED_CONTEXTS_BEGIN,
     PINNED_CONTEXTS_END,
 } from './marketplaceMarkers';
+import { activeSpecialistRoster, EMPTY_SPECIALIST_ROSTER, renderActiveSpecialistRoster, type MarketplaceActiveSpecialistDigestItem } from './specialistRoster';
+export type { MarketplaceActiveSpecialistDigestItem } from './specialistRoster';
 export {
     AI_PERSONALIZATION_BEGIN,
     AI_PERSONALIZATION_END,
@@ -167,7 +170,7 @@ const GROUP_SAFE_EXCLUDED_MCP_SERVERS = new Set([
 ]);
 
 /**
- * The only Nowledge Mem tools a group-chat session may use, and only on the shared company Space.
+ * Base read tools shared across restricted routes. Group-only extensions live in groupMemoryReads.
  * Enforced twice: by the host proxy on every request, and by the Antigravity permission check.
  */
 export const GROUP_SAFE_NMEM_READONLY_TOOLS: ReadonlySet<string> = new Set([
@@ -350,14 +353,6 @@ export interface RuntimeAiPersonalization {
     occupation?: string;
     customInstructions?: string;
     updatedAt?: number | null;
-}
-
-export interface MarketplaceActiveSpecialistDigestItem {
-    isHrSpecialist?: boolean;
-    id: string;
-    name: string;
-    role: string;
-    duty: string;
 }
 
 export interface MarketplaceRuntimeBundle {
@@ -737,35 +732,6 @@ export function materializeAgyPinnedContextPlugin(
     return { pluginDir: pluginReal, ruleFiles: written, skillFiles: writtenSkills };
 }
 
-/**
- * Escapes HTML comment openers and system-wrapper tags inside user-authored or catalog-provided
- * text using a fixed-point loop so nested inputs (e.g. `<!<!----`) can never reassemble a
- * managed Markdown fence (`<!-- YULOR-... -->`) or `<happy-system>` / `<yulor-system>` tag,
- * while preserving normal Markdown/Mermaid arrows (`A --> B`).
- */
-function sanitizePromptText(
-    raw: string | null | undefined,
-    opts: { singleLine?: boolean; stripBackticks?: boolean } = {},
-): string {
-    let text = String(raw ?? '');
-    let prev = '';
-    let guard = 0;
-    while (text !== prev && guard < 8) {
-        prev = text;
-        guard += 1;
-        text = text
-            .replace(/<!--/g, '&lt;!--')
-            .replace(/<(\/?(?:happy-system|yulor-system)\b)/gi, '&lt;$1');
-    }
-    if (opts.stripBackticks) {
-        text = text.replace(/`/g, '\'');
-    }
-    if (opts.singleLine) {
-        text = text.replace(/\s+/g, ' ');
-    }
-    return text.trim();
-}
-
 function escapeMarkdownTableCell(raw: string | null | undefined, maxLen = 280): string {
     return sanitizePromptText(raw, { singleLine: true, stripBackticks: true })
         .replace(/\|/g, '\\|')
@@ -936,12 +902,9 @@ export function renderMarketplaceCatalogPromptBlock(
     opts: { maxAvailableItems?: number; actorRole?: 'admin' | 'member'; actorUsername?: string } = {},
 ): string {
     const digest = Array.isArray(bundle?.catalogDigest) ? bundle.catalogDigest : [];
-    const activeSpecialists = Array.isArray(bundle?.activeSpecialistsDigest)
-        ? bundle.activeSpecialistsDigest
-            .filter((s) => Boolean(s && typeof s.id === 'string' && s.id.trim() && typeof s.name === 'string' && s.name.trim()))
-            .slice(0, 16)
-        : [];
-    if (digest.length === 0 && activeSpecialists.length === 0) return '';
+    const activeSpecialists = activeSpecialistRoster(bundle);
+    if (!digest.length && !activeSpecialists.length) return '';
+    const rosterBlock = activeSpecialists.length ? renderActiveSpecialistRoster(activeSpecialists) : '';
     // A group, quick-ask, confidential, or specialist session with shared company memory is told about it in the managed rules block instead.
     const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
         || bundle.builtinRequiredMcps.includes('nowledge-mem')
@@ -952,7 +915,6 @@ export function renderMarketplaceCatalogPromptBlock(
 
     const enabledItems = digest.filter((item) => item.enabled);
     const availableItems = digest.filter((item) => !item.enabled);
-    if (enabledItems.length === 0 && availableItems.length === 0 && activeSpecialists.length === 0) return '';
 
     const maxAvailable = Math.max(10, Math.min(80, opts.maxAvailableItems ?? 50));
     const safeUsername = opts.actorUsername
@@ -969,13 +931,14 @@ export function renderMarketplaceCatalogPromptBlock(
             : [];
     const lines: string[] = [
         MARKETPLACE_CATALOG_BEGIN,
+        ...(rosterBlock ? [rosterBlock, ''] : []),
         '## Yulor Platform Features & Capability Marketplace (Agent-Assisted Setup)',
         'Automatically make full use of Yulor\'s native platform features whenever they improve the user\'s workflow, and briefly explain what each Yulor feature does when introducing it so users naturally discover Yulor:',
         ...roleBanner,
         '- **Agent-Assisted Capability Setup (`list_marketplace` / `manage_extensions` / `run_workflow`)**: Covers MCPs, Skills, Workflows, and Pinned Contexts (`kind: "context"`). Call `list_marketplace` anytime you need the real-time live catalog. When a task clearly benefits from 1–3 items under **Available to Enable**, emit an inline recommendation card using a fenced `yulor-recommend` JSON block (`{"items":[{"id":"<itemId>","reason":"concise 1-line benefit for the current task"}]}`) so the user can inspect full details and click one-tap Enable directly inside the chat (never emit for already-enabled items, never invent IDs outside the catalog, and never emit in read-only group chats or DingTalk direct-message replies — in DingTalk chats, offer the item in concise plain text and enable it via `manage_extensions` once confirmed). Mention estimated token cost for Pinned Contexts. Once the user confirms in chat or asks you to enable/configure an item directly, call `manage_extensions` (and use `manage_extensions(action="probe")` to diagnose HTTP/SSE MCP connectivity, auth, or config issues in place). Personalization, Pinned Contexts, Skills, and Workflows hot-sync automatically on the very next turn with zero restart; MCP server changes auto-reload silently at the next idle turn boundary (manual fallback: **会话右上角 ··· → 刷新会话配置** / "··· → Refresh session configuration").',
-        '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: For complex multi-module tasks, parallel investigation/implementation, or independent cross-model code review, **proactively recommend a Hub Session + Worker Units** (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar); users can monitor live/sleeping workers and scheduled routines in the top-header **Hub Orchestration Capsule** (顶栏执行节点编排胶囊) without covering chat text.',
+        '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: When no on-duty specialist matches, the match is disabled/offline, or independent worktree packages require parallel workers, use a Hub Session + Worker Units (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar); users can monitor live/sleeping workers and scheduled routines in the top-header **Hub Orchestration Capsule** (顶栏执行节点编排胶囊) without covering chat text.',
         '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: When the user needs local installs, Docker, or custom environments without polluting the shared host, offer `manage_lan_ssh` (`get_setup_command` -> `test_and_save`) to bind one or multiple personal PCs by alias, then offer optional one-click `manage_lan_ssh(action="install_companion", alias=...)` (zero AI credentials on client PC, zero reverse-proxy) for native file/edit/search/git/exec, whitelisted localhost HTTP calls (`local_http_request`), localhost preview, and background desktop/browser ops via `lan_companion`.',
-        `- **Native Yulor Tools & Platform Shortcuts**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports \`device_alias\` on personal PCs); inspect cross-host transcripts via \`read_session_transcript\`; render charts/dashboards via \`lmc-ui\` HTML blocks; automate web logins/2FA via \`yulor-browser\` + \`request_browser_handoff\`; propose unattended multi-hour runs via \`manage_missions\` / in-chat Autopilot (attach a concise cyber-employee persona via \`agent_name\` / \`agent_role\` / \`agent_icon\` when clear); schedule durable checks via \`manage_routines\` (defaults to \`executionMode: "isolated"\` auto-sleeping workers reporting concise summaries back to the Hub; attach \`agent_name\` / \`agent_role\` / \`agent_icon\` so automated electronic staff appear clearly in the left Automation hover glance & Automation Hub) + \`send_notification\`; submit/browse product feedback & community posts via \`manage_feedback\`; create/version/rollback Points Shop cosmetics (20% royalties) via \`manage_shop_workshop\`; connect to colleagues' open work AIs via \`team_liaison\` (auto read-only Q&A on open work, owner-confirmed coordination in Automation Hub -> **AI 互联**, surfaced live on the top-bar collaboration avatar stack); discover & dispatch tasks to team Digital Specialists or inspect public run deliverables via \`team_specialist\` (and when running as a specialist, report progress/deliverables or call \`request_approval\` before risky actions); for admins & granted executives, search across all 8 team sources (incl. live Digital Specialists, built-in Resource Center \`resources\` & \`member_sessions\`) via \`executive_intel_search\`; search/read visible reports in Yulor's built-in Resource Center (\`/resources\`) via \`resource_hub_sync(action="search" | "read")\` first to reuse existing team deliverables, and use \`resource_hub_sync(action="auto_sync_html", stage="final")\` strictly for opted-in finalized HTML reports${memoryEnabled ? '; store/recall cross-session memory via `memory_search` / `memory_add`' : ''}; keep titles crisp with \`change_title\`; check quotas/machines via \`get_quota_status\` / \`list_machines\`. Guide users to current Web shortcuts when helpful: left **64px collapsible nav rail** (embedded tilted session thumbnails with hover deck, **资源中心** \`/resources\` for all members with daily stream / cover wall / topic timelines / sandboxed reader / one-tap Ask AI, **自动化中心** with quick-glance active electronic-employee hover popover merging **运行总览**/Missions/Routines/Reviews/**AI 互联**/**数字专员**, **消息盒子** above avatar, **Yulor 决策台** \`/briefings\` for admins & granted executives with embedded Executive Command Deck **核心看板 / 待您过目**, 8-source cross-team search, knowledge crystals, live Specialists and **退出阅览**), **发布到资源中心 / 更新到资源中心** on reply bubbles & HTML file cards (supporting background, conclusion, executive submission, automatic dedupe, revision-conflict guard & single-report auto-sync), and **发到钉钉** under every reply bubble (or text-selection bar) to forward formatted replies & external-network-readable DingTalk files/images directly to colleagues or bot groups.`,
+        `- **Native Yulor Tools & Platform Shortcuts**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports \`device_alias\` on personal PCs); inspect cross-host transcripts via \`read_session_transcript\`; render charts/dashboards via \`lmc-ui\` HTML blocks; automate web logins/2FA via \`yulor-browser\` + \`request_browser_handoff\`; propose unattended multi-hour runs via \`manage_missions\` / in-chat Autopilot (attach a concise cyber-employee persona via \`agent_name\` / \`agent_role\` / \`agent_icon\` when clear); schedule durable checks via \`manage_routines\` (defaults to \`executionMode: "isolated"\` auto-sleeping workers reporting concise summaries back to the Hub; attach \`agent_name\` / \`agent_role\` / \`agent_icon\` so automated electronic staff appear clearly in the left Automation hover glance & Automation Hub) + \`send_notification\`; submit/browse product feedback & community posts via \`manage_feedback\`; create/version/rollback Points Shop cosmetics (20% royalties) via \`manage_shop_workshop\`; connect to colleagues' open work AIs via \`team_liaison\` (auto read-only Q&A on open work, owner-confirmed coordination in Automation Hub -> **AI 互联**, surfaced live on the top-bar collaboration avatar stack); discover & dispatch tasks to team Digital Specialists or inspect public run deliverables via \`team_specialist\` (and when running as a specialist, complete authorized work with report_complete and reserve request_approval for unauthorized irreversible production damage, fund movements or out-of-scope external sharing); for admins & granted executives, search across all 8 team sources (incl. live Digital Specialists, built-in Resource Center \`resources\` & \`member_sessions\`) via \`executive_intel_search\`; search/read visible reports in Yulor's built-in Resource Center (\`/resources\`) via \`resource_hub_sync(action="search" | "read")\` first to reuse existing team deliverables, and use \`resource_hub_sync(action="auto_sync_html", stage="final")\` strictly for opted-in finalized HTML reports${memoryEnabled ? '; store/recall cross-session memory via `memory_search` / `memory_add`' : ''}; keep titles crisp with \`change_title\`; check quotas/machines via \`get_quota_status\` / \`list_machines\`. Guide users to current Web shortcuts when helpful: left **64px collapsible nav rail** (embedded tilted session thumbnails with hover deck, **资源中心** \`/resources\` for all members with daily stream / cover wall / topic timelines / sandboxed reader / one-tap Ask AI, **自动化中心** with quick-glance active electronic-employee hover popover merging **运行总览**/Missions/Routines/Reviews/**AI 互联**/**数字专员**, **消息盒子** above avatar, **Yulor 决策台** \`/briefings\` for admins & granted executives with embedded Executive Command Deck **核心看板 / 待您过目**, 8-source cross-team search, knowledge crystals, live Specialists and **退出阅览**), **发布到资源中心 / 更新到资源中心** on reply bubbles & HTML file cards (supporting background, conclusion, executive submission, automatic dedupe, revision-conflict guard & single-report auto-sync), and **发到钉钉** under every reply bubble (or text-selection bar) to forward formatted replies & external-network-readable DingTalk files/images directly to colleagues or bot groups.`,
         ...(memoryEnabled
             ? []
             : ['- **Personal Memory Disabled**: The user has turned off Nowledge Mem (`nmem`) in Settings → Personalization; do not attempt to read or write persistent memory unless they re-enable it.']),
@@ -1003,23 +966,6 @@ export function renderMarketplaceCatalogPromptBlock(
         if (wfs) lines.push(`- **Workflows**: ${wfs}`);
         if (ctxs) lines.push(`- **Pinned Contexts**: ${ctxs}`);
         if (skills) lines.push(`- **Skills**: ${skills}`);
-    }
-
-    if (activeSpecialists.length > 0) {
-        lines.push(
-            '',
-            '### Active Team Digital Specialists (Proactive Delegation via `team_specialist`)',
-            'When a request clearly matches one of the on-duty Digital Specialists below (especially when the specialist holds dedicated domain tools/MCPs or runs a structured inspection/audit), proactively call `team_specialist(action="dispatch", specialist_id="<id>", title="...", prompt="...")` — the dispatched specialist automatically joins this session\'s top-bar collaboration avatar stack:',
-        );
-        for (const sp of activeSpecialists) {
-            const safeName = (sp.isHrSpecialist === true ? '[HR] ' : '') + sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
-            const safeId = sanitizePromptText(sp.id, { singleLine: true, stripBackticks: true }).slice(0, 32);
-            const safeRole = sanitizePromptText(sp.role, { singleLine: true, stripBackticks: true }).slice(0, 48);
-            const safeDuty = sanitizePromptText(sp.duty, { singleLine: true, stripBackticks: true }).slice(0, 120);
-            if (!safeName || !safeId) continue;
-            const roleSuffix = safeRole && safeRole !== safeName ? ` · ${safeRole}` : '';
-            lines.push(`- ${safeName} (\`${safeId}\`${roleSuffix}): ${safeDuty}`);
-        }
     }
 
     if (availableItems.length > 0) {
@@ -1152,17 +1098,7 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
             }))
             .sort((a, b) => a.itemId.localeCompare(b.itemId))
         : [];
-    const activeSpecialists = Array.isArray(bundle.activeSpecialistsDigest)
-        ? [...bundle.activeSpecialistsDigest]
-            .map((sp) => ({
-                id: sp.id,
-                name: sp.name,
-                role: sp.role,
-                duty: sp.duty,
-                ...(sp.isHrSpecialist === true ? { isHrSpecialist: true } : {}),
-            }))
-            .sort((a, b) => a.id.localeCompare(b.id))
-        : [];
+    const activeSpecialists = activeSpecialistRoster(bundle);
     const ai = bundle.aiPersonalization
         ? {
             baseStyle: bundle.aiPersonalization.baseStyle ?? 'default',
@@ -1224,7 +1160,8 @@ export function formatMarketplaceCatalogDeltaNotice(
     if (!nextBundle) return null;
     const prevFp = computeMarketplaceCatalogFingerprint(prevBundle);
     const nextFp = computeMarketplaceCatalogFingerprint(nextBundle);
-    if (!nextFp || prevFp === nextFp) return null;
+    if (prevFp === nextFp) return null;
+    const nextSpecialists = activeSpecialistRoster(nextBundle);
 
     // First successful load after a boot-time fetch miss: emit a concise summary
     // instead of listing the entire pre-existing catalog as newly enabled.
@@ -1235,6 +1172,7 @@ export function formatMarketplaceCatalogDeltaNotice(
         return [
             '[Yulor Capability Marketplace Updated]',
             `- Capability Marketplace catalog synced on disk (${enabledCount} enabled, ${availableCount} available to enable).`,
+            ...(nextSpecialists.length ? [renderActiveSpecialistRoster(nextSpecialists)] : []),
             '- Note: Call `list_marketplace` for full details or `manage_extensions` to enable/probe items.',
         ].join('\n');
     }
@@ -1344,17 +1282,7 @@ export function formatMarketplaceCatalogDeltaNotice(
     const aiChanged = JSON.stringify(normalizeAi(prevBundle?.aiPersonalization))
         !== JSON.stringify(normalizeAi(nextBundle.aiPersonalization));
 
-    const prevSpecialistsSig = JSON.stringify(
-        (prevBundle?.activeSpecialistsDigest ?? [])
-            .map((sp) => [sp.id, sp.name, sp.role, sp.duty, sp.isHrSpecialist ? 'hr' : ''])
-            .sort((a, b) => a[0].localeCompare(b[0])),
-    );
-    const nextSpecialistsSig = JSON.stringify(
-        (nextBundle.activeSpecialistsDigest ?? [])
-            .map((sp) => [sp.id, sp.name, sp.role, sp.duty, sp.isHrSpecialist ? 'hr' : ''])
-            .sort((a, b) => a[0].localeCompare(b[0])),
-    );
-    const specialistsChanged = prevSpecialistsSig !== nextSpecialistsSig;
+    const specialistsChanged = JSON.stringify(activeSpecialistRoster(prevBundle)) !== JSON.stringify(nextSpecialists);
 
     const prevBuiltins = new Set(prevBundle?.builtinRequiredMcps ?? []);
     const nextBuiltins = new Set(nextBundle.builtinRequiredMcps ?? []);
@@ -1369,16 +1297,10 @@ export function formatMarketplaceCatalogDeltaNotice(
     if (removedItems.length > 0) lines.push(`- Removed from catalog: ${formatBoundedDeltaList(removedItems)}`);
     if (metadataChanged.length > 0) lines.push(`- Updated metadata: ${formatBoundedDeltaList(metadataChanged)}`);
     if (specialistsChanged) {
-        const nextSpecialists = nextBundle.activeSpecialistsDigest ?? [];
         if (nextSpecialists.length > 0) {
-            const labels = nextSpecialists.map((sp) => {
-                const safeName = (sp.isHrSpecialist === true ? '[HR] ' : '') + sanitizePromptText(sp.name, { singleLine: true, stripBackticks: true }).slice(0, 48);
-                const safeId = sanitizePromptText(sp.id, { singleLine: true, stripBackticks: true }).slice(0, 32);
-                return `${safeName} (\`${safeId}\`)`;
-            });
-            lines.push(`- Active Team Digital Specialists updated: ${formatBoundedDeltaList(labels)} (use \`team_specialist(action="dispatch", ...)\` to delegate).`);
+            lines.push('- Active Team Digital Specialists updated. This roster replaces the previous list.', renderActiveSpecialistRoster(nextSpecialists));
         } else {
-            lines.push('- Active Team Digital Specialists roster cleared.');
+            lines.push(EMPTY_SPECIALIST_ROSTER);
         }
     }
     if (skillOrWorkflowHotSynced) {
@@ -1475,6 +1397,17 @@ export async function fetchMarketplaceRevisions(
     }
 }
 
+/** A legacy member override has no member credential. Only unshared launches may consult
+ * the owner client; a scoped lease is authoritative even when its token is unavailable. */
+export function sessionMarketplaceToken(
+    lease: { token: string } | null,
+    isolatedAccountId: string | null | undefined,
+    getOwnerToken: () => string | null,
+): string | null {
+    if (lease) return lease.token || null;
+    return isolatedAccountId ? null : getOwnerToken();
+}
+
 export interface MarketplaceCatalogFreshnessTracker {
     /**
      * Checks server Marketplace revisions before a turn (2s anti-burst throttle, 800ms timeout, fail-open).
@@ -1484,8 +1417,30 @@ export interface MarketplaceCatalogFreshnessTracker {
      * when `allowPromptNotice !== false`.
      */
     checkForTurnDelta: (opts?: { allowPromptNotice?: boolean }) => Promise<string | null>;
+    /** Public dispatch data for interactive provider hooks with their own delivery baseline. */
+    readSpecialistRoster: () => Promise<string | null>;
     /** Advances the tracker baseline after an external recovery fetch so no duplicate notice fires. */
     syncKnownBundle: (bundle: MarketplaceRuntimeBundle | null) => void;
+}
+
+/** Re-check at the actual user turn, even when a runner prefetched its first catalog long ago. */
+export async function resolveMarketplaceTurnPrompt(
+    tracker: MarketplaceCatalogFreshnessTracker | null,
+    slashCommand: boolean,
+    catalogAlreadySent: boolean,
+    currentOwnerCatalog: () => string,
+    restoreOwnerRoster = false,
+): Promise<{ prompt: string | null; sentFullCatalog: boolean }> {
+    const delta = await tracker?.checkForTurnDelta({ allowPromptNotice: !slashCommand });
+    if (slashCommand) return { prompt: null, sentFullCatalog: false };
+    if (!catalogAlreadySent) {
+        const full = currentOwnerCatalog();
+        if (full) return { prompt: full, sentFullCatalog: true };
+    }
+    // Restore a resumed owner's current duties once, without duplicating a hot update.
+    const roster = restoreOwnerRoster && catalogAlreadySent ? await tracker?.readSpecialistRoster() : null;
+    const prompt = roster && !delta?.includes(roster) ? [delta, roster].filter(Boolean).join('\n') : delta;
+    return { prompt: prompt || null, sentFullCatalog: false };
 }
 
 export function createMarketplaceCatalogFreshnessTracker(opts: {
@@ -1525,7 +1480,7 @@ export function createMarketplaceCatalogFreshnessTracker(opts: {
         const nextFp = computeMarketplaceCatalogFingerprint(bundle);
         const revChanged = (bundle.hotRevision && bundle.hotRevision !== syncedHotRevision)
             || (bundle.mcpRevision && bundle.mcpRevision !== syncedMcpRevision);
-        if (!nextFp || (nextFp === syncedFp && !revChanged)) {
+        if (syncedBundle && nextFp === syncedFp && !revChanged) {
             if (bundle.hotRevision) syncedHotRevision = bundle.hotRevision;
             if (bundle.mcpRevision) syncedMcpRevision = bundle.mcpRevision;
             return;
@@ -1603,10 +1558,16 @@ export function createMarketplaceCatalogFreshnessTracker(opts: {
     };
 
     return {
+        async readSpecialistRoster(): Promise<string | null> {
+            await refreshIfStale();
+            if (!syncedBundle || syncedBundle.groupSafeOnly) return null;
+            const roster = activeSpecialistRoster(syncedBundle);
+            return roster.length ? renderActiveSpecialistRoster(roster) : '';
+        },
         async checkForTurnDelta(checkOpts?: { allowPromptNotice?: boolean }): Promise<string | null> {
             await refreshIfStale();
             if (checkOpts?.allowPromptNotice === false) return null;
-            if (!syncedBundle || !syncedFp || syncedFp === deliveredFp) return null;
+            if (!syncedBundle || syncedFp === deliveredFp) return null;
             const notice = formatMarketplaceCatalogDeltaNotice(deliveredBundle, syncedBundle);
             deliveredBundle = syncedBundle;
             deliveredFp = syncedFp;

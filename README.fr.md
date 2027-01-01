@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.235` · `Agent 1.2.375`** — Personnalisez le chat dans l’atelier. En votre absence, votre IA peut répondre à partir de résumés de travail. Choisissez les conversations dont un spécialiste peut tirer des enseignements.
+> **`v2.10.236` · `Agent 1.2.376`** — Les bots DingTalk peuvent récupérer les sessions perdues en toute sécurité et envoyer des rapports et du code au format ZIP. Le hub confie les tâches en priorité aux spécialistes de permanence compétents.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

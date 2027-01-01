@@ -3,6 +3,8 @@ import { OrphanedQueueScan, ORPHAN_RECOVERY_MAX_PAGES, type HistoryRow } from '.
 import { writeAttachmentParts } from '@/modules/common/attachmentParts';
 import { FileAssetInbox, publishFileAsset, type FileAssetPort, type OwnerFileKey } from '@/modules/common/fileAssets';
 import { FilePublications, type FilePublicationStartOptions } from '@/modules/common/filePublications';
+import { readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import { isLocalPublicationRequest } from '@/modules/common/fileDelivery';
 import { resolveResourceFile } from '@/modules/common/resourceFiles';
 import { isAbsoluteAnyOsPath, stagePersonalPcFileForPublish } from '@/modules/common/personalPcFileFallback';
 import { FileShares, type ShareFileInput } from '@/modules/common/fileShares';
@@ -759,6 +761,14 @@ export class ApiSessionClient extends EventEmitter {
         return this.filePublications.status(id, 20_000);
     }
     async publishFile(input: { path?: string; job_id?: string; device_alias?: string }) {
+        // Enforce this at the staging boundary, including resumed sessions and forwarded MCP calls.
+        const birth = readSpecialistBirthFromEnv();
+        const specialist = this.metadata?.specialist;
+        const localOnly = specialist?.permissionMode === 'read-only' || birth?.permissionMode === 'read-only'
+            || ((specialist || birth) && (this.metadata?.permissionMode === 'read-only' || this.metadata?.permissionMode === 'plan'));
+        if (localOnly && !isLocalPublicationRequest(input)) {
+            throw new Error('只读专员仅可发布本地文件或查询保存记录，不能指定远程设备');
+        }
         if (input.job_id && (input.path || input.device_alias)) {
             throw new Error('只能指定文件路径或保存记录之一');
         }
@@ -769,6 +779,15 @@ export class ApiSessionClient extends EventEmitter {
             throw new Error('请提供要保存的文件路径或保存记录 job_id');
         }
         const workspaceRoot = this.metadata?.path;
+        if (localOnly) {
+            if (!workspaceRoot) throw new Error('只读专员的本地工作目录不可用');
+            try {
+                await resolveResourceFile(workspaceRoot, input.path, { confineToRoot: true });
+            } catch {
+                throw new Error('只读专员无法读取该本地文件，请检查工作目录内的文件路径和权限');
+            }
+            return this.filePublicationStatus(this.startFilePublication(input.path).id);
+        }
         const explicitAlias = input.device_alias?.trim();
         if (explicitAlias) {
             if (!workspaceRoot) throw new Error('会话工作目录不可用');

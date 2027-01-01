@@ -1,4 +1,4 @@
-import { extendRunBundle, groupBusinessRead } from './runAccess';
+import { extendRunBundle, allowsGroupBusinessRead } from './runAccess';
 import { groupRunPrincipal, manualCaller, type GroupPrincipal } from '../specialists/inheritance';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -32,6 +32,8 @@ import {
     type OAuthTokenEndpointAuthMethod,
 } from './oauth';
 import { probeMarketplaceMcpItem } from './probe';
+import { isGroupReadTool } from './groupReadTools';
+import { readGroupToolList } from './groupToolList';
 import { inspectMcpRelayPostBody } from './relayPolicy';
 import { mcpRelayAuditStore } from './relayAudit';
 import {
@@ -520,6 +522,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             return principal && deps.allowGroupBusiness?.(principal.conversationId) ? principal : null;
         };
 
+        const isGroupRun = (scope: RuntimeScope | null) => !!(scope?.specialistRunId
+            && specialistStore.getRun(scope.specialistRunId)?.dingtalkGroupReplyTarget);
+
+        const groupServers = (actor: { id: string; tokenKind: string; tokenExtras?: unknown }, spec: RuntimeScope | null) => {
+            if (isGroupBotSession(actor)) return deps.resolveGroupPrincipal ? marketplaceStore.groupBusinessServers() : [];
+            if (isGroupRun(spec)) return groupPrincipal(actor) ? marketplaceStore.groupBusinessServers() : [];
+            return undefined;
+        };
+
         const eligibleCaller = (accountId: string, spec: RuntimeScope | null, identity: MarketplaceRuntimeIdentity | null) => {
             if (!identity || identity.dingtalkOffboarded || identity.username?.startsWith('__specialist__')
                 || !deps.allowMemberInheritance?.(identity.accountId)) return null;
@@ -576,8 +587,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const specialistServiceOnly = Boolean(specScope);
             const { identity, specialistAllowedItemIds, specialistMemory, member, source } =
                 await loadBundleAccess(actor.id, specScope, groupSafeOnly, false);
-            const business = (groupSafeOnly && deps.resolveGroupPrincipal) || groupPrincipal(actor)
-                ? marketplaceStore.groupBusinessServers() : undefined;
+            const business = groupServers(actor, specScope);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             const allowedPersonalPrivateIps = !(groupSafeOnly || quickAskOnly || confidentialOnly || specialistServiceOnly) && deps.resolveAllowedPersonalPrivateIps
                 ? await deps.resolveAllowedPersonalPrivateIps(actor.id).catch(() => [])
@@ -1862,8 +1872,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             // delegate strictly to the dispatching member's identity (or specialist owner on schedule/webhook).
             const { identity, specialistAllowedItemIds, specialistMemory, member, source, project } =
                 await loadBundleAccess(actor.id, specScope, groupSafeOnly, true);
-            const business = (groupSafeOnly && deps.resolveGroupPrincipal) || groupPrincipal(actor)
-                ? marketplaceStore.groupBusinessServers() : undefined;
+            const business = groupServers(actor, specScope);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
             if (!groupSafeOnly && !quickAskOnly && !specialistServiceOnly) {
                 const rawForce = typeof (req.query as Record<string, unknown> | undefined)?.forceRefreshOAuth === 'string'
@@ -1931,12 +1940,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const { id } = parse(itemParamsSchema, req.params);
             const specScope = specialistServiceScope(actor);
             const group = groupPrincipal(actor);
-            const fromGroup = isGroupBotSession(actor) || !!(specScope?.specialistRunId
-                && specialistStore.getRun(specScope.specialistRunId)?.dingtalkGroupReplyTarget);
+            const fromGroup = isGroupBotSession(actor) || isGroupRun(specScope);
+            const rpc = req.body as { id?: unknown; method?: string; params?: { name?: string } } | undefined;
             let identity: MarketplaceRuntimeIdentity | null = null;
             let target: ReturnType<typeof marketplaceStore.resolveTeamMcpRelayTarget> = null;
             if (fromGroup) {
-                if (!group || req.method !== 'POST' || !groupBusinessRead(req.body)) {
+                const serverName = marketplaceStore.groupBusinessServers().find(server => server.itemId === id)?.serverName;
+                if (!group || !serverName || req.method !== 'POST' || !(await allowsGroupBusinessRead(serverName, req.body))) {
                     throw new AccessError(403, 'group_session_forbidden', '群会话仅可执行已授权的只读业务查询');
                 }
                 for (const accountId of marketplaceStore.groupBusinessAccounts(id, group.speakerId, group.hostId)) {
@@ -1955,7 +1965,13 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                         || current.speakerStaffId !== group.speakerStaffId || current.conversationId !== group.conversationId) break;
                     if (!marketplaceStore.groupBusinessAccounts(id, current.speakerId, current.hostId).includes(accountId)) break;
                     target = marketplaceStore.resolveGroupBusinessTarget(identity, id);
-                    if (target) break;
+                    if (!target) continue;
+                    // A catalog change during DNS or OAuth must not transfer a grant to a different service.
+                    if (target.itemId !== id || target.serverName !== serverName
+                        || (rpc?.method === 'tools/call' && !isGroupReadTool(target.serverName, rpc.params?.name ?? '', target.relayPolicy))) {
+                        throw new AccessError(403, 'group_session_forbidden', '群会话仅可调用服务端确认的只读工具');
+                    }
+                    break;
                 }
             } else {
                 identity = await loadRuntimeIdentity(actor.id, specScope, false);
@@ -2109,6 +2125,17 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     timeoutMs: MCP_RELAY_NON_SSE_DEADLINE_MS,
                     signal: abortController.signal,
                 });
+
+                if (fromGroup && rpc?.method === 'tools/list') {
+                    try {
+                        const result = await readGroupToolList(upstreamRes, target.serverName, target.relayPolicy,
+                            rpc.id, MCP_RELAY_BODY_LIMIT, MCP_RELAY_NON_SSE_DEADLINE_MS);
+                        return reply.code(upstreamRes.status).header('cache-control', 'no-store').send(result);
+                    } finally {
+                        req.raw.off('aborted', onClientAborted);
+                        reply.raw.off('close', onReplyClosed);
+                    }
+                }
 
                 const contentType = String(upstreamRes.headers['content-type'] ?? '').toLowerCase();
                 const isSse = contentType.includes('text/event-stream');

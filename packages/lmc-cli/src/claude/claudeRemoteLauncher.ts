@@ -18,7 +18,9 @@ import { Session } from "./session";
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
 import React from "react";
-import { claudeRemote } from "./claudeRemote";
+import { ClaudeContextResetRequired, claudeRemote } from "./claudeRemote";
+import { waitForClaudeReset } from './utils/claudeResumeRecovery';
+import { parseClear } from '@/parsers/specialCommands';
 import { PermissionHandler } from "./utils/permissionHandler";
 import { createDebouncedDoneNotifier, createSessionAttentionNotifier } from "@/modules/attention/attentionEvents";
 import { mergeUsageLimits } from "./utils/usageLimits";
@@ -32,6 +34,7 @@ import { RawJSONLines } from "@/claude/types";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
 import { getToolName } from "./utils/getToolName";
 import { getAskUserQuestionToolCallIds } from "./utils/questionNotification";
+import { ConversationUnavailable } from '@/modules/common/missingConversation';
 import { launchFailureMessage } from "./utils/launchFailureMessage";
 import { cleanupStdinAfterInk } from "@/utils/terminalStdinCleanup";
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources';
@@ -152,6 +155,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let safeIdle = true;
     let lastTurnWasRoutine = false;
     let pending: Awaited<ReturnType<typeof session.queue.waitForMessagesAndGetAsString>> = null;
+    const hasCarriedReset = () => pending?.isolate && parseClear(pending.message).isClear;
     let backgroundTasks: BackgroundTasks = new Map();
 
     // Create permission handler
@@ -659,9 +663,44 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             abortFuture = new Future<void>();
             let modeHash: string | null = null;
             let mode: EnhancedMode | null = null;
+            const discardMissingSession = async (id: string) => {
+                const replaced = () => (session.sessionId && session.sessionId !== id)
+                    || (session.client.getMetadata()?.claudeSessionId && session.client.getMetadata()?.claudeSessionId !== id);
+                if (replaced() || exitReason || controller.signal.aborted) return false;
+                await session.client.updateMetadata(m => {
+                    if (m.claudeSessionId !== id) return m;
+                    const next = { ...m };
+                    delete next.claudeSessionId;
+                    return next;
+                });
+                if (replaced() || session.client.getMetadata()?.claudeSessionId) return false;
+                session.clearSessionId();
+                session.consumeOneTimeFlags();
+                sdkToLogConverter.resetParentChain();
+                return true;
+            };
             try {
-                const remoteResult = await claudeRemote({
+                if (session.blockedClaudeResumeId) {
+                    // A running query may already have carried /clear across its
+                    // restart boundary. Otherwise only an authorized reset wakes us.
+                    if (!hasCarriedReset() && !await waitForClaudeReset(session.queue, controller.signal)) {
+                        if (session.queue.isClosed()) exitReason = 'exit';
+                        continue;
+                    }
+                    pending = null;
+                    if (!await discardMissingSession(session.blockedClaudeResumeId)) {
+                        session.client.sendSessionEvent({ type: 'message', message: '未能清理原会话，请新建会话后重新发送。' });
+                        continue;
+                    }
+                    session.blockedClaudeResumeId = null;
+                    session.client.sendSessionEvent({ type: 'message', message: '已清理上下文，请重新发送需要处理的消息。' });
+                    continue;
+                }
+                await claudeRemote({
                     sessionId: session.sessionId,
+                    metadata: session.client.getMetadata(),
+                    migratedSessionId: session.migratedSessionId,
+                    discardMissingSession,
                     lmcSessionId: session.client.sessionId,
                     path: session.path,
                     allowedTools: session.allowedTools ?? [],
@@ -865,8 +904,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     signal: abortController.signal,
                 });
                 
-                // Consume one-time Claude flags after spawn
-                session.consumeOneTimeFlags();
+                // An isolated first batch can request a restart before the SDK
+                // ever sees --resume. Keep that identity for the carried batch.
+                if (!pending) session.consumeOneTimeFlags();
                 consecutiveLaunchErrors = 0;
                 
                 if (!exitReason && abortController.signal.aborted) {
@@ -892,11 +932,23 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                     continue;
                 }
+                if (!exitReason && e instanceof ClaudeContextResetRequired) {
+                    // Cancel any outstanding nextMessage waiter from the failed
+                    // query. The next iteration waits for /clear, never retries.
+                    controller.abort();
+                    session.blockedClaudeResumeId = e.resumeId;
+                    doneNotifier.cancel();
+                    lastAssistantText = '';
+                    lastTurnHadFailure = false;
+                    session.client.closeClaudeSessionTurn('failed');
+                    session.client.sendSessionEvent({ type: 'message', message: e.message });
+                    continue;
+                }
                 if (!exitReason) {
                     consecutiveLaunchErrors += 1;
                     const backoffMs = Math.min(15_000, 500 * (2 ** Math.min(consecutiveLaunchErrors - 1, 5)));
                     session.client.closeClaudeSessionTurn('failed');
-                    session.client.sendSessionEvent({ type: 'message', message: launchFailureMessage(e) });
+                    session.client.sendSessionEvent({ type: 'message', message: e instanceof ConversationUnavailable ? e.message : launchFailureMessage(e) });
                     logger.debug(`[remote]: backing off ${backoffMs}ms after launch error #${consecutiveLaunchErrors}`);
                     await new Promise<void>((resolve) => {
                         if (exitReason) {

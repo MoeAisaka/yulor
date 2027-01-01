@@ -72,6 +72,7 @@ import {
     resolveMemberReadOnlySpaces,
     isEventStream,
     parseMcpReply,
+    type MemoryListScope,
     type NmemFirewallVerdict,
     type NmemMemberSpaces,
     type NmemSharedLookup,
@@ -1327,6 +1328,7 @@ interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     getRelayAuthToken?: () => string | null | undefined;
     /** When set, only read-only Nowledge Mem calls pass, each one pinned to this Space. */
     readOnlyNmemSpace?: string;
+    groupMemory?: boolean;
     specialistSpaces?: { spaces: NmemMemberSpaces; writable: boolean };
     verifySpecialistMemory?: () => Promise<boolean>;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
@@ -1420,7 +1422,7 @@ function relayReadOnlyToolsList(
     res: ServerResponse,
     responseHeaders: Record<string, string | string[]>,
     onDone?: () => void,
-    allowAdd = false,
+    scope: MemoryListScope = 'read',
 ): void {
     const status = upstreamRes.statusCode ?? 502;
     let finished = false;
@@ -1439,7 +1441,7 @@ function relayReadOnlyToolsList(
     };
 
     if (isEventStream(upstreamRes.headers['content-type'])) {
-        const filter = createNmemToolsListSseFilter(allowAdd);
+        const filter = createNmemToolsListSseFilter(scope);
         res.writeHead(status, responseHeaders);
         upstreamRes.on('data', (chunk: Buffer) => {
             try {
@@ -1463,7 +1465,7 @@ function relayReadOnlyToolsList(
     }
 
     void readBodyLimited(upstreamRes, MAX_BUFFERED_MCP_REPLY_BYTES).then((raw) => {
-        const filtered = filterNmemToolsListJson(raw.toString('utf8'), allowAdd);
+        const filtered = filterNmemToolsListJson(raw.toString('utf8'), scope);
         if (filtered !== null) {
             res.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
             res.end(filtered);
@@ -1547,7 +1549,7 @@ function proxyMcpRequest(
             spaceId: readOnlyNmemSpace,
             maxBodyBytes: MAX_READ_ONLY_MCP_BODY_BYTES,
             allowServerPush: false,
-            guard: (rawBody: Buffer) => guardNmemReadOnlyRequest(rawBody, readOnlyNmemSpace),
+            guard: (rawBody: Buffer) => guardNmemReadOnlyRequest(rawBody, readOnlyNmemSpace, target.groupMemory),
         }
         : memberNmemSpaces
             ? {
@@ -2076,7 +2078,8 @@ async function forwardMcpRequest(
                         }
                         const responseHeaders = pickMcpResponseHeaders(upstreamRes);
                         if (checked?.filterToolsList) {
-                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish, target.specialistSpaces?.writable);
+                            relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish,
+                                target.groupMemory ? 'group' : target.specialistSpaces?.writable ? 'specialist-write' : 'read');
                             return;
                         }
                         if (status === 400 && allowRetryOnProtocol400 && !checked && sentProtocolVersion && (method !== 'POST' || bufferedBody !== null) && !res.destroyed) {
@@ -3042,7 +3045,7 @@ export async function startSharedAccountPolicyRuntime(
             refreshable: false,
             revoked: false,
             ...(readOnlyNmemSpace !== undefined && specialistSpaces ? { specialistSpaces }
-                : readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace } : {}),
+                : readOnlyNmemSpace !== undefined ? { readOnlyNmemSpace, groupMemory: groupSafeOnly } : {}),
             ...(isNmemRoute && readOnlyNmemSpace === undefined && memberSpaceId
                 ? {
                     memberNmemSpaces: {

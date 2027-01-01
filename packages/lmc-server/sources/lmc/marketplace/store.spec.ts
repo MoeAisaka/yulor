@@ -154,13 +154,13 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(marketplaceStore.getRevisions('acct_admin', 'admin').mcpRevision).toBe(ordinaryBefore.mcpRevision);
     });
 
-    it('keeps only the platform MCP and team MCPs without member data, and drops everything personal', () => {
+    it('keeps only the platform MCP before the route adds vetted business relays', () => {
         const bundle = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
         expect(bundle.builtinRequiredMcps).toEqual(['lmc']);
         for (const builtin of ['nowledge-mem', 'yulor-browser', 'yulor-desktop']) expect(bundle.builtinRequiredMcps).not.toContain(builtin);
-        // Team policy alone decides: on-by-default and untouched by the member stays, the rest goes.
-        expect(bundle.mcpServers.map((server) => server.serverName)).toEqual(['team-wiki']);
-        expect(bundle.summary.activeMcps.map((entry) => entry.serverName).sort()).toEqual(['lmc', 'team-wiki']);
+        // Even an enabled team service must not provide a direct route around the group relay.
+        expect(bundle.mcpServers.map((server) => server.serverName)).toEqual([]);
+        expect(bundle.summary.activeMcps.map((entry) => entry.serverName).sort()).toEqual(['lmc']);
         expect(bundle.managedSshHosts).toEqual([]);
         expect(bundle.managedEnv).toEqual({});
         expect('aiPersonalization' in bundle).toBe(false);
@@ -336,7 +336,7 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         const open = create('Public');
         create('Disabled', { enabled: false });
         create('Bound', { boundContextSessionIds: ['private_session'] });
-        create('HR', { isHrSpecialist: true });
+        const hr = create('HR', { isHrSpecialist: true });
         create('Hidden', { audience: { mode: 'targeted', accountIds: ['acct_admin'] } });
         create('Automatic', { triggers: { manualEnabled: false } });
         const app = Fastify();
@@ -357,13 +357,19 @@ describe('marketplace runtime bundle: group-safe mode', () => {
             const before = await get('runtime');
             expect(before.groupSafeOnly).toBe(true);
             expect(before.accountId).toBe('');
-            expect(before.activeSpecialistsDigest).toEqual([{ id: open.id, name: 'Public', role: 'Analyst', duty: 'Review updates' }]);
+            const publicHr = { id: hr.id, name: 'HR', role: 'Analyst', duty: 'Review updates' };
+            expect(before.activeSpecialistsDigest).toHaveLength(2);
+            expect(before.activeSpecialistsDigest).toEqual(expect.arrayContaining([
+                { id: open.id, name: 'Public', role: 'Analyst', duty: 'Review updates' }, publicHr,
+            ]));
             expect((await get('revisions')).hotRevision).toBe(before.hotRevision);
             specialistStore.updateSpecialist(open.id, { enabled: false });
             const after = await get('revisions');
             expect(after.hotRevision).not.toBe(before.hotRevision);
             const updated = await get('runtime');
-            expect(updated.activeSpecialistsDigest).toBeUndefined();
+            expect(updated.activeSpecialistsDigest).toEqual([publicHr]);
+            specialistStore.updateSpecialist(hr.id, { enabled: false });
+            expect((await get('runtime')).activeSpecialistsDigest).toBeUndefined();
             expect(updated.hotRevision).toBe(after.hotRevision);
         } finally {
             await app.close();
@@ -391,7 +397,7 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         };
         const grouped = await get('/v1/lmc/marketplace/runtime', 'group-session-token');
         expect(grouped.builtinRequiredMcps).toEqual(['lmc']);
-        expect(grouped.mcpServers.map((server: { serverName: string }) => server.serverName)).toEqual(['team-wiki']);
+        expect(grouped.mcpServers.map((server: { serverName: string }) => server.serverName)).toEqual([]);
         expect(grouped.managedSshHosts).toEqual([]);
         expect(grouped.aiPersonalization).toBeUndefined();
         expect(grouped.groupSafeSharedMemorySpace).toBe('shared-all');

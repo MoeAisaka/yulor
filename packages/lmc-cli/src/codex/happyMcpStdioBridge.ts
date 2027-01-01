@@ -374,7 +374,9 @@ async function main() {
     includeAdmin: isSpecialist ? false : actor.includeAdmin,
   })) {
     if (!offered(name)) continue;
-    if (groupTools && name === 'team_specialist') {
+    if (groupTools && name === 'collab_room') {
+      server.registerTool(name, GROUP_TOOL_DEFS.collab_room, forward(name));
+    } else if (groupTools && name === 'team_specialist') {
       server.registerTool(name, GROUP_TOOL_DEFS.team_specialist, forward(name));
     } else if (groupTools && name === 'resource_hub_sync') {
       server.registerTool(name, GROUP_TOOL_DEFS.resource_hub_sync, forward(name));

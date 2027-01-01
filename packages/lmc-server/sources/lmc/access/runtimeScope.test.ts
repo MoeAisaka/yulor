@@ -146,6 +146,24 @@ describe('group-chat robot session isolation', () => {
         vi.restoreAllMocks();
     });
 
+    it('matches DM room controls to ordinary sessions and reserves sends for specialists', async () => {
+        const room = '/v1/lmc/specialists/collab-room';
+        const context = '/v1/lmc/specialists/context-query';
+        for (const action of ['list', 'read', 'create', 'interrupt', 'stop', 'send', 'unknown']) {
+            const ordinary = { sessionId: dm.sessionId, machineId: dm.machineId };
+            expect(await allowsRuntimeHttp(dm, 'POST', room, { action })).toBe(action !== 'send');
+            expect(await allowsRuntimeHttp(ordinary, 'POST', room, { action })).toBe(action !== 'send');
+            expect(await allowsRuntimeHttp(group, 'POST', room, { action })).toBe(!['send', 'unknown'].includes(action));
+        }
+        expect(await allowsRuntimeHttp(dm, 'POST', context)).toBe(true);
+        expect(await allowsRuntimeHttp(group, 'POST', context)).toBe(false);
+        for (const extra of [{ quickAsk: true as const }, { confidential: true as const }]) {
+            expect(await allowsRuntimeHttp({ ...dm, ...extra }, 'POST', room, { action: 'read' })).toBe(false);
+            expect(await allowsRuntimeHttp({ ...group, ...extra }, 'POST', room, { action: 'create' })).toBe(false);
+            expect(await allowsRuntimeHttp({ ...dm, ...extra }, 'POST', context)).toBe(false);
+        }
+    });
+
     it('allows only the public group specialist and resource operations, even with matching session ids', async () => {
         const run = 'specialists/runs/sr_0123456789abcdef';
         const dispatch = 'specialists/sp_0123456789ab/dispatch';
@@ -357,6 +375,16 @@ describe('specialist worker boundaries', () => {
     const lead = { ...ordinary, allowChildWorkers: true as const };
     const child = parseRuntimeScope({ ...lead, sessionId: 'worker', parentSessionId: 'lead', specialistChildWorker: true })!;
     const spawn = '/v1/lmc/orchestration/spawn-worker';
+
+    it('opens the filtered ledger to bound specialists without enabling peer detail or recursive dispatch', async () => {
+        const ledger = '/v1/lmc/specialists/runs';
+        expect(await allowsRuntimeHttp(ordinary, 'GET', ledger)).toBe(true);
+        expect(await allowsRuntimeHttp(ordinary, 'POST', ledger)).toBe(false);
+        expect(await allowsRuntimeHttp(ordinary, 'GET', ledger + '/sr_0123456789')).toBe(false);
+        expect(await allowsRuntimeHttp(ordinary, 'POST', '/v1/lmc/specialists/sp_12345678/dispatch')).toBe(false);
+        expect(await allowsRuntimeHttp(child, 'GET', ledger)).toBe(false);
+        expect(await allowsRuntimeHttp({ ...ordinary, specialistRunId: undefined }, 'GET', ledger)).toBe(false);
+    });
 
     afterEach(() => vi.restoreAllMocks());
 

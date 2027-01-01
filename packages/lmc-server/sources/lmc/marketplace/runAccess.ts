@@ -1,14 +1,127 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import type { MarketplaceRuntimeBundle, RuntimeMcpServerSpec } from './types';
 import { z } from 'zod';
+import { hasGroupReadCatalog, isGroupReadTool } from './groupReadTools';
+import { isProbeAddressAllowed } from './probe';
 
-const businessReads = new Set([
-    'run_sql', 'read_schema', 'search_schema', 'read_knowledge_base', 'analyze_result', 'generate_chart',
-    'generate_viz_page', 'export_excel', 'query', 'query_data', 'query_dataset', 'query_report', 'query_metrics',
-    'get_document', 'read_document', 'search_documents', 'get_doc', 'read_doc', 'get_sheet', 'list_sheets',
-    'get_records', 'list_records', 'search_records', 'list_fields', 'get_record', 'get_range', 'read_range',
-    'getDocument', 'getDocumentContent', 'listRecords', 'getRecord', 'listFields', 'searchRecords',
+const fsVerb = z.enum(['ls', 'list', 'stat', 'cat', 'read', 'grep', 'search', 'tree', 'find', 'recall', 'capabilities', 'caps']);
+const readActions = new Set<string>([...fsVerb.options, 'get', 'query', 'status', 'info', 'preview', 'describe']);
+const credentialField = /^(?:accountid|userid|staffid|unionid|operatorid|actorid|spaces?|spaceids?|spacerefs?|spacekey|sharedspaceids|allspaces|agentid|agentprofileid|hostagentid|role|impersonate|credentials?|headers?|authorization|endpoint|token|accesstoken|refreshtoken|apikey|password|secret|cookie|sessionid|constructor|prototype|proto)$/;
+const normalizeField = (key: string) => key.replace(/[-_.\s]/g, '').toLowerCase();
+
+function operationKey(key: string, field: string): boolean {
+    // Both file_action and action_on_match (including camelCase variants).
+    const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+    return /(?:^|[_.\s-])(?:action|op|operation|mode|method|cmd|command|verb|intent)[_.\s-]/i.test(words)
+        || /(?:action|op|operation|mode|method|cmd|command|verb|intent)(?:type|name|key|id|code|value|s|\d+)?$/.test(field);
+}
+const urlLike = /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+// Also inspect links embedded in prose, markdown or JSON-encoded strings.
+const embeddedLink = /(?:^|[\s"'(<>=\[{,])((?:[a-z][a-z0-9+.-]*:[\\/]{2}|[\\/]{2}|(?:file|gopher|javascript|data|ftp|http|https):)[^\s"'<>)]*)/gi;
+const sqlStart = /^\s*(?:select|with)\b/i;
+// Keep the dangerous operations in sync with sqlReadonly/sqlGuard. The
+// group relay additionally rejects comments and delimiters, even in literals.
+const unsafeSql = /[;#\0]|\/\*|--|:=|\bfor\s+(?:key\s+)?share\b/i;
+const sqlDenyWords = new Set([
+    'insert', 'update', 'delete', 'merge', 'alter', 'create', 'replace', 'drop', 'truncate', 'grant', 'revoke',
+    'into', 'call', 'load', 'load_file', 'outfile', 'dumpfile', 'execute', 'copy', 'set', 'lock', 'attach',
+    'detach', 'pragma', 'exec', 'unload', 'export', 'import', 'install', 'prepare', 'do', 'vacuum', 'nextval',
+    'setval', 'sleep', 'benchmark', 'sys_exec', 'sys_eval', 'get_lock', 'release_lock', 'xp_cmdshell',
+    'upsert', 'rename', 'unlock', 'reset', 'handler', 'deallocate', 'flush', 'kill', 'shutdown', 'purge',
+    'repair', 'optimize', 'analyze', 'reindex', 'cluster', 'comment', 'security', 'listen', 'notify',
+    'unlisten', 'discard', 'checkpoint', 'begin', 'commit', 'rollback', 'savepoint', 'start', 'xa', 'uninstall',
+    'lo_import', 'lo_export', 'lo_get', 'lo_put', 'set_config', 'pg_notify', 'pg_ls_dir', 'pg_stat_file',
+    'pg_read_file', 'pg_read_binary_file', 'pg_write_file', 'pg_terminate_backend', 'pg_cancel_backend',
+    'pg_reload_conf', 'pg_rotate_logfile', 'pg_sleep', 'pg_sleep_for', 'pg_sleep_until',
+    'query_to_xml', 'query_to_xml_and_xmlschema', 'query_to_xmlschema', 'table_to_xml',
+    'database_to_xml', 'schema_to_xml', 'cursor_to_xml',
 ]);
+
+function unsafeStatement(value: string): boolean {
+    return unsafeSql.test(value) || (value.toLowerCase().match(/\w+/g) ?? []).some(word =>
+        sqlDenyWords.has(word) || /^(?:dblink|pg_(?:try_)?advisory_)/.test(word));
+}
+
+function declaresSql(field: string): boolean {
+    return field.includes('sql') || field.includes('statement');
+}
+
+function publicAddress(address: string): boolean {
+    if (!isIP(address) || !isProbeAddressAllowed(address, false)) return false;
+    // Reject transition mechanisms, documentation networks and platform endpoints too.
+    if (isIP(address) === 6) {
+        const [first, second] = address.split(':').map(part => parseInt(part || '0', 16));
+        return first >= 0x2000 && first < 0x4000 && first !== 0x2002 && first !== 0x3fff
+            && !(first === 0x2001 && (second < 0x200 || second === 0xdb8));
+    }
+    return !/^(?:192\.0\.2|192\.88\.99|198\.51\.100|203\.0\.113)\./.test(address) && address !== '168.63.129.16';
+}
+
+function externalUrl(value: string, hosts: Set<string>): boolean {
+    if (value.length > 8192 || /[\s\\\x00-\x1f\x7f]/.test(value)) return false;
+    const authority = /^https?:\/\/([^/?#]+)/i.exec(value)?.[1];
+    if (!authority || /[@%]/.test(authority)) return false;
+    try {
+        const url = new URL(value);
+        const raw = authority.toLowerCase();
+        // URL canonicalizes integers, hex, octal, shortened IPv4 and empty userinfo.
+        // Compare the original authority before trusting its normalized address.
+        if (url.username || url.password || url.port || (raw !== url.hostname
+            && raw !== url.hostname + (url.protocol === 'https:' ? ':443' : ':80'))) return false;
+        for (const [key, param] of url.searchParams) {
+            const field = normalizeField(key);
+            if (credentialField.test(field) || (operationKey(key, field) && !readActions.has(param))
+                || (declaresSql(field) && (!sqlStart.test(param) || unsafeStatement(param)))
+                || urlLike.test(param.trim())) return false;
+        }
+        const host = url.hostname.replace(/^\[|\]$|\.$/g, '');
+        if (isIP(host)) return publicAddress(host);
+        if (host.length > 253 || !host.includes('.') || host.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+            || /(?:^|\.)(?:localhost|localdomain|internal|local|metadata\.goog|home\.arpa|lan|intranet)$/.test(host)
+            || /(?:^|\.)metadata(?:\.|$)/.test(host)) return false;
+        hosts.add(host);
+        return hosts.size <= 8;
+    } catch { return false; }
+}
+
+const positive = z.number().int().positive();
+const database = z.string().min(1).max(128).optional();
+const sqlInput = z.string().min(1).max(65536);
+const sqlOptions = { database, limit: positive.optional(), timeout_ms: positive.optional() };
+const query = z.object({ ...sqlOptions, sql: sqlInput.optional(), query: sqlInput.optional() }).strict()
+    .refine(input => (input.sql === undefined) !== (input.query === undefined));
+const runSql = z.object({
+    ...sqlOptions, sql: sqlInput, question: z.string().optional(), preview_rows: positive.optional(),
+    artifact_format: z.enum(['jsonl', 'json', 'csv']).optional(), project: z.string().optional(),
+}).strict();
+const memFs = z.object({
+    op: fsVerb.optional(), action: fsVerb.optional(), operation: fsVerb.optional(), command: fsVerb.optional(),
+    path: z.string().max(4096).refine(path => path.startsWith('/') && !/[\\%\0]/.test(path)
+        && !path.split('/').includes('..')).optional(),
+    pattern: z.string().optional(), query: z.string().optional(), limit: positive.optional(),
+    line: positive.optional(), lines: positive.optional(), offset: z.number().int().nonnegative().optional(),
+}).strict().refine(args => [args.action, args.op, args.operation, args.command].filter(Boolean).length === 1);
+const sensitiveInputs = new Map<string, z.ZodTypeAny>([
+    ['mem_fs', memFs], ['run_sql', runSql], ['dataworks_run_sql', runSql],
+    ['sql_query', query], ['sql_explain', query], ['query_sql', query], ['3d66_query_data', query],
+    ['run_readonly_sql', query], ['execute_readonly_sql', query], ['estimate_sql_cost', query],
+    ['sql_list_tables', z.object({ database, schema: database, pattern: z.string().optional(), limit: positive.optional() }).strict()],
+    ['sql_describe_table', z.object({ database, schema: database, table: z.string().min(1) }).strict()],
+    ['sql_get_audit_trail', z.object({ database, include_errors: z.boolean().optional(),
+        include_explain: z.boolean().optional(), limit: positive.optional() }).strict()],
+    ['search_verified_sql', z.object({ database, query: z.string().optional(), keyword: z.string().optional(),
+        limit: positive.optional(), project: z.string().optional() }).strict()],
+]);
+const acceptsSqlQuery = new Set(['export_excel', 'analyze_result', 'generate_chart', 'generate_viz_page']);
+// 3d66 result renderers consume inline rows or an artifact URL. Do not let
+// unrecognized parameters select an output location or an execution hook.
+const resultFields = new Set([
+    'rows', 'columns', 'data_url', 'description', 'title', 'question', 'sql', 'query', 'queries', 'q', 'filter',
+    'chart_type', 'x_field', 'y_field', 'series_field', 'charts', 'page_title', 'file_name', 'sheet_name',
+]);
+
 const rpc = z.object({
     jsonrpc: z.literal('2.0'), id: z.union([z.string().max(128), z.number()]).optional(),
     method: z.enum(['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping']),
@@ -17,38 +130,81 @@ const rpc = z.object({
 const call = z.object({ name: z.string().max(128), arguments: z.record(z.string(), z.unknown()).optional(),
     _meta: z.record(z.string(), z.unknown()).optional() }).strict();
 
-export function groupBusinessRead(body: unknown): boolean {
+export function groupBusinessRead(serverName: string, body: unknown, hosts = new Set<string>()): boolean {
+    if (!hasGroupReadCatalog(serverName)) return false;
     const parsed = rpc.safeParse(body);
     if (!parsed.success) return false;
-    if (parsed.data.method !== 'tools/call') return true;
-    const tool = call.safeParse(parsed.data.params);
-    if (!tool.success || !businessReads.has(tool.data.name)) return false;
-    const args = tool.data.arguments ?? {};
-    if (tool.data.name === 'run_sql' && typeof args.sql !== 'string') return false;
-    // Query tools can take arbitrary aliases. Other tools often accept ordinary
-    // prose, so only SQL-bearing fields inherit the SQL checks there.
-    const databaseTool = /^(?:run_sql$|query|execute)/i.test(tool.data.name);
-    const acceptsQuery = ['export_excel', 'analyze_result'].includes(tool.data.name);
-    const writeSql = /;|\/\*|--|\b(?:insert|update|delete|merge|alter|create|replace|drop|truncate|grant|revoke|into|call|load_file|outfile|execute|copy|set|lock|attach|detach|pragma|exec)\b/i;
+    let sqlQueries = false;
+    if (parsed.data.method === 'tools/call') {
+        const tool = call.safeParse(parsed.data.params);
+        if (!tool.success || !isGroupReadTool(serverName, tool.data.name)) return false;
+        const schema = sensitiveInputs.get(tool.data.name);
+        const args = tool.data.arguments ?? {};
+        if (schema && !schema.safeParse(args).success) return false;
+        const renderer = acceptsSqlQuery.has(tool.data.name);
+        if (renderer) {
+            if (Object.keys(args).some(key => !resultFields.has(key))) return false;
+            if (args.file_name !== undefined && (typeof args.file_name !== 'string'
+                || tool.data.name !== 'export_excel' || !/^[^\\/\x00-\x1f]+\.xlsx$/i.test(args.file_name))) return false;
+        }
+        sqlQueries = schema === query || schema === runSql || renderer;
+    }
+
     let remaining = 1024;
-    const safe = (value: unknown, depth: number, scanSql = databaseTool): boolean => {
-        if (depth > 12 || --remaining < 0) return false;
-        if (typeof value === 'string') return value.length <= 65536 && (!scanSql || !writeSql.test(value));
+    let urlBudget = 32;
+    const checkUrl = (url: string) => serverName !== 'nowledge-mem' && --urlBudget >= 0 && externalUrl(url, hosts);
+    const safe = (value: unknown, depth: number, key = ''): boolean => {
+        if (depth > 12 || --remaining < 0 || key.length > 1024) return false;
+        const field = normalizeField(key);
+        if (credentialField.test(field)) return false;
+        if (operationKey(key, field)) return typeof value === 'string' && readActions.has(value);
+        if (field.endsWith('urls') && (!Array.isArray(value) || value.length > 8)) return false;
+        if (field.endsWith('url') && typeof value !== 'string') return false;
+        const sqlField = declaresSql(field)
+            || (sqlQueries && ['q', 'query', 'queries'].includes(field));
+        if (sqlField && typeof value !== 'string' && !(Array.isArray(value) && /(?:statements|queries|sqls)$/.test(field))) return false;
+        if (typeof value === 'string') {
+            if (value.length > 65536) return false;
+            if (sqlField && !sqlStart.test(value)) return false;
+            if ((sqlField || sqlStart.test(value)) && unsafeStatement(value)) return false;
+            const prefix = value.replace(/[\t\r\n]/g, '').replace(/^[\x00-\x20]+/, '').trimStart();
+            if (field.endsWith('url') || urlLike.test(prefix)) return checkUrl(value);
+            for (const match of value.matchAll(embeddedLink)) {
+                if (!checkUrl(match[1])) return false;
+            }
+            return true;
+        }
+        if (Array.isArray(value)) {
+            const child = field.endsWith('urls') ? 'url' : sqlField ? 'sql' : '';
+            return value.length <= remaining && value.every(v => safe(v, depth + 1, child));
+        }
         if (!value || typeof value !== 'object') return true;
         const fields = Object.keys(value);
-        if (fields.length > remaining) return false;
-        return fields.every(key => {
-            const nested = (value as Record<string, unknown>)[key];
-            const field = key.replace(/[-_]/g, '').toLowerCase();
-            if (/^(?:accountid|userid|role|impersonate|credentials?|headers?|authorization|command|action|method|url|endpoint|accesstoken|apikey|password|secret)$/.test(field)) return false;
-            const sqlField = ['sql', 'statement', 'sqlquery', 'rawsql', 'sqltext', 'sqlstatement', 'querysql'].includes(field);
-            if (sqlField
-                && (typeof nested !== 'string' || !/^\s*(?:select|with)\b/i.test(nested))) return false;
-            const queryField = acceptsQuery && ['q', 'query', 'queries'].includes(field);
-            return safe(nested, depth + 1, scanSql || sqlField || field === 'statements' || field === 'sqlstatements' || queryField);
-        });
+        return fields.length <= remaining && fields.every(key =>
+            safe((value as Record<string, unknown>)[key], depth + 1, key));
     };
-    return safe(args, 0) && safe(tool.data._meta, 0);
+    // Inspect the actual forwarded object, including metadata on non-call RPCs.
+    return safe(parsed.data.id, 0) && safe((body as { params?: unknown }).params, 0);
+}
+
+// Validate every answer before relay. The external MCP remains responsible
+// for enforcing its own connection and redirect policy when fetching a link.
+export async function allowsGroupBusinessRead(serverName: string, body: unknown,
+    resolve: (host: string) => Promise<{ address: string }[]> = host => lookup(host, { all: true })): Promise<boolean> {
+    const hosts = new Set<string>();
+    if (!groupBusinessRead(serverName, body, hosts)) return false;
+    if (!hosts.size) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            Promise.all([...hosts].map(async host => {
+                const records = await resolve(host);
+                return records.length > 0 && records.every(r => publicAddress(r.address));
+            })).then(results => results.every(Boolean)),
+            new Promise<boolean>(done => { timer = setTimeout(() => done(false), 2000); }),
+        ]);
+    } catch { return false; }
+    finally { clearTimeout(timer); }
 }
 
 function combine(base: string, extra: unknown) {
@@ -69,16 +225,21 @@ export function extendRunBundle(base: MarketplaceRuntimeBundle, member?: Marketp
     const slugs = new Set(skills.map(s => s.slug));
     const ids = new Set([...servers, ...skills].map(s => s.itemId));
     if (caller?.builtinRequiredMcps.includes('nowledge-mem')) ids.add('nowledge-mem');
-    const mcpServers = [...servers, ...base.mcpServers.filter(s => !names.has(s.serverName) && !ids.has(s.itemId))];
+    const mcpServers = business ?? [...servers, ...base.mcpServers.filter(s => !names.has(s.serverName) && !ids.has(s.itemId))];
     const allSkills = [...skills, ...base.skills.filter(s => !slugs.has(s.slug) && !ids.has(s.itemId))];
     const activeMcps = [...servers.map(s => ({ id: s.itemId, name: s.name, serverName: s.serverName,
-        locked: s.locked, managedByAdmin: !!s.adminManaged })), ...base.summary.activeMcps.filter(s => !names.has(s.serverName) && !ids.has(s.id))];
+        locked: s.locked, managedByAdmin: !!s.adminManaged })), ...base.summary.activeMcps.filter(s =>
+        business ? s.id === 'lmc' : !names.has(s.serverName) && !ids.has(s.id))];
     const activeSkills = allSkills.map(s => ({ id: s.itemId, name: s.name, slug: s.slug, locked: s.locked }));
     return {
         ...base, mcpServers, skills: allSkills,
+        ...(business ? {
+            builtinRequiredMcps: base.builtinRequiredMcps.filter(id => id === 'lmc'),
+            catalogDigest: base.catalogDigest.filter(item => item.kind !== 'mcp' || item.id === 'lmc'),
+        } : {}),
         ...(base.specialistServiceOnly ? { specialistInheritedItemIds: [...ids] } : {}),
         ...(caller ? { specialistMemberRun: true as const, ...(sourceSessionId ? { specialistSourceSessionId: sourceSessionId } : {}) } : {}),
-        mcpRevision: combine(base.mcpRevision, [caller?.mcpRevision, [...ids]]),
+        mcpRevision: combine(base.mcpRevision, business ? business.map(s => [s.itemId, s.serverName]) : [caller?.mcpRevision, [...ids]]),
         hotRevision: combine(base.hotRevision, [caller?.hotRevision, activeSkills]),
         summary: { ...base.summary, activeMcps, activeSkills, mcpCount: activeMcps.length, skillCount: activeSkills.length },
     };
