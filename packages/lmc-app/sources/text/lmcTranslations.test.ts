@@ -288,3 +288,19 @@ it('distinguishes an explicit CLI quota opt-out from an absent executable in all
         expect(table.machine.cliDisabled).not.toBe(table.machine.cliNotFound);
     }
 });
+
+it('provides reliability labels in all twelve dictionaries', () => {
+    for (const [code, dict] of Object.entries({ defaultEn, en, ja, fr, de, es, ru, zhHans, zhSG, zhHK, zhMO, zhTW })) {
+        const labels = dict.lmc.specialists;
+        if (code === 'ja') {
+            expect(labels.reliability7d).toContain('協働の信頼性');
+            expect(labels.firstPassRate).toBe('初回成功率');
+        }
+        for (const value of [labels.reliability7d, labels.completedOfTotal, labels.firstPassRate, labels.completionRate,
+            labels.selfHealed, labels.salvaged, labels.avgDuration, labels.failureCategories, labels.failureTimeout,
+            labels.failureOffline, labels.failureQuota, labels.failureAccess, labels.failureOther]) {
+            expect(value.trim().length).toBeGreaterThan(0);
+            if (!code.startsWith('zh') && code !== 'ja') expect(value).not.toMatch(CJK_RE);
+        }
+    }
+});

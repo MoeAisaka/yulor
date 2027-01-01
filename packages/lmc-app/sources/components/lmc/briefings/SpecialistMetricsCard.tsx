@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import type { ReliabilityOverview } from '@/sync/apiSpecialists';
 import { readNumber } from '@/utils/lmc/identityBreakdown';
 import { serif, useLoungePalette } from './loungeTheme';
 import { compactCount } from './usageSummaryModel';
@@ -51,3 +52,38 @@ export const SpecialistMetricsCard = React.memo(function SpecialistMetricsCard({
         </View>
     );
 });
+
+export function SpecialistReliabilityCard({ overview, width }: { overview: ReliabilityOverview; width: number }) {
+    const c = useLoungePalette();
+    const { totalRuns7d, completed7d, firstPassSuccessRate, overallCompletionRate, selfHealedCount, salvagedCount, avgDurationMs } = overview;
+    const rate = (value: number) => totalRuns7d ? Math.round(value * 100) + '%' : '—';
+    const seconds = Math.round(avgDurationMs / 1000);
+    const cells = [
+        [t('lmc.specialists.completedOfTotal'), completed7d + ' / ' + totalRuns7d],
+        [t('lmc.specialists.firstPassRate'), rate(firstPassSuccessRate)],
+        [t('lmc.specialists.completionRate'), rate(overallCompletionRate)],
+        [t('lmc.specialists.selfHealed'), selfHealedCount],
+        [t('lmc.specialists.salvaged'), salvagedCount],
+        [t('lmc.specialists.avgDuration'), avgDurationMs ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '—'],
+    ];
+    const categories = {
+        timeout: t('lmc.specialists.failureTimeout'), offline: t('lmc.specialists.failureOffline'),
+        quota: t('lmc.specialists.failureQuota'), access: t('lmc.specialists.failureAccess'), other: t('lmc.specialists.failureOther'),
+    };
+    const failures = overview.topFailureCategories.slice(0, 3).map(({ category, count }) =>
+        (Object.prototype.hasOwnProperty.call(categories, category) ? categories[category] : categories.other) + ' × ' + count);
+    return (
+        <View testID="specialist-reliability" style={{ borderRadius: 16, borderWidth: 1, borderColor: c.line, backgroundColor: c.paper, padding: 16, gap: 12 }}>
+            <Text accessibilityRole="header" style={{ fontSize: 16, lineHeight: 22, color: c.ink, ...Typography.default('semiBold') }}>{t('lmc.specialists.reliability7d')}</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                {cells.map(([label, value]) => (
+                    <View key={label} testID="reliability-metric" style={{ flexGrow: 1, flexBasis: width >= 860 ? 100 : '40%', minWidth: 0, gap: 2 }}>
+                        <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{label}</Text>
+                        <Text style={{ fontSize: 19, lineHeight: 26, color: c.ink, fontVariant: ['tabular-nums'], ...Typography.default('semiBold') }}>{value}</Text>
+                    </View>
+                ))}
+            </View>
+            {failures.length > 0 && <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{t('lmc.specialists.failureCategories')} · {failures.join('   ·   ')}</Text>}
+        </View>
+    );
+}

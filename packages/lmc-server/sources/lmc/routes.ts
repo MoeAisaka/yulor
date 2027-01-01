@@ -5490,11 +5490,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             return { ok: true, sessionId: createdSessionId, directory: typeof decoded.directory === 'string' ? decoded.directory : undefined };
         },
         continueSpecialistSession: async ({ specialist, run, reuseRunId, machineId, allowedMarketplaceItemIds, permissionMode, sessionId, prompt, title }) => {
+            // Only pre-delivery failures can safely close an approved run. Keep the
+            // separate reuse protocol's cold-start permission tied to its own checks.
+            const unsent = (error?: string) => ({ ok: false, error, retryCold: !reuseRunId });
             const machine = await db.machine.findUnique({
                 where: { id: machineId },
                 include: { account: { select: { role: true, enabled: true } } },
             });
-            if (!machine || !machine.dataEncryptionKey) return { ok: false, error: '目标宿主机不可用' };
+            if (!machine || !machine.dataEncryptionKey) return unsent('目标宿主机不可用');
             const allowedPersonalOwnerMachine = Boolean(
                 specialist
                 && machine.account?.enabled === true
@@ -5502,31 +5505,34 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 && isOwnerExclusiveSpecialist(specialist),
             );
             if (multiAccountEnabled() && (!machine.account?.enabled || (machine.account.role !== 'admin' && !allowedPersonalOwnerMachine))) {
-                return { ok: false, error: '目标宿主机不在允许的执行范围内' };
+                return unsent('目标宿主机不在允许的执行范围内');
             }
             let target;
             try {
                 target = await sharedMachineTarget(machine.accountId, machineId);
             } catch {
-                return { ok: false, error: '目标执行宿主机当前离线' };
+                return unsent('目标执行宿主机当前离线');
             }
 
             if (specialistStore.roomBinding(run.id)
                 && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-collab-room')) {
-                return { ok: false, error: '请升级 Agent 至 1.2.372 或更高版本后继续项目协同房间任务' };
+                return unsent('请升级 Agent 至 1.2.372 或更高版本后继续项目协同房间任务');
             }
             // If this session belongs to a dedicated specialist service account, include a fresh
             // specialist runtime credential so the daemon can deliver the prompt (or wake a dormant
             // session) cleanly under the specialist's own service account.
             let specialistRuntime: z.infer<typeof SharedRuntimeSchema> | undefined;
-            if (!specialist?.enabled || run.sessionId !== sessionId) return { ok: false, error: '数字员工会话已失效' };
-            const { isolated, managedDirectory, adminExclusive } = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run);
+            if (!specialist?.enabled || run.sessionId !== sessionId) return unsent('数字员工会话已失效');
+            const policy = await specialistWorkspacePolicy(specialistRunner, specialist, machine, run.triggeredByAccountId, run)
+                .catch(() => null);
+            if (!policy) return unsent('数字员工工作区授权校验失败');
+            const { isolated, managedDirectory, adminExclusive } = policy;
             const sharedLead = specialist.execution.allowChildWorkers && sharedLeadAudience(specialist.audience);
             if (sharedLead && (!isolated || clusterStore.getMachineMode(machine.id) !== 'cluster'
-                || machine.id !== run.executionSnapshot?.machineId || machine.account.role !== 'admin')) return { ok: false };
+                || machine.id !== run.executionSnapshot?.machineId || machine.account.role !== 'admin')) return unsent();
             if (specialist.execution.allowChildWorkers && !await hasOnlineMachineRpc(machine.accountId, machine.id,
                 isolated ? 'specialist-isolated-worker-dispatch' : 'specialist-worker-dispatch')) {
-                return { ok: false, error: '目标设备需升级 Agent 后才能续跑主专员' };
+                return unsent('目标设备需升级 Agent 后才能续跑主专员');
             }
             const continuationRpc = reuseRunId ? 'specialist-reuse' : isolated ? 'specialist-isolated-continue' : 'specialist-continue';
             if (reuseRunId && (isolated || specialist.execution.useWorktree
@@ -5536,10 +5542,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
             if (isolated && (sharedLead || run.executionSnapshot?.allowChildWorkers || run.executionSnapshot?.inheritMember)
                 && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-run-cleanup')) {
-                return { ok: false, error: '请升级 Agent 后再使用按次隔离的专员工作区' };
+                return unsent('请升级 Agent 后再使用按次隔离的专员工作区');
             }
             if (isolated && !await hasOnlineMachineRpc(machine.accountId, machineId, 'specialist-isolated-continue')) {
-                return { ok: false, error: '请升级 Agent 并启用数字员工隔离工作区后重试' };
+                return unsent('请升级 Agent 并启用数字员工隔离工作区后重试');
             }
             let mintedContinueToken: string | null = null;
             const sessionRow = await db.session.findUnique({
@@ -5553,8 +5559,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 || await db.session.count({ where: { accountId: sessionRow.accountId, tag: { in: childSlots(sessionId) } } }))) {
                 return { ok: false, retryCold: true };
             }
-            if (isolated && (!sessionRow?.dataEncryptionKey || !sessionRow.account.enabled || sessionRow.accountId !== specialist.serviceAccountId
-                || sessionRow.account.username !== specialistServiceUsername(specialist.id))) return { ok: false, error: '隔离会话身份校验失败' };
+            if (!sessionRow) return unsent('专员会话不存在');
+            if (isolated && (!sessionRow.dataEncryptionKey || !sessionRow.account.enabled || sessionRow.accountId !== specialist.serviceAccountId
+                || sessionRow.account.username !== specialistServiceUsername(specialist.id))) return unsent('隔离会话身份校验失败');
             if (reuseRunId && sessionRow) await lmcAuth.revokeSpecialistSessionTokens(sessionRow.accountId, sessionId, reuseRunId);
             if (sessionRow?.dataEncryptionKey && sessionRow.account?.enabled && isSpecialistServiceUsername(sessionRow.account.username)) {
                 specialistRuntime = await accessTransaction(async (tx) => {
@@ -5662,8 +5669,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                         },
                     });
                 }
+                // A lost ACK or unreadable response does not prove that the host
+                // rejected the prompt. The running specialist may need this token.
+                if (sent) return { ok: false, error };
                 if (token) await lmcAuth.invalidateToken(token).catch(() => {});
-                return { ok: false, error };
+                return unsent(error);
             };
 
             let encryptedParams: string;
@@ -5704,7 +5714,21 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     ),
                 )) as { ok?: boolean; error?: string; sessionId?: string } | null;
                 if (decoded?.ok !== true || (reuseRunId && decoded.sessionId !== sessionId)) {
-                    return failedContinuation(decoded?.error || '宿主机续跑失败');
+                    // The daemon can also return ok=false after a local delivery
+                    // timeout. Only explicit preflight rejections prove non-delivery.
+                    const rejected = !reuseRunId && decoded?.ok === false && [
+                        'sessionId and prompt are required.',
+                        'Invalid specialist service-account continue runtime payload.',
+                        'Invalid specialist isolation context.',
+                        'Missing or busy specialist session.',
+                        'Specialist process ownership changed.',
+                        'Cannot safely replace the previous specialist wrapper. Retry after it exits.',
+                        'Unable to confirm isolated specialist relaunch.',
+                        'Specialist resume identity mismatch.',
+                        'Unable to wake dormant specialist service session',
+                        'Unable to wake dormant specialist session',
+                    ].includes(decoded.error ?? '');
+                    return failedContinuation(decoded?.error || '宿主机续跑失败', !rejected);
                 }
                 return { ok: true };
             } catch {

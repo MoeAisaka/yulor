@@ -10,7 +10,7 @@ vi.mock('@/text', () => ({ t: (key: string, args?: object) => key.split('.').pop
 vi.mock('./loungeTheme', () => ({ serif: {}, useLoungePalette: () => ({}) }));
 vi.mock('./usageSummaryModel', () => ({ compactCount: (n: number) => `~${n}` }));
 
-import { readSpecialistMetrics, SpecialistMetricsCard } from './SpecialistMetricsCard';
+import { readSpecialistMetrics, SpecialistMetricsCard, SpecialistReliabilityCard } from './SpecialistMetricsCard';
 
 describe('specialist metrics on the executive desk', () => {
     it('says nothing when the server does not', () => {
@@ -34,4 +34,26 @@ describe('specialist metrics on the executive desk', () => {
         expect(await draw({ activeCount: 0 })).toEqual({ active: ['0'], runs: null, done: null, tokens: null, cost: null });
         vi.unstubAllGlobals();
     });
+});
+
+it.each([360, 1200])('renders six reliability metrics with bounded, localized categories at %i px', async width => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let tree: any;
+    try {
+        const overview = { totalRuns7d: 12, completed7d: 11, overallCompletionRate: 11/12, firstPassSuccessRate: 9/12,
+            selfHealedCount: 2, salvagedCount: 1, avgDurationMs: 125000, topFailureCategories: [
+                { category: 'timeout' as const, count: 4 }, { category: 'raw private log' as 'other', count: 2 },
+            ] };
+        await act(async () => { tree = create(React.createElement(SpecialistReliabilityCard, { overview, width })); });
+        const cells = tree.root.findAllByProps({ testID: 'reliability-metric' });
+        expect(cells.map((cell: any) => cell.findAllByType('Text')[1].children.join(''))).toEqual(['11 / 12', '75%', '92%', '2', '1', '2:05']);
+        expect(cells[0].props.style.flexBasis).toBe(width < 860 ? '40%' : 100);
+        const text = JSON.stringify(tree.toJSON());
+        expect(text).toContain('failureTimeout × 4');
+        expect(text).toContain('failureOther × 2');
+        expect(text).not.toContain('raw private log');
+    } finally {
+        await act(async () => tree?.unmount());
+        vi.unstubAllGlobals();
+    }
 });

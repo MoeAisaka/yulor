@@ -112,12 +112,17 @@ describe('apiSpecialists store', () => {
 
     it('never shows one account the runs of another', async () => {
         await watch({ pane: true });
+        mocks.accountRequest.mockImplementation(async (path: string) => path === '/v1/lmc/specialists'
+            ? { specialists: [], reliabilityOverview: { totalRuns7d: 13 } } : { runs: [] });
+        await act(async () => { await refreshSpecialists({ force: true }); });
+        expect(seen.pane?.reliabilityOverview?.totalRuns7d).toBe(13);
         let answer!: (value: unknown) => void;
         mocks.accountRequest.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
         await act(async () => { void refreshSpecialists({ force: true }); });
         mocks.token = null;
         await act(async () => { void refreshSpecialists(); });
         expect(seen.pane).toMatchObject({ loaded: false, specialists: [], runs: [], pendingApprovalsCount: 0 });
+        expect(seen.pane?.reliabilityOverview).toBeUndefined();
         await act(async () => { answer({ runs: [run('late')], pendingApprovalsCount: 9 }); });
         expect(seen.pane!.pendingApprovalsCount).toBe(0);
     });

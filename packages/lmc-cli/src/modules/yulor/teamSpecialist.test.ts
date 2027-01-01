@@ -1,7 +1,7 @@
 import { readMemberProject } from './memberWorkspace';
 import { resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
 import * as sharedRuntime from '@/daemon/sharedRuntime';
-import { groupOutputFile } from '@/claude/utils/startHappyServer';
+import { createMcpServer, groupOutputFile } from '@/claude/utils/startHappyServer';
 import { realpathSync } from 'node:fs';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +34,7 @@ import {
     SPECIALIST_EXCLUDED_TOOL_NAMES,
     specialistToolAllowed,
 } from './specialistRuntime';
-import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES, YULOR_PLATFORM_TOOL_DEFS } from './toolSchemas';
+import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES, YULOR_PLATFORM_TOOL_DEFS, specialistProgressTool } from './toolSchemas';
 import { runTeamSpecialist, type YulorToolPort } from './tools';
 
 function sampleBundle(): MarketplaceRuntimeBundle {
@@ -138,6 +138,8 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             expect(server.toolNames.includes('read_member_workspace')).toBe(role === 'memberRun');
             expect(server.toolNames.includes('list_marketplace')).toBe(role === 'memberRun');
             expect(permitted('team_specialist')).toBe(role !== 'child');
+            expect(permitted('report_specialist_progress')).toBe(role !== 'child');
+            expect(server.toolNames.includes('report_specialist_progress')).toBe(role !== 'child');
             expect(permitted('report_task')).toBe(role === 'child');
             for (const name of leadTools) {
                 const allowed = role === 'lead' || (role === 'memberRun'
@@ -162,9 +164,51 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         }
     });
 
+    it('uses one stable stage across six file publications and reports each opaque reference', async () => {
+        const env = buildSpecialistEnvVars({ specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only' });
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', undefined);
+        try {
+            const marketplaceRequest = vi.fn(async () => ({ ok: true }));
+            const ids = Array.from({ length: 6 }, (_, i) => '00000000-0000-4000-8000-00000000000' + i);
+            let i = 0;
+            const mcp = createMcpServer(async () => ({ success: true }), null, null, null, undefined, null, null, null,
+                async () => ({ state: 'ready', file: { id: ids[i++] } }), null,
+                { sessionId: 'sess', marketplaceRequest } as unknown as YulorToolPort, null, { isSpecialistSession: true });
+            for (const id of ids) {
+                await (mcp as any)._registeredTools.publish_file.handler({ path: 'report.pdf' }, {});
+                expect(marketplaceRequest).toHaveBeenLastCalledWith('POST', '/v1/lmc/specialists/runs/sr_1234567890/report',
+                    expect.objectContaining({ checkpoint: expect.objectContaining({ id: 'published-files', artifactRefs: [id] }) }));
+            }
+        } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('restricts the progress-only tool to bound specialists and forwards the duplicate response', async () => {
+        const env = buildSpecialistEnvVars({ specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only' });
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        vi.stubEnv('LMC_SPECIALIST_CHILD_WORKER', undefined);
+        const marketplaceRequest = vi.fn(async () => ({ ok: true, duplicate: true }));
+        const tool = (isSpecialistSession: boolean, isGroupBot = false) => {
+            const mcp = createMcpServer(async () => ({ success: true }), null, null, null, undefined, null, null, null, null, null,
+                { sessionId: 'sess', marketplaceRequest } as unknown as YulorToolPort, null, { isSpecialistSession, isGroupBot });
+            return (mcp as any)._registeredTools.report_specialist_progress;
+        };
+        try {
+            expect(tool(false)).toBeUndefined();
+            expect(tool(true, true)).toBeUndefined();
+            const checkpoint = { id: 'stage', stage: 'Inspect', summary: 'Checked' };
+            const input = z.object(specialistProgressTool.inputSchema).parse({ action: 'dispatch', checkpoint, effectKey: 'notice:1' });
+            const res = await tool(true).handler(input, {});
+            expect(JSON.parse(res.content[0].text)).toEqual({ ok: true, duplicate: true });
+            expect(marketplaceRequest).toHaveBeenCalledWith('POST', '/v1/lmc/specialists/runs/sr_1234567890/report',
+                { sessionId: 'sess', action: 'progress', checkpoint, effectKey: 'notice:1' });
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('registers team_specialist properly and prevents ambient env leaks', () => {
         expect((YULOR_COMMON_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
         expect((YULOR_ACCOUNT_TOKEN_TOOL_NAMES as readonly string[]).includes('team_specialist')).toBe(true);
+        expect(specialistToolAllowed('report_specialist_progress', null)).toBe(false);
         expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('team_specialist')).toBe(false);
         expect(GROUP_BOT_EXCLUDED_TOOL_NAMES.has('collab_room')).toBe(false);
         expect((SESSION_SCOPED_ENV_KEYS as readonly string[]).includes('LMC_SPECIALIST_ID')).toBe(true);
@@ -365,6 +409,17 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             deliverables: [{ label: '日报', url: 'https://hub.example.com/r/1', kind: 'resource_hub', resourceId: 'r1' }],
         });
 
+        const checkpoint = { id: 'collect', stage: 'Collect', summary: 'Collected records', artifactRefs: ['report:1'] };
+        const progress = { action: 'report_progress' as const, checkpoint, effectKey: 'post:1' };
+        expect(z.object(YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema).parse(progress)).toMatchObject(progress);
+        expect((await runTeamSpecialist(port, progress)).isError).toBe(false);
+        expect(requests.at(-1)?.body).toMatchObject({ action: 'progress', checkpoint, effectKey: 'post:1' });
+        const sent = requests.length;
+        for (const invalid of [{ effectKey: '../escape' }, { effectKey: 'x'.repeat(81) },
+            { checkpoint: { ...checkpoint, summary: 'x'.repeat(241) } }, { checkpoint: { ...checkpoint, artifactRefs: ['https://example.test'] } }]) {
+            expect((await runTeamSpecialist(port, { ...progress, ...invalid })).isError).toBe(true);
+        }
+        expect(requests).toHaveLength(sent);
         // Missing required fields return clean tool errors without hitting server
         const badProgress = await runTeamSpecialist(port, { action: 'report_progress' });
         expect(badProgress.isError).toBe(true);
@@ -533,7 +588,8 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         expect(post).not.toHaveBeenCalled();
         guard.onTurnStarted(report);
         expect(post).toHaveBeenCalledWith(expect.stringContaining('/run/report'),
-            { sessionId: 'lead', action: 'progress', note: '子节点已完成：compiled' }, expect.anything());
+            { sessionId: 'lead', action: 'progress', note: '子节点已完成：compiled',
+                checkpoint: { id: expect.stringMatching(/^child:[a-f0-9]{24}$/), stage: '子节点已完成', summary: 'compiled' } }, expect.anything());
         guard.onTurnStarted(report.replace('compiled', 'password=sample'));
         expect(post).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ note: '子节点已完成' }), expect.anything());
     });

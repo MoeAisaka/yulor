@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { parseEnvelope } from '@/modules/orchestration/envelope';
 import type { Metadata } from '@/api/types';
 import { hasUnreviewedChildren } from '@/modules/orchestration/board';
@@ -89,6 +90,7 @@ export function specialistWorkerTool(name: string, birth = readSpecialistBirthFr
 }
 
 export function specialistToolAllowed(name: string, birth = readSpecialistBirthFromEnv()): boolean {
+    if (name === 'report_specialist_progress') return !!birth?.runId && !birth.specialistChildWorker;
     if (name === 'read_member_workspace') return !!birth?.memberRun && !birth.specialistChildWorker;
     if (birth?.memberRun && !birth.specialistChildWorker
         && ['list_marketplace', 'read_session_transcript', 'list_machines', 'get_quota_status'].includes(name)) return true;
@@ -557,6 +559,8 @@ export function createSpecialistUnreportedTurnGuard(opts: {
             const safe = /[\\/{}@]|secret|passw|cookie|token|bearer|key|凭据|密码|密钥|令牌|sk-|ghp_|[\w-]{24,}|\d{7}/i.test(summary) ? '' : summary;
             void http.post(base + '/v1/lmc/specialists/runs/' + encodeURIComponent(opts.runId) + '/report', {
                 sessionId: opts.sessionId, action: 'progress', note: '子节点已完成' + (safe ? '：' + safe : ''),
+                checkpoint: { id: 'child:' + createHash('sha256').update(report.fields.dispatch).digest('hex').slice(0, 24),
+                    stage: '子节点已完成', summary: safe || '已收到子节点回报' },
             }, { headers: { Authorization: 'Bearer ' + token }, timeout: 5000 }).catch(() => {});
 
         },

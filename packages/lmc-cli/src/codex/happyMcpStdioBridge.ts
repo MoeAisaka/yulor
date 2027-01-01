@@ -23,6 +23,7 @@ import {
   getYulorToolNamesForActor,
   LIST_SESSIONS_TOOL_DEF,
   YULOR_PLATFORM_TOOL_DEFS,
+  specialistProgressTool,
   GROUP_TOOL_DEFS,
   type YulorActorRole,
 } from '@/modules/yulor/toolSchemas';
@@ -330,6 +331,9 @@ async function main() {
     );
   }
 
+  if (isSpecialist && !groupTools && !actor.excludeAccountTools && offered('report_specialist_progress')) {
+    server.registerTool('report_specialist_progress', specialistProgressTool, forward('report_specialist_progress'));
+  }
   if (isSpecialist && offered('read_member_workspace')) {
     server.registerTool('read_member_workspace', memberWorkspaceTool, forward('read_member_workspace'));
   }

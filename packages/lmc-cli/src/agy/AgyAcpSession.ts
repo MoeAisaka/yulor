@@ -1314,7 +1314,7 @@ export function isSpecialistAuthorizedPermissionRequest(
     if (specialistWorkerTool(call.tool)) return true;
     if (['list_machines', 'list_marketplace', 'get_quota_status', 'read_session_transcript', 'read_member_workspace'].includes(call.tool)
       && specialistToolAllowed(call.tool)) return true;
-    if (call.tool === 'team_specialist') return specialistToolAllowed(call.tool);
+    if (call.tool === 'team_specialist' || call.tool === 'report_specialist_progress') return specialistToolAllowed(call.tool);
     if (call.tool === 'collab_room') return specialistToolAllowed(call.tool)
       && (call.args.action === 'read' || (call.args.action === 'send' && call.args.text !== '/stop'));
     if (call.tool === 'change_title') {

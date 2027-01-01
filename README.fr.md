@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.243` · `Agent 1.2.382`** — Dans DingTalk, utilisez /runs pour suivre les tâches et les reprendre depuis leur carte. La fiche de chaque appareil distingue les fournisseurs désactivés des CLI manquantes.
+> **`v2.10.244` · `Agent 1.2.383`** — Les spécialistes peuvent vérifier les étapes et les clés d’action enregistrées avant de reprendre une tâche. Le tableau de bord affiche les taux de réussite, les reprises et les erreurs fréquentes des sept derniers jours.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

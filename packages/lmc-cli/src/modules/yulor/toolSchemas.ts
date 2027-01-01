@@ -3,6 +3,13 @@ import { collabRoomTool } from './collabRoom';
 import { z } from 'zod';
 import { AgentPersonaIconSchema, ShellSkinConfigSchema } from 'lmc-wire';
 
+export const specialistEffectKey = z.string().trim().regex(/^[a-zA-Z0-9._:/-]{1,80}$/)
+    .refine(value => !/(?:\/\/|\.\.|^(?:[a-z]:\/|\/)|\b(?:sk-|ghp_)|(?:token|secret|authorization|password|api[-_]?key):)/i.test(value));
+export const specialistCheckpoint = z.object({
+    id: specialistEffectKey, stage: z.string().trim().min(1).max(60), summary: z.string().trim().min(1).max(240),
+    artifactRefs: z.array(z.union([specialistEffectKey, z.string().regex(/^\/saved-files\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i)])).max(4).optional(),
+}).strict();
+
 export const hrCreationArgs = z.object({
     name: z.string().trim().min(2).max(48),
     role_title: z.string().trim().min(2).max(48),
@@ -643,7 +650,9 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
             context_summary: z.string().trim().max(600).optional()
                 .describe('Optional concise background context for action="dispatch".'),
             note: z.string().trim().max(500).optional()
-                .describe('Concise progress note (required for action="report_progress").'),
+                .describe('Concise progress note. Required for report_progress unless a checkpoint or effectKey is supplied.'),
+            checkpoint: specialistCheckpoint.optional().describe('Completed stage for report_progress. Use a stable ID and non-sensitive artifact identifiers.'),
+            effectKey: specialistEffectKey.optional().describe('Stable non-secret key for an already confirmed effect. Reuse on report retries. Never repeat the effect on duplicate=true.'),
             summary: z.string().trim().max(1600).optional()
                 .describe('Structured final conclusion summary (required for action="report_complete"; optional for report_fail).'),
             error: z.string().trim().max(500).optional()
@@ -709,6 +718,18 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
 
 // Keep HTTP and stdio clients on the same restricted group schemas.
 const specialistSchema = YULOR_PLATFORM_TOOL_DEFS.team_specialist.inputSchema;
+// Bound specialists only. This is the progress subset of team_specialist, with no dispatch or settlement action.
+export const specialistProgressTool = {
+    title: 'Report specialist progress',
+    description: 'Record a concise note, completed checkpoint or confirmed effect for this run. On duplicate=true do not repeat the effect.',
+    inputSchema: {
+        run_id: specialistSchema.run_id,
+        note: specialistSchema.note,
+        checkpoint: specialistSchema.checkpoint,
+        effectKey: specialistSchema.effectKey,
+        deliverables: specialistSchema.deliverables,
+    },
+};
 const resourceSchema = YULOR_PLATFORM_TOOL_DEFS.resource_hub_sync.inputSchema;
 export const GROUP_TOOL_DEFS = {
     collab_room: {

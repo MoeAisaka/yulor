@@ -306,6 +306,9 @@ export interface SpecialistRun {
     /** Server-only supplements waiting for a session or an approval. */
     pendingSteer?: string;
     retryOf?: string;
+    checkpoints?: SpecialistCheckpoint[];
+    effectKeys?: string[];
+    recoveredDispatch?: boolean;
     progressTrail?: string[];
     partialResult?: boolean;
     retryCount?: number;
@@ -323,7 +326,22 @@ export interface SpecialistRun {
     completedAt: number | null;
 }
 
+// References are opaque labels or local saved-file IDs. Never accept a URL, path or credential.
+export const EffectKeySchema = z.string().trim().regex(/^[a-zA-Z0-9._:/-]{1,80}$/)
+    .refine(value => !/^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(value))
+    .refine(value => !/(?:\/\/|\.\.|^(?:[a-z]:\/|\/)|\b(?:sk-|ghp_)|(?:token|secret|authorization|password|api[-_]?key):)/i.test(value));
+export const CheckpointSchema = z.object({
+    id: EffectKeySchema,
+    stage: z.string().trim().min(1).max(60),
+    summary: z.string().trim().min(1).max(240),
+    artifactRefs: z.array(z.union([EffectKeySchema, z.string().regex(/^\/saved-files\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i)])).max(MAX_DELIVERABLES_PER_RUN).optional(),
+}).strict().refine(cp => cp.id === 'published-files' || (cp.artifactRefs?.length ?? 0) <= 4);
+export type SpecialistCheckpoint = z.infer<typeof CheckpointSchema> & { at: number };
+
 export interface SpecialistStats {
+    avgDurationMs: number;
+    selfHealed7d: number;
+    salvaged7d: number;
     runsTotal: number;
     runs7d: number;
     completed7d: number;
@@ -634,6 +652,9 @@ export const SpecialistDispatchInputSchema = z.object({
 export const SpecialistRunReportInputSchema = z.object({
     sessionId: z.string().trim().min(1).max(191),
     action: z.enum(['progress', 'complete', 'fail', 'escalate']),
+    // Only the ledger may accumulate more than four references across publications.
+    checkpoint: CheckpointSchema.refine(cp => (cp.artifactRefs?.length ?? 0) <= 4).optional(),
+    effectKey: EffectKeySchema.optional(),
     automatic: z.boolean().optional(),
     note: z.string().trim().max(500).optional(),
     summary: z.string().trim().max(1600).optional(),
@@ -641,7 +662,7 @@ export const SpecialistRunReportInputSchema = z.object({
     reason: z.string().trim().max(400).optional(),
     proposedAction: z.string().trim().max(800).optional(),
     deliverables: z.array(SpecialistDeliverableSchema).max(MAX_DELIVERABLES_PER_RUN).optional(),
-});
+}).strict().refine(body => body.action === 'progress' || (!body.checkpoint && !body.effectKey));
 
 export const SpecialistDecisionInputSchema = z.object({
     approvalId: z.string().trim().min(4).max(64),

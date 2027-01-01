@@ -56,6 +56,8 @@ import {
     type SpecialistRun,
     type SpecialistRunStatus,
     type SpecialistStats,
+    type SpecialistCheckpoint,
+    CheckpointSchema, EffectKeySchema,
     type SpecialistTriggerKind,
     type SpecialistUpdateInputSchema,
 } from './types';
@@ -265,6 +267,26 @@ export function safeProgress(raw: unknown, limit = 240): string {
         .slice(0, limit);
 }
 
+function cleanCheckpoint(input: unknown, at: number): SpecialistCheckpoint | null {
+    const parsed = CheckpointSchema.safeParse(input);
+    if (!parsed.success || !Number.isSafeInteger(at) || at < 0) return null;
+    const { id, stage, summary, artifactRefs } = parsed.data;
+    const checkpoint: SpecialistCheckpoint = { id, stage: safeProgress(stage, 60), summary: safeProgress(summary), at };
+    if (artifactRefs?.length) checkpoint.artifactRefs = [...new Set(artifactRefs)];
+    return checkpoint.stage && checkpoint.summary ? checkpoint : null;
+}
+
+function restoreCheckpoints(raw: unknown[]): SpecialistCheckpoint[] {
+    const items = new Map<string, SpecialistCheckpoint>();
+    for (const value of raw.slice(-6)) {
+        if (!value || typeof value !== 'object' || !('at' in value) || typeof value.at !== 'number') continue;
+        const { at, ...data } = value;
+        const cp = cleanCheckpoint(data, at);
+        if (cp) items.set(cp.id, cp);
+    }
+    return [...items.values()];
+}
+
 function trail(items: unknown[]): string[] {
     const newest = items.map(item => safeProgress(item)).filter(Boolean).reverse();
     return [...new Set(newest)].slice(0, 8).reverse();
@@ -367,6 +389,8 @@ function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
 function cloneRun(r: SpecialistRun): SpecialistRun {
     return {
         ...r,
+        ...(r.checkpoints ? { checkpoints: r.checkpoints.map(cp => ({ ...cp, ...(cp.artifactRefs ? { artifactRefs: [...cp.artifactRefs] } : {}) })) } : {}),
+        ...(r.effectKeys ? { effectKeys: [...r.effectKeys] } : {}),
         ...(r.progressTrail ? { progressTrail: [...r.progressTrail] } : {}),
         ...(r.dingtalkGroupReplyTarget ? { dingtalkGroupReplyTarget: { ...r.dingtalkGroupReplyTarget } } : {}),
         ...(r.executionSnapshot
@@ -625,6 +649,12 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
         sessionId: typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim().slice(0, 191) : null,
         ...(typeof obj.pendingSteer === 'string' ? { pendingSteer: scrubSpecialistText(obj.pendingSteer, 2000, true) } : {}),
         ...(typeof obj.retryOf === 'string' && SPECIALIST_RUN_ID_RE.test(obj.retryOf) ? { retryOf: obj.retryOf } : {}),
+        ...(Array.isArray(obj.checkpoints) ? { checkpoints: restoreCheckpoints(obj.checkpoints) } : {}),
+        ...(Array.isArray(obj.effectKeys) ? { effectKeys: [...new Set(obj.effectKeys.slice(0, 20).flatMap(key => {
+            const parsed = EffectKeySchema.safeParse(key);
+            return parsed.success ? [parsed.data] : [];
+        }))] } : {}),
+        ...(typeof obj.recoveredDispatch === 'boolean' ? { recoveredDispatch: obj.recoveredDispatch } : {}),
         ...(Array.isArray(obj.progressTrail) ? { progressTrail: trail(obj.progressTrail.slice(-8)) } : {}),
         ...(obj.partialResult === true && status === 'failed' ? { partialResult: true } : {}),
         ...(typeof obj.retryCount === 'number' && Number.isInteger(obj.retryCount) && obj.retryCount > 0
@@ -852,11 +882,57 @@ export function isSpecialistVisibleToAccount(
     return matchesMarketplaceAudience(specialist.audience, accountId, audienceCtx);
 }
 
+type FailureCategory = 'timeout' | 'offline' | 'quota' | 'access' | 'other';
+function failureCategory(reason: string): FailureCategory {
+    if (/429|quota|rate.limit|配额|额度|限流/i.test(reason)) return 'quota';
+    if (/offline|disconnect|transport|离线|不可达|断开|断连/i.test(reason)) return 'offline';
+    if (/timeout|timed out|超时|无响应/i.test(reason)) return 'timeout';
+    if (/401|403|auth|permission|forbidden|权限|鉴权|授权/i.test(reason)) return 'access';
+    return 'other';
+}
+
+// Caller supplies the authorized set, before pagination. Rates are fractions of all orders created in the window.
+export function computeReliabilityOverview(runs: readonly SpecialistRun[], nowMs = Date.now()) {
+    let totalRuns7d = 0, completed7d = 0, firstPass = 0, selfHealedCount = 0, salvagedCount = 0;
+    let elapsed = 0, timed = 0;
+    const failures = new Map<FailureCategory, number>();
+    for (const run of runs) {
+        if (run.createdAt < nowMs - SEVEN_DAYS_MS || run.createdAt > nowMs) continue;
+        totalRuns7d++;
+        if (TERMINAL_STATUSES.has(run.status) && run.completedAt != null && run.completedAt >= run.createdAt && run.completedAt <= nowMs) {
+            elapsed += run.completedAt - run.createdAt;
+            timed++;
+        }
+        if (run.status === 'completed') {
+            completed7d++;
+            // Old ledgers predate the recovery flag. A deliberate restart or engine choice is not an automatic repair.
+            const recovered = run.recoveredDispatch ?? (Boolean(run.retryOf && run.contextSummary?.startsWith('先核对已完成进展'))
+                || run.progressTrail?.some(note => /^(agy|claude|codex) 暂不可用，转至 (agy|claude|codex)$/.test(note)));
+            if (recovered || run.retryCount) selfHealedCount++;
+            else if (!run.partialResult && !run.retryOf) firstPass++;
+        } else if (run.status === 'failed') {
+            const category = failureCategory(run.error || run.summary || '');
+            failures.set(category, (failures.get(category) ?? 0) + 1);
+            const progress = [...(run.progressTrail ?? []), run.progressNote].some(note =>
+                note && !/^(正在创建专员|正在向执行宿主机|专员已接单|宿主机暂不可达|等待负责人审批|负责人 .*已批准|续跑指令结果未确认|.* 暂不可用，转至 |\[已省略内部日志\])/.test(note));
+            if (run.checkpoints?.length || run.effectKeys?.length || run.deliverables.length || progress) salvagedCount++;
+        }
+    }
+    return {
+        totalRuns7d, completed7d, firstPassSuccessRate: totalRuns7d ? firstPass / totalRuns7d : 0,
+        overallCompletionRate: totalRuns7d ? completed7d / totalRuns7d : 0, selfHealedCount, salvagedCount,
+        avgDurationMs: timed ? Math.round(elapsed / timed) : 0,
+        topFailureCategories: [...failures].sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+            .slice(0, 3).map(([category, count]) => ({ category, count })),
+    };
+}
+
 export function computeSpecialistStats(
     runs: readonly SpecialistRun[],
     specialistId: string,
     nowMs = Date.now(),
 ): SpecialistStats {
+    const overview = computeReliabilityOverview(runs.filter(run => run.specialistId === specialistId), nowMs);
     const cutoff7d = nowMs - SEVEN_DAYS_MS;
     let runsTotal = 0;
     let runs7d = 0;
@@ -874,7 +950,7 @@ export function computeSpecialistStats(
             lastRunAt = r.createdAt;
             lastStatus = r.status;
         }
-        if (r.createdAt >= cutoff7d) {
+        if (r.createdAt >= cutoff7d && r.createdAt <= nowMs) {
             runs7d += 1;
             if (r.status === 'completed') completed7d += 1;
             else if (r.status === 'failed') failed7d += 1;
@@ -884,6 +960,9 @@ export function computeSpecialistStats(
     }
 
     return {
+        avgDurationMs: overview.avgDurationMs,
+        selfHealed7d: overview.selfHealedCount,
+        salvaged7d: overview.salvagedCount,
         runsTotal,
         runs7d,
         completed7d,
@@ -896,6 +975,7 @@ export function computeSpecialistStats(
 }
 
 interface CreateRunInput {
+    reuseRunId?: string;
     requestedAgent?: SpecialistAgent;
     retryOf?: string;
     specialistId: string;
@@ -945,6 +1025,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         triggeredByAccountId: input.triggeredByAccountId,
         triggeredByName: target && !input.triggeredByAccountId ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
         ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+        recoveredDispatch: false,
         ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
         inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
         inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
@@ -977,6 +1058,26 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         updatedAt: nowMs,
         completedAt: null,
     };
+    // Continuity of recorded work does not depend on being able to resume the native process.
+    const prior = input.reuseRunId && state.runs.find(r => r.id === input.reuseRunId);
+    if (prior && !roomRun && prior.specialistId === spec.id && (prior.status === 'failed' || prior.status === 'cancelled')
+        && prior.triggerKind === 'manual' && run.triggerKind === 'manual'
+        && prior.triggeredByAccountId === run.triggeredByAccountId
+        // A host move can carry sanitized records, never the native session.
+        // Reconstruct the old digest with that host only; all other policy fields must still match.
+        && prior.executionSnapshot?.machineId && prior.executionSnapshot.executionDigest === executionDigest({
+            ...spec, execution: { ...spec.execution, machineId: prior.executionSnapshot.machineId },
+        })
+        && (target ? !!target.turnId && !!target.senderStaffId && prior.executionSnapshot?.groupPublicAtDispatch
+            && prior.dingtalkGroupReplyTarget?.conversationId === target.conversationId
+            && prior.dingtalkGroupReplyTarget.turnId === target.turnId
+            && prior.dingtalkGroupReplyTarget.senderStaffId === target.senderStaffId
+            && prior.dingtalkGroupReplyTarget.personalOwnerAccountId === target.personalOwnerAccountId
+            : !!run.triggeredByAccountId && !prior.dingtalkGroupReplyTarget && prior.executionSnapshot?.inheritMember)) {
+        run.recoveredDispatch = true;
+        if (prior.checkpoints?.length) run.checkpoints = restoreCheckpoints(prior.checkpoints);
+        if (prior.effectKeys?.length) run.effectKeys = [...prior.effectKeys];
+    }
     if (input.triggerKind === 'webhook' && spec.triggers.webhook) {
         spec.triggers.webhook.lastTriggeredAt = nowMs;
         spec.triggers.webhook.triggerCount += 1;
@@ -1811,7 +1912,10 @@ export const specialistStore = {
             if (!spec?.enabled || executionDigest(spec) !== run.executionSnapshot.executionDigest
                 || !dispatchEngines(spec.execution).includes(action.engine)) return null;
             const previous = run.executionSnapshot.dispatchedAgent ?? spec.execution.agent;
-            if (previous !== action.engine) recordProgress(run, previous + ' 暂不可用，转至 ' + action.engine);
+            if (previous !== action.engine && action.engine !== run.executionSnapshot.requestedAgent) {
+                run.recoveredDispatch = true;
+                recordProgress(run, previous + ' 暂不可用，转至 ' + action.engine);
+            }
             run.executionSnapshot.dispatchedAgent = action.engine;
         }
         state.updatedAt = run.updatedAt = nowMs;
@@ -1890,13 +1994,15 @@ export const specialistStore = {
         sessionId: string;
         action: 'progress' | 'complete' | 'fail' | 'escalate';
         automatic?: boolean;
+        checkpoint?: Omit<SpecialistCheckpoint, 'at'>;
+        effectKey?: string;
         note?: string;
         summary?: string;
         error?: string;
         reason?: string;
         proposedAction?: string;
         deliverables?: SpecialistDeliverable[];
-    }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null } {
+    }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null; duplicate?: true } {
         const state = cloneFileState(readFileState(true));
         const run = state.runs.find((r) => r.id === input.runId);
         if (!run) {
@@ -1919,12 +2025,34 @@ export const specialistStore = {
             writeFileState(state);
             return result;
         }
+        if (input.effectKey !== undefined || input.checkpoint !== undefined) {
+            if (input.action !== 'progress') throw new AccessError(400, 'progress_only', '仅可在更新进度时记录检查点');
+            if (input.effectKey !== undefined) {
+                const key = EffectKeySchema.safeParse(input.effectKey);
+                if (!key.success) throw new AccessError(400, 'invalid_effect_key', '幂等键格式无效');
+                const keys = run.effectKeys ??= [];
+                if (keys.includes(key.data)) return { run: cloneRun(run), specialist: null, duplicate: true };
+                // Never evict an executed key: a later retry must still see it.
+                if (keys.length >= 20) throw new AccessError(409, 'effect_keys_full', '本单已登记 20 个幂等键，请核对已有记录');
+                keys.push(key.data);
+            }
+            if (input.checkpoint) {
+                const cp = cleanCheckpoint(input.checkpoint, nowMs);
+                if (!cp) throw new AccessError(400, 'invalid_checkpoint', '检查点格式无效');
+                if (cp.id === 'published-files') {
+                    const previous = run.checkpoints?.find(item => item.id === cp.id);
+                    cp.artifactRefs = [...new Set([...(previous?.artifactRefs ?? []), ...(cp.artifactRefs ?? [])])]
+                        .slice(0, MAX_DELIVERABLES_PER_RUN);
+                }
+                run.checkpoints = [...(run.checkpoints ?? []).filter(item => item.id !== cp.id), cp].slice(-6);
+            }
+        }
         if (input.deliverables && input.deliverables.length > 0) {
             run.deliverables = mergeDeliverables(run.deliverables, input.deliverables);
         }
 
         if (input.action === 'progress') {
-            const note = scrubSpecialistText(input.note, 500, true);
+            const note = scrubSpecialistText(input.note || input.checkpoint?.stage || (input.effectKey ? '已登记完成操作' : ''), 500, true);
             if (!note) throw new AccessError(400, 'progress_note_required', '回传进度时请提供简明进展说明');
             run.status = 'running';
             recordProgress(run, note);
@@ -1972,6 +2100,29 @@ export const specialistStore = {
         writeFileState(state);
         const specialist = state.specialists.find((s) => s.id === run.specialistId) ?? null;
         return { run: cloneRun(run), specialist: specialist ? cloneSpecialist(specialist) : null };
+    },
+
+    recordContinuationIssue(expected: SpecialistRun, confirmedUnsent: boolean, nowMs: number) {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find(r => r.id === expected.id);
+        // A late transport failure must not overwrite progress, another approval or a terminal report.
+        if (!run || run.status !== 'running' || run.sessionId !== expected.sessionId
+            || run.progressNote !== expected.progressNote || run.updatedAt !== expected.updatedAt
+            || run.approvalHistory[0]?.decision !== 'approved' || run.approvalHistory[0].id !== expected.approvalHistory[0]?.id) return null;
+        if (confirmedUnsent) {
+            run.error = '审批已通过，但续跑派发失败' + (run.pendingSteer ? '，补充要求未送达，请续跑时重新提交' : '');
+            run.status = 'failed';
+            run.completedAt = nowMs;
+            salvage(run);
+        } else {
+            // The instruction may already be executing. Do not requeue it or mark a milestone.
+            run.progressNote = '续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑'
+                + (run.pendingSteer ? '。补充要求是否送达也需一并核验' : '');
+        }
+        delete run.pendingSteer;
+        run.updatedAt = state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
     },
 
     applyApprovalDecision(input: {
@@ -2056,11 +2207,12 @@ export const specialistStore = {
             && (!viewer || isSpecialistVisibleToAccount(s, viewer.accountId, viewer.role, viewer.audienceCtx)),
         );
         const items: LiveReadingRoomSpecialist[] = visible.map((spec) => {
-            const stats = computeSpecialistStats(data.runs, spec.id, nowMs);
             // Public visibility of the specialist does not publish a caller's run.
             const specRuns = data.runs.filter((r) => r.specialistId === spec.id
                 && (!r.executionSnapshot?.inheritMember || (viewer && (r.triggeredByAccountId === viewer.accountId
                     || canAccountApproveSpecialist(spec, viewer.accountId, viewer.role)))));
+            const stats = computeSpecialistStats(viewer ? specRuns.filter(r => !r.dingtalkGroupReplyTarget ||
+                r.triggeredByAccountId === viewer.accountId || canAccountApproveSpecialist(spec, viewer.accountId, viewer.role)) : data.runs, spec.id, nowMs);
             const latestCompleted = specRuns.find((r) => r.status === 'completed' && r.summary);
             const latestDeliverable = specRuns.find((r) => r.deliverables.length > 0)?.deliverables[0] ?? null;
             const hasAutoSchedule = spec.triggers.schedule?.enabled === true || Boolean(spec.triggers.externalScheduleLabel);

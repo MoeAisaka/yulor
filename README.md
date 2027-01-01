@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.243` · `Agent 1.2.382`** — Use /runs in DingTalk to check progress and recover a task from its card. Device details now distinguish disabled providers from missing CLIs.
+> **`v2.10.244` · `Agent 1.2.383`** — Specialists can check saved stages and action keys before repeating work. The dashboard shows completion rates, recoveries and common failures over the past seven days.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

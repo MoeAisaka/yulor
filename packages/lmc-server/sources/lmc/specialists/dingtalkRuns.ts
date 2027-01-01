@@ -5,7 +5,7 @@ import { bindGroupRun } from './inheritance';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import { dispatchEngines, executionDigest } from './leadPolicy';
 import type { SpecialistRouteDeps } from './routes';
-import { safeProgress, scrubSpecialistText, specialistStore } from './store';
+import { computeReliabilityOverview, safeProgress, scrubSpecialistText, specialistStore } from './store';
 import { MAX_SPECIALIST_RUNS, SPECIALIST_RUN_ID_RE, type DigitalSpecialist, type SpecialistRun } from './types';
 
 // Constructed by the authenticated bridge only. No account, role, run data or
@@ -26,6 +26,7 @@ export type RunView = {
     id: string; name: string; status: SpecialistRun['status']; partial: boolean;
     created: number; ended: number | null; engine: string; children: number | null; retryAt?: number;
     milestones: string[]; note: string; canControl: boolean; canSwitch: boolean;
+    stages?: string[];
     /** Internal routing only, never included in board rows or rendered card fields. */
     groupInitiator?: Pick<RunActor, 'staffId' | 'accountId'>;
 };
@@ -33,7 +34,8 @@ export interface RunControl {
     /** Repeat scope checks after token acquisition, immediately before the HTTP write. */
     canDisplay(actor: RunActor, id: string): boolean;
     /** Only for removing the controls of a previously delivered card. */
-    closure?(actor: RunActor, id: string): 'disabled' | 'ended' | null;
+    closure?(actor: RunActor, id: string): 'disabled' | 'visibility' | 'ended' | null;
+    board?(actor: RunActor): Promise<{ rows: RunView[]; overview: ReturnType<typeof computeReliabilityOverview>; visible: () => boolean }>;
     list(actor: RunActor): Promise<RunView[]>;
     view(actor: RunActor, id: string): Promise<RunView | null>;
     act(actor: RunActor, id: string, action: RunAction, text?: string): Promise<{ id: string; message?: string }>;
@@ -99,10 +101,33 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
         }
         return { id: run.id, name: line(spec.name) || '数字专员', status: run.status, partial: !!run.partialResult,
             created: run.createdAt, ended: run.completedAt, retryAt: run.retryAt, engine: [...path, current].join(' → '),
+            stages: run.checkpoints?.map(cp => line(cp.stage)).filter(Boolean).slice(-3),
             children: 0, milestones: (run.progressTrail ?? []).map(line).filter(Boolean).slice(-4),
             note: line(run.progressNote ?? ''), canControl: false, canSwitch: false };
     }
+    async function board(actor: RunActor) {
+        const snapshot = await actor.current() ? specialistStore.readSnapshot() : { specialists: [], runs: [] };
+        const specs = new Map(snapshot.specialists.map(s => [s.id, s]));
+        const orders = snapshot.runs.filter(run => {
+            const spec = specs.get(run.specialistId);
+            return spec && matches(actor, run, spec);
+        });
+        const selected = [...orders.filter(activeRun), ...orders.filter(r => !activeRun(r))
+            .sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0)).slice(0, 5)];
+        return {
+            rows: selected.map(run => project(run, specs.get(run.specialistId)!)),
+            overview: computeReliabilityOverview(orders, hooks.now()),
+            visible: () => {
+                const current = new Map(specialistStore.listSpecialists().map(s => [s.id, s]));
+                return orders.every(run => {
+                    const spec = current.get(run.specialistId);
+                    return spec && matches(actor, run, spec);
+                });
+            },
+        };
+    }
     return {
+        board,
         canDisplay(actor, id) {
             const run = specialistStore.getRun(id);
             const spec = run && specialistStore.getSpecialist(run.specialistId);
@@ -110,18 +135,12 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
         },
         closure(actor, id) {
             const run = specialistStore.getRun(id);
-            if (!run || !sameScope(actor, run) || specialistStore.getSpecialist(run.specialistId)?.enabled) return null;
+            if (!run || !sameScope(actor, run)) return null;
+            const spec = specialistStore.getSpecialist(run.specialistId);
+            if (spec?.enabled) return actor.groupId && !isGroupPublicSpecialist(spec) ? 'visibility' : null;
             return activeRun(run) ? 'disabled' : 'ended';
         },
-        async list(actor) {
-            if (!await actor.current()) return [];
-            const specs = new Map(specialistStore.listSpecialists().map(s => [s.id, s]));
-            const rows = specialistStore.listRuns({ limit: MAX_SPECIALIST_RUNS }).flatMap(run => {
-                const spec = specs.get(run.specialistId);
-                return spec && matches(actor, run, spec) ? [project(run, spec)] : [];
-            });
-            return [...rows.filter(activeRun), ...rows.filter(r => !activeRun(r)).sort((a, b) => (b.ended ?? 0) - (a.ended ?? 0)).slice(0, 5)];
-        },
+        async list(actor) { return (await board(actor)).rows; },
         async view(actor, id) {
             if (!SPECIALIST_RUN_ID_RE.test(id) || !await actor.current()) return null;
             const run = specialistStore.getRun(id);
@@ -177,6 +196,7 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
                     ? ['先核对已完成进展，避免重复执行有副作用的操作。', ...new Set([progress.note, ...progress.milestones.slice().reverse()]), run.contextSummary]
                         .filter(Boolean).join('\n') : run.contextSummary;
                 const created = specialistStore.createRun({
+                    ...(action === 'resume' ? { reuseRunId: run.id } : {}),
                     specialistId: spec.id, triggerKind: 'manual', retryOf: id, requestedAgent,
                     triggeredByAccountId: run.triggeredByAccountId, triggeredByName: run.triggeredByName,
                     sourceSessionId: run.sourceSessionId, dingtalkGroupReplyTarget: target,

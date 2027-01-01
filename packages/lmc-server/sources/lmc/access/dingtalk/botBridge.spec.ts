@@ -2705,6 +2705,7 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
     }
     it('delivers a single live card on a DM turn, coalesces progress, and updates terminal actions immediately', async () => {
         const { w, view, update, act } = runWorld();
+        view.stages = ['early', 'inspect', 'verify', 'deliver'];
         await w.turn(dm('请派发任务'), async sid => {
             await update(sid);
             w.emit(sid, agentText('已派发'));
@@ -2713,6 +2714,8 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(cards(w)).toHaveLength(1);
         const outTrackId = cards(w)[0].body.outTrackId;
         expect(lastParams(w).body).toContain('在途子节点 2');
+        expect(lastParams(w).body).toContain('✓ inspect  ·  ✓ verify  ·  ✓ deliver');
+        expect(lastParams(w).body).not.toContain('early');
         expect(lastParams(w).body).toContain('agy → codex');
         expect(lastParams(w).b1).toBe('补充要求');
         view.note = 'Almost done';
@@ -2778,6 +2781,72 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(6).fill(outTrackId));
         expect(lastParams(w)).toMatchObject({ title: '已完成 · Report', b0: '', b2: '' });
         expect(w.live()).toHaveLength(0);
+    });
+    it('shows scoped seven-day counts above the visible runs', async () => {
+        const { w, view, act, list } = runWorld();
+        w.backend.runControl = () => ({ list, act, view: async () => view, canDisplay: () => true,
+            board: async () => ({ rows: [view], visible: () => true, overview: {
+                totalRuns7d: 12, completed7d: 11, overallCompletionRate: 11/12, firstPassSuccessRate: 9/12,
+                selfHealedCount: 2, salvagedCount: 1, avgDurationMs: 123, topFailureCategories: [],
+            } }) });
+        await w.turn(dm('/runs'));
+        expect(lastParams(w).body).toMatch(/^近 7 日：12 单 · 完成率 92% · 自愈 2 次/);
+        expect(list).not.toHaveBeenCalled();
+    });
+    it.each(['running', 'failed'] as const)('removes %s controls and content once when a group specialist is no longer public', async status => {
+        const { w, update, act, view } = runWorld();
+        const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', turnId: 'turn' };
+        await update(undefined, target);
+        if (status === 'failed') {
+            view.status = status;
+            await update(undefined, target);
+        }
+        const initial = updates(w).length;
+        w.backend.runControl = () => ({ list: async () => [], act, view: async () => null,
+            canDisplay: () => false, closure: () => 'visibility' });
+        for (let i = 0; i < 2; i++) {
+            w.advance(3000);
+            await update(undefined, target);
+        }
+        expect(updates(w)).toHaveLength(initial + 1);
+        expect(lastParams(w)).toMatchObject({ title: '专员可见范围已变更，任务状态请到网页查看', b0: '', b1: '', b2: '', f0: '' });
+        expect(JSON.stringify(lastParams(w))).not.toContain(view.name);
+    });
+    it.each([false, true])('allows only a live group admin to replace a departed card owner (board=%s)', async board => {
+        const { w, view, update, act } = runWorld();
+        const admin = 'staff003';
+        w.member(admin, { role: 'admin' });
+        w.member('staff002');
+        const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', turnId: 'turn' };
+        if (board) view.groupInitiator = { staffId: 'staff001', accountId: 'acct-staff001' };
+        else await update(undefined, target);
+        w.member('staff001', board ? { enabled: false } : { offboardedAt: new Date(1) });
+        const press = (userId: string, slot: string) => w.bridge.handleCardCallback(click({ slot },
+            { outTrackId: cards(w).at(-1)!.body.outTrackId, spaceType: 'IM_GROUP', spaceId: target.conversationId, userId }));
+        await w.turn(group(board ? '/runs' : '/run ' + view.id, { senderStaffId: admin }));
+        if (board) await press(admin, 'b0');
+        expect(cards(w)).toHaveLength(2);
+        await press('staff002', 'b2');
+        expect(act).not.toHaveBeenCalled();
+        await press(admin, 'b2');
+        expect(act).toHaveBeenCalledWith(expect.objectContaining({ staffId: admin }), view.id, 'cancel', undefined);
+    });
+    it('restores the original group initiator on the next takeover after a transient lookup failure', async () => {
+        const { w, view, act } = runWorld();
+        w.member('staff003', { role: 'admin' });
+        view.groupInitiator = { staffId: 'staff001', accountId: 'acct-staff001' };
+        const query = () => w.turn(group('/run ' + view.id, { senderStaffId: 'staff003' }));
+        const lookup = vi.spyOn(w.backend, 'memberStatus').mockRejectedValueOnce(new Error('temporary lookup failure'));
+        await query();
+        expect(lookup.mock.calls[0]?.[0]).toBe('staff001');
+        expect(cards(w)).toHaveLength(1);
+        w.advance(3000);
+        await query();
+        expect(cards(w)).toHaveLength(2);
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, {
+            outTrackId: cards(w).at(-1)!.body.outTrackId, spaceType: 'IM_GROUP', spaceId: 'cidGROUP0001', userId: 'staff001',
+        }));
+        expect(act).toHaveBeenCalledWith(expect.objectContaining({ staffId: 'staff001' }), view.id, 'cancel', undefined);
     });
     it('distinguishes a disabled specialist from a finished run and still closes the card later', async () => {
         const { w, view, update, act } = runWorld();

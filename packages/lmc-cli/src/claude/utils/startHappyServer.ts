@@ -51,6 +51,7 @@ import {
     YULOR_ACCOUNT_TOKEN_TOOL_NAMES,
     YULOR_ADMIN_TOOL_NAMES,
     YULOR_PLATFORM_TOOL_DEFS,
+    specialistProgressTool,
     GROUP_TOOL_DEFS,
     YULOR_PLATFORM_TOOL_NAMES,
     type YulorActorRole,
@@ -323,6 +324,7 @@ export function createMcpServer(
                 && z.string().uuid().safeParse(result.file.id).success) {
                 // Save only the sealed file reference, never a local path, download key or user-provided URL.
                 await runTeamSpecialist(yulor, { action: 'report_progress', run_id: birth.runId, note: '已发布文件',
+                    checkpoint: { id: 'published-files', stage: '已发布文件', summary: '文件已保存', artifactRefs: [result.file.id] },
                     deliverables: [{ kind: 'file', label: '已发布文件', url: '/saved-files/' + result.file.id }],
                 }).catch(() => {});
             }
@@ -643,18 +645,24 @@ export function createMcpServer(
                 if (isCallerIsolated()) return { content: [{ type: 'text', text: 'Isolated sessions cannot join project rooms.' }], isError: true };
                 return wrapYulor(() => runCollabRoom(scopedPort, args))();
             });
-            if (offered('team_specialist')) mcp.registerTool('team_specialist', groupBot ? GROUP_TOOL_DEFS.team_specialist : YULOR_PLATFORM_TOOL_DEFS.team_specialist, async (args) => {
+            const handleSpecialist = async (args: Parameters<typeof runTeamSpecialist>[1]) => {
                 if (isCallerIsolated()) {
-                    return { content: [{ type: 'text', text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
+                    return { content: [{ type: 'text' as const, text: 'This session is privately isolated and cannot dispatch or report Digital Specialist tasks.' }], isError: true };
                 }
-                const res = await wrapYulor(() => runTeamSpecialist(scopedPort, args as any))();
-                const action = typeof (args as { action?: unknown })?.action === 'string' ? (args as { action: string }).action : '';
-                const runId = typeof (args as { run_id?: unknown })?.run_id === 'string' ? (args as { run_id: string }).run_id : undefined;
+                const res = await wrapYulor(() => runTeamSpecialist(scopedPort, args))();
+                const { action, run_id: runId } = args;
                 if (!res.isError && (action === 'report_progress' || action === 'report_complete' || action === 'report_fail' || action === 'request_approval')) {
                     actorOptions?.onSpecialistReported?.(action, runId);
                 }
                 return res;
-            });
+            };
+            if (offered('team_specialist')) mcp.registerTool('team_specialist',
+                groupBot ? GROUP_TOOL_DEFS.team_specialist : YULOR_PLATFORM_TOOL_DEFS.team_specialist,
+                args => handleSpecialist(args as Parameters<typeof runTeamSpecialist>[1]));
+            if (specialistSession && !groupBot && !confidential && offered('report_specialist_progress')) {
+                mcp.registerTool('report_specialist_progress', specialistProgressTool,
+                    args => handleSpecialist({ ...args, action: 'report_progress' } as Parameters<typeof runTeamSpecialist>[1]));
+            }
             if (offered('executive_intel_search')) mcp.registerTool('executive_intel_search', YULOR_PLATFORM_TOOL_DEFS.executive_intel_search, async (args) => {
                 if (isCallerPeerFlagIsolated()) {
                     return { content: [{ type: 'text', text: 'This session is privately isolated and cannot run cross-team executive intelligence search.' }], isError: true };
@@ -1278,7 +1286,8 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         actorRole,
         includeAdminTools,
         excludeAccountTools: isLegacyOverrideMember,
-        toolNames: [...HAPPY_MCP_TOOL_NAMES, 'read_member_workspace'].filter(name => {
+        toolNames: [...HAPPY_MCP_TOOL_NAMES, 'read_member_workspace', 'report_specialist_progress'].filter(name => {
+            if (name === 'report_specialist_progress' && (!isSpecialistSession || host?.isGroupBot || isConfidential || isLegacyOverrideMember)) return false;
             if (name === 'read_member_workspace' && (!isSpecialistSession || !sharedRuntimeInfo?.specialistMemberRun)) return false;
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;
             if (isQuickAsk && !QUICK_ASK_ALLOWED_TOOL_NAMES.has(name)) return false;

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.243` · `Agent 1.2.382`** — Usa /runs en DingTalk para consultar el progreso y reanudar una tarea desde su tarjeta. Los detalles del dispositivo distinguen los proveedores desactivados de las CLI que faltan.
+> **`v2.10.244` · `Agent 1.2.383`** — Los especialistas pueden consultar las etapas y las claves de acción guardadas antes de repetir una tarea. El panel muestra las tasas de finalización, las recuperaciones y los errores frecuentes de los últimos siete días.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

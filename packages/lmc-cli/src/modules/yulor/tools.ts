@@ -1,6 +1,6 @@
 import { allowsGroupAction } from './groupActions';
 import axios from 'axios';
-import { hrCreationArgs, type HrCreationArgs } from './toolSchemas';
+import { hrCreationArgs, specialistCheckpoint, specialistEffectKey, type HrCreationArgs } from './toolSchemas';
 import { readSpecialistBirthFromEnv } from './specialistRuntime';
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -4043,6 +4043,8 @@ export async function runTeamSpecialist(
         specialist_id?: string;
         run_id?: string;
         reuse_run_id?: string;
+        checkpoint?: { id: string; stage: string; summary: string; artifactRefs?: string[] };
+        effectKey?: string;
         status?: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'cancelled';
         limit?: number;
         title?: string;
@@ -4154,8 +4156,13 @@ export async function runTeamSpecialist(
                         : args.action === 'report_fail'
                             ? 'fail'
                             : 'escalate';
-                if (mappedAction === 'progress' && !args.note?.trim()) {
-                    return { isError: true, text: 'report_progress requires note.' };
+                const checkpoint = specialistCheckpoint.optional().safeParse(args.checkpoint);
+                const key = specialistEffectKey.optional().safeParse(args.effectKey);
+                if (!checkpoint.success || !key.success || (mappedAction !== 'progress' && (checkpoint.data || key.data))) {
+                    return { isError: true, text: 'Invalid checkpoint or effectKey for report_progress.' };
+                }
+                if (mappedAction === 'progress' && !args.note?.trim() && !checkpoint.data && !key.data) {
+                    return { isError: true, text: 'report_progress requires note, checkpoint or effectKey.' };
                 }
                 if (mappedAction === 'complete' && !args.summary?.trim()) {
                     return { isError: true, text: 'report_complete requires summary.' };
@@ -4173,6 +4180,8 @@ export async function runTeamSpecialist(
                     {
                         sessionId: port.sessionId,
                         action: mappedAction,
+                        ...(checkpoint.data ? { checkpoint: checkpoint.data } : {}),
+                        ...(key.data ? { effectKey: key.data } : {}),
                         ...(args.note?.trim() ? { note: args.note.trim() } : {}),
                         ...(args.summary?.trim() ? { summary: args.summary.trim() } : {}),
                         ...(args.error?.trim() ? { error: args.error.trim() } : {}),

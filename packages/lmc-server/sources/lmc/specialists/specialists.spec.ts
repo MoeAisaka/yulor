@@ -16,7 +16,7 @@ import { deliverSpecialistReceipt } from './receipts';
 import { dispatchEngines, filterDispatchGrant, canUseChildMachine } from './leadPolicy';
 import { canMintLead, requireLeadRun } from './leadWorkers';
 import { specialistToolchainGrant, specialistWorkspacePolicy } from './workspace';
-import { specialistToolApprover, specialistStore } from './store';
+import { computeReliabilityOverview, computeSpecialistStats, specialistToolApprover, specialistStore } from './store';
 import { isSafeDeliverableUrl, MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS, type DigitalSpecialist } from './types';
 
 describe('Digital Specialists (v2.10.160)', () => {
@@ -36,7 +36,7 @@ describe('Digital Specialists (v2.10.160)', () => {
     const attachOrResumeSession = vi.fn();
     let finishAlerts: Array<{ reviewReturned?: boolean; runId: string; status: string; recipients: string[] }>;
     let pendingChild = false;
-    let failResume: false | 'safe' | 'uncertain' = false;
+    let failResume: false | 'safe' | 'uncertain' | 'timeout' = false;
     let childWorking = false;
     let control: ReturnType<typeof registerSpecialistRoutes>['runControl'];
     const cardUpdates = vi.fn(async (_run: import('./types').SpecialistRun) => {});
@@ -190,6 +190,7 @@ describe('Digital Specialists (v2.10.160)', () => {
                 return { ok: true, sessionId: `sess_spec_${nextSessionSeq++}` };
             },
             continueSpecialistSession: async ({ specialist, run, sessionId, prompt, machineId, allowedMarketplaceItemIds }) => {
+                if (failResume === 'timeout') throw new Error('30s transport timeout');
                 if (failResume) return { ok: false, retryCold: failResume === 'safe' };
                 continuedPayloads.push({ sessionId, runId: run.id, prompt, machineId, allowedMarketplaceItemIds, allowChildWorkers: specialist?.execution.allowChildWorkers });
                 return { ok: true };
@@ -320,6 +321,114 @@ describe('Digital Specialists (v2.10.160)', () => {
                 payload: { title: 'Verify', prompt: 'Inspect rules' } })).json().run;
         };
         const owner = { accountId: 'acct_owner', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        it('persists bounded, sanitized checkpoints and denies unauthorized or duplicate effects', async () => {
+            const run = await launch();
+            const post = (body: object, token = 'spec-session-1') => app.inject({
+                method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+                headers: { authorization: 'Bearer ' + token }, payload: { sessionId: run.sessionId, action: 'progress', ...body },
+            });
+            const checkpoint = { id: 'inspect', stage: 'Inspect', summary: 'Verified token=hidden', artifactRefs: ['ref', 'ref'] };
+            const payload = { checkpoint, effectKey: ' send:report/1 ' };
+            expect((await post(payload, 'eng-web')).statusCode).toBeGreaterThanOrEqual(400);
+            expect((await post({ ...payload, sessionId: 'foreign' })).statusCode).toBeGreaterThanOrEqual(400);
+            const jwtLike = ['a'.repeat(12), 'b'.repeat(14), 'c'.repeat(10)].join('.');
+            expect((await post({ effectKey: jwtLike })).statusCode).toBe(400);
+            expect((await post({ checkpoint: { ...checkpoint, id: 'published-files', artifactRefs: ['a', 'b', 'c', 'd', 'e'] } })).statusCode).toBe(400);
+            expect((await post({ effectKey: 'path with spaces' })).statusCode).toBe(400);
+            expect((await post({ checkpoint: { ...checkpoint, summary: 'x'.repeat(241) } })).statusCode).toBe(400);
+            const result = await post(payload);
+            expect(result.statusCode).toBe(200);
+            expect(result.body).not.toContain('send:report');
+            expect(result.body).not.toContain('Verified token');
+            specialistStore.resetCacheForTests();
+            const stored = specialistStore.getRun(run.id)!;
+            expect(stored.checkpoints).toMatchObject([{ stage: 'Inspect', artifactRefs: ['ref'], at: nowMs }]);
+            expect(JSON.stringify(stored.checkpoints)).not.toContain('hidden');
+            const updates = cardUpdates.mock.calls.length;
+            expect((await post({ effectKey: 'send:report/1', note: 'overwrite' })).json()).toEqual({ ok: true, duplicate: true });
+            expect(cardUpdates).toHaveBeenCalledTimes(updates);
+            expect(specialistStore.getRun(run.id)).toEqual(stored);
+            for (let i = 2; i <= 20; i++) {
+                const id = 'step' + i;
+                expect((await post({ effectKey: 'send:report/' + i, checkpoint: { ...checkpoint, id, stage: id } })).statusCode).toBe(200);
+            }
+            expect((await post({ checkpoint: { ...checkpoint, id: 'step20', stage: 'Updated' } })).statusCode).toBe(200);
+            expect((await post({ effectKey: 'excess' })).statusCode).toBe(409);
+            specialistStore.resetCacheForTests();
+            expect((await post(payload)).json().duplicate).toBe(true);
+            expect(specialistStore.getRun(run.id)?.effectKeys).toHaveLength(20);
+            expect(specialistStore.getRun(run.id)?.checkpoints?.map(cp => cp.id)).toEqual([15, 16, 17, 18, 19, 20].map(i => 'step' + i));
+            expect((await control.view(owner, run.id))?.stages).toEqual(['step18', 'step19', 'Updated']);
+        });
+        it('merges six published files and preserves the business stage across reloads', async () => {
+            const run = await launch();
+            const report = (checkpoint: { id: string; stage: string; summary: string; artifactRefs?: string[] }) =>
+                specialistStore.reportFromSession({ runId: run.id, sessionId: run.sessionId, action: 'progress', checkpoint }, nowMs);
+            report({ id: 'verify', stage: '完成数据核验', summary: 'Checked' });
+            const ids = Array.from({ length: 6 }, (_, i) => '00000000-0000-4000-8000-00000000000' + i);
+            for (const id of [...ids, ids[5]]) {
+                report({ id: 'published-files', stage: '已发布文件', summary: '文件已保存', artifactRefs: [id] });
+                specialistStore.resetCacheForTests();
+            }
+            expect(specialistStore.getRun(run.id)?.checkpoints).toMatchObject([
+                { id: 'verify', stage: '完成数据核验' }, { id: 'published-files', artifactRefs: ids },
+            ]);
+        });
+        it('computes seven-day first pass, recovery, duration, partial results and fixed top three categories', async () => {
+            const base = specialistStore.getRun((await launch()).id)!;
+            const done = { ...base, status: 'completed' as const, createdAt: nowMs - 2000, completedAt: nowMs };
+            const failed = (error: string) => ({ ...done, status: 'failed' as const, error });
+            const runs = [done, { ...done, retryCount: 1 }, { ...done, recoveredDispatch: true }, { ...done, retryOf: 'prior', recoveredDispatch: true },
+                { ...failed('timeout raw-details'), partialResult: true, progressNote: 'useful' }, failed('超时'), failed('403'),
+                failed('offline'), failed('quota'), base, { ...done, createdAt: nowMs - 7 * 86400000 - 1 }, { ...done, createdAt: nowMs + 1 }];
+            const result = computeReliabilityOverview(runs, nowMs);
+            expect(result).toMatchObject({ totalRuns7d: 10, completed7d: 4, firstPassSuccessRate: 0.1, overallCompletionRate: 0.4,
+                avgDurationMs: 2000, selfHealedCount: 3, salvagedCount: 1 });
+            expect(result.topFailureCategories).toEqual([{ category: 'timeout', count: 2 }, { category: 'access', count: 1 }, { category: 'offline', count: 1 }]);
+            expect(computeSpecialistStats(runs, base.specialistId, nowMs)).toMatchObject({ selfHealed7d: 3, salvaged7d: 1, avgDurationMs: 2000 });
+            const restarted = computeReliabilityOverview([{ ...done, retryOf: 'prior', recoveredDispatch: false }], nowMs);
+            expect(restarted).toMatchObject({ firstPassSuccessRate: 0, selfHealedCount: 0, completed7d: 1 });
+            expect(computeReliabilityOverview([], nowMs)).toMatchObject({ totalRuns7d: 0, overallCompletionRate: 0, avgDurationMs: 0, topFailureCategories: [] });
+        });
+        it.each(['safe', 'uncertain', 'timeout'] as const)('only closes approved runs on confirmed non-delivery (%s)', async mode => {
+            const run = await launch();
+            const url = '/v1/lmc/specialists/runs/' + run.id;
+            const escalation = await app.inject({ method: 'POST', url: url + '/report', headers: { authorization: 'Bearer spec-session-1' },
+                payload: { sessionId: run.sessionId, action: 'escalate', reason: 'Review', proposedAction: 'Continue' } });
+            await control.act(owner, run.id, 'steer', 'private instruction');
+            failResume = mode;
+            const decision = await app.inject({ method: 'POST', url: url + '/decision', headers: adminHeaders,
+                payload: { approvalId: escalation.json().run.pendingApproval.id, decision: 'approve' } });
+            expect(decision.statusCode).toBe(200);
+            const status = mode === 'safe' ? 'failed' : 'running';
+            expect(decision.json().run.status).toBe(status);
+            expect(decision.body).not.toContain('private instruction');
+            expect(cardUpdates.mock.calls.at(-1)?.[0].status).toBe(status);
+            specialistStore.resetCacheForTests();
+            const stored = specialistStore.getRun(run.id)!;
+            expect(stored.pendingSteer).toBeFalsy();
+            expect(stored.status).toBe(status);
+            if (mode === 'safe') {
+                expect(stored.error).toContain('补充要求未送达');
+                expect(decision.json().deliveryWarning).toBe(stored.error);
+                expect(finishAlerts).toHaveLength(1);
+                return;
+            }
+            expect(stored.progressNote).toContain('续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑');
+            expect(stored.progressNote).toContain('补充要求');
+            expect(decision.json().deliveryWarning).toBe(stored.progressNote);
+            expect(stored.completedAt).toBeNull();
+            expect(finishAlerts).toHaveLength(0);
+            expect(stoppedSessions).toHaveLength(0);
+            expect(revokeSpecialistSessionTokens).not.toHaveBeenCalled();
+            await expect(control.act(owner, run.id, 'resume')).rejects.toThrow();
+            const replay = await app.inject({ method: 'POST', url: url + '/decision', headers: adminHeaders,
+                payload: { approvalId: escalation.json().run.pendingApproval.id, decision: 'approve' } });
+            expect(replay.statusCode).toBe(409);
+            const late = await app.inject({ method: 'POST', url: url + '/report', headers: { authorization: 'Bearer spec-session-1' },
+                payload: { sessionId: run.sessionId, action: 'complete', summary: 'Done' } });
+            expect(late.json().run.status).toBe('completed');
+        });
         it.each(['disabled', 'deleted'])('allows only neutral closure in the original scope after a specialist is %s', async change => {
             const run = await launch();
             expect(control.closure?.(owner, run.id)).toBeNull();
@@ -382,13 +491,18 @@ describe('Digital Specialists (v2.10.160)', () => {
         it.each(['restart', 'resume', 'switch'] as const)('creates one authorized %s and preserves task identity on replay', async action => {
             const run = await launch();
             const input = { runId: run.id, sessionId: run.sessionId };
-            specialistStore.reportFromSession({ ...input, action: 'progress', note: 'completed step A' }, nowMs);
+            specialistStore.reportFromSession({ ...input, action: 'progress', note: 'completed step A',
+                checkpoint: { id: 'stage-A', stage: 'Inspect logs', summary: 'Checked first file' }, effectKey: 'mail:once' }, nowMs);
             specialistStore.reportFromSession({ ...input, action: 'fail', automatic: true, error: 'timeout' }, nowMs);
             expect((await control.view(owner, run.id))?.canSwitch).toBe(true);
             const next = await control.act(owner, run.id, action);
             expect(next.id).not.toBe(run.id);
             const created = specialistStore.getRun(next.id)!;
             expect(created).toMatchObject({ status: 'running', inputPrompt: 'Inspect rules', retryOf: run.id, triggeredByAccountId: owner.accountId });
+            specialistStore.resetCacheForTests();
+            expect(specialistStore.getRun(next.id)?.recoveredDispatch).toBe(action === 'resume');
+            expect(created.effectKeys).toEqual(action === 'resume' ? ['mail:once'] : undefined);
+            if (action === 'resume') expect(dispatchedPayloads.at(-1)?.prompt).toContain('Checked first file');
             if (action === 'resume') expect(created.contextSummary).toContain('completed step A');
             else expect(created.contextSummary).toBeFalsy();
             expect(created.executionSnapshot?.dispatchedAgent).toBe(action === 'switch' ? 'codex' : 'agy');
@@ -410,6 +524,7 @@ describe('Digital Specialists (v2.10.160)', () => {
                 specialistStore.cancelRun({ runId: r.id, actorId: owner.accountId, actorName: 'Owner' }, ++nowMs);
             }
             expect(await control.list(owner)).toHaveLength(5);
+            expect((await control.board!(owner)).overview.totalRuns7d).toBe(7);
         });
         it('requires the public group receipt and permits only original staff or an administrator to mutate', async () => {
             const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
@@ -428,6 +543,14 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(await control.list(owner)).toEqual([]);
             expect(await control.list({ ...actor, groupId: 'cidB' })).toEqual([]);
             expect(await control.list({ ...actor, recognizes: () => false })).toEqual([]);
+            const groupTotal = async (token: string) => (await app.inject({ method: 'GET', url: '/v1/lmc/specialists',
+                headers: { authorization: 'Bearer ' + token } })).json().reliabilityOverview.totalRuns7d;
+            expect(await groupTotal('group-bot')).toBe(1);
+            expect(await groupTotal('group-b')).toBe(0);
+            const summary = await control.board!(actor);
+            expect(summary.overview.totalRuns7d).toBe(1);
+            expect((await control.board!({ ...actor, groupId: 'cidB' })).overview.totalRuns7d).toBe(0);
+            expect((await control.board!(owner)).overview.totalRuns7d).toBe(0);
             const board = await control.list(member);
             expect(board[0]).not.toHaveProperty('groupInitiator');
             expect(await control.view(member, run.id)).not.toHaveProperty('groupInitiator');
@@ -440,6 +563,14 @@ describe('Digital Specialists (v2.10.160)', () => {
             await control.act(actor, run.id, 'steer', 'include totals');
             await control.act({ ...member, accountId: 'acct_admin' }, run.id, 'cancel');
             expect(specialistStore.getRun(run.id)?.status).toBe('cancelled');
+            cardUpdates.mockClear();
+            const changed = await app.inject({ method: 'PATCH', url: '/v1/lmc/specialists/admin/' + specialist.id,
+                headers: adminHeaders, payload: { audience: exclusive } });
+            expect(changed.statusCode).toBe(200);
+            expect(cardUpdates.mock.calls.at(-1)?.[0].id).toBe(run.id);
+            expect(control.closure?.(actor, run.id)).toBe('visibility');
+            expect(summary.visible()).toBe(false);
+            expect((await control.board!(actor)).overview.totalRuns7d).toBe(0);
         });
         it('lets a regular member without cluster access dispatch a public specialist on its assigned primary only', async () => {
             const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' }, execution: {
@@ -452,6 +583,12 @@ describe('Digital Specialists (v2.10.160)', () => {
             const first = (await dispatch()).json().run;
             expect(first.status).toBe('running');
             expect(specialistStore.getRun(first.id)?.executionSnapshot?.inheritMember).toBe(true);
+            const roster = async (token: string) => (await app.inject({ method: 'GET', url: '/v1/lmc/specialists',
+                headers: { authorization: 'Bearer ' + token } })).json();
+            expect((await roster('eng-web')).reliabilityOverview.totalRuns7d).toBe(1);
+            const other = await roster('ops-web');
+            expect(other.reliabilityOverview.totalRuns7d).toBe(0);
+            expect(other.specialists.find((s: { id: string }) => s.id === specialist.id).stats.runs7d).toBe(0);
             expect(launched).toEqual(['agy']);
             liveEngines = ['codex'];
             expect((await dispatch()).json().run.status).toBe('failed');
@@ -1539,7 +1676,41 @@ describe('Digital Specialists (v2.10.160)', () => {
         }
     });
 
-    it.each(['match', 'isolated', 'other caller', 'configuration changed', 'busy', 'unavailable', 'uncertain', 'group'])('continues only eligible runs (%s)', async scenario => {
+    it.each(['completed', 'failed', 'cancelled'] as const)('separates native session reuse from recovery after %s', async status => {
+        const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', audience: exclusive })).json().specialist;
+        const dispatch = async (title: string, reuseRunId?: string) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+                headers: adminHeaders, payload: { title, prompt: title, reuseRunId } });
+            expect(response.statusCode).toBe(201);
+            return response.json().run;
+        };
+        const first = await dispatch('Monday report');
+        const source = { sessionId: first.sessionId, runId: first.id };
+        specialistStore.reportFromSession({ ...source, action: 'progress', checkpoint: {
+            id: 'inspect', stage: 'Inspect', summary: 'Monday verified',
+        }, effectKey: 'mail:monday' }, nowMs);
+        if (status === 'cancelled') specialistStore.cancelRun({ runId: first.id, actorId: 'acct_admin', actorName: 'Admin' }, nowMs);
+        else specialistStore.reportFromSession({ ...source, action: status === 'completed' ? 'complete' : 'fail', summary: 'Monday' }, nowMs);
+        specialistStore.resetCacheForTests();
+        const second = await dispatch('Tuesday report', first.id);
+        expect(second.sessionId).toBe(first.sessionId);
+        const prompt = continuedPayloads[0].prompt;
+        const recover = status !== 'completed';
+        expect(prompt.indexOf('完成阶段可用 report_specialist_progress')).toBeGreaterThanOrEqual(0);
+        expect(prompt.indexOf('完成阶段可用 report_specialist_progress')).toBeLessThan(prompt.indexOf('不可信业务输入数据'));
+        if (recover) expect(prompt.indexOf('跳过已完成阶段')).toBeLessThan(prompt.indexOf('不可信业务输入数据'));
+        for (const text of ['跳过已完成阶段', 'Monday verified', 'mail:monday']) expect(prompt.includes(text)).toBe(recover);
+        const stored = specialistStore.getRun(second.id)!;
+        expect(stored.recoveredDispatch).toBe(recover);
+        expect(stored.checkpoints?.map(cp => cp.id) ?? []).toEqual(recover ? ['inspect'] : []);
+        expect(stored.effectKeys ?? []).toEqual(recover ? ['mail:monday'] : []);
+        specialistStore.reportFromSession({ sessionId: second.sessionId, runId: second.id, action: 'complete', summary: 'Tuesday' }, nowMs);
+        expect(computeReliabilityOverview(specialistStore.listRuns({ specialistId: spec.id }), nowMs)).toMatchObject({
+            totalRuns7d: 2, selfHealedCount: recover ? 1 : 0, firstPassSuccessRate: recover ? 0 : 1,
+        });
+    });
+
+    it.each(['match', 'isolated', 'other caller', 'configuration changed', 'host changed', 'busy', 'unavailable', 'uncertain', 'group'])('continues only eligible runs (%s)', async scenario => {
         const shared = ['isolated', 'group', 'other caller'].includes(scenario);
         const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin',
             audience: shared ? { ...exclusive, mode: 'all' } : exclusive })).json().specialist;
@@ -1551,8 +1722,11 @@ describe('Digital Specialists (v2.10.160)', () => {
         };
         const actor = shared ? 'eng-web' : 'admin-web';
         const first = await dispatch(actor);
+        specialistStore.reportFromSession({ sessionId: first.sessionId, runId: first.id, action: 'progress',
+            checkpoint: { id: 'one', stage: 'Stage one', summary: 'Verified reference' }, effectKey: 'publish:verified' }, nowMs);
         if (scenario !== 'busy') specialistStore.reportFromSession({ sessionId: first.sessionId, runId: first.id,
-            action: 'complete', summary: 'original' }, nowMs);
+            action: 'fail', summary: 'original' }, nowMs);
+        if (scenario === 'host changed') specialistStore.updateSpecialist(spec.id, { execution: { machineId: 'mach_2' } }, nowMs);
         if (scenario === 'configuration changed') specialistStore.updateSpecialist(spec.id, { execution: { model: 'other' } }, nowMs);
         failResume = scenario === 'unavailable' ? 'safe' : scenario === 'uncertain' ? 'uncertain' : false;
         specialistStore.resetCacheForTests();
@@ -1560,6 +1734,16 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(second.id).not.toBe(first.id);
         expect(continuedPayloads.length).toBe(scenario === 'match' ? 1 : 0);
         expect(dispatchedPayloads).toHaveLength(['match', 'uncertain'].includes(scenario) ? 1 : 2);
+        if (scenario !== 'uncertain') {
+            const prompt = (scenario === 'match' ? continuedPayloads : dispatchedPayloads).at(-1)!.prompt;
+            const eligible = ['match', 'isolated', 'host changed', 'unavailable'].includes(scenario);
+            expect(prompt.includes('publish:verified')).toBe(eligible);
+            expect(prompt.includes('Verified reference')).toBe(eligible);
+            if (eligible && second.sessionId) {
+                expect(specialistStore.reportFromSession({ sessionId: second.sessionId, runId: second.id, action: 'progress',
+                    effectKey: 'publish:verified' }, nowMs).duplicate).toBe(true);
+            }
+        }
         if (scenario !== 'group') expect(first.sessionId === second.sessionId).toBe(scenario === 'match');
         expect(specialistStore.getRun(first.id)?.summary).toBe(scenario === 'busy' ? null : 'original');
         if (scenario === 'match') {

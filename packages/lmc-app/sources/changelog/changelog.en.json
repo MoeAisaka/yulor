@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.243 — DingTalk progress cards and task dashboard",
+  "latestTitle": "Yulor 2.10.244 — Specialist checkpoints and seven-day reliability",
   "entries": [
+    {
+      "title": "Yulor 2.10.244 — Specialist checkpoints and seven-day reliability",
+      "summary": "2027-01-01 · Resumed tasks can check recorded stages and actions before repeating work.",
+      "markdown": "- **Agent 1.2.383** Specialists can record checkpoints and action keys. Repeated reports return a duplicate flag. Resumed tasks receive the records to verify and skip completed work.\n- **Reliability** The specialist dashboard shows first-pass and overall completion, recoveries, partial results, mean duration and common failure categories for visible runs over seven days. DingTalk /runs summarizes only personal or current group tasks.\n- **Progress cards** See the last three stages. Admins can retrieve group cards after the requester leaves. Group controls disappear when access changes. Failed restarts after approval flag undelivered instructions."
+    },
     {
       "title": "Yulor 2.10.243 — DingTalk progress cards and task dashboard",
       "summary": "2027-01-01 · Send /runs in a direct or group chat to check tasks, add instructions, stop work or recover a run.",

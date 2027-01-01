@@ -67,7 +67,21 @@ export interface SpecialistRun {
     completedAt: number | null;
 }
 
+export interface ReliabilityOverview {
+    totalRuns7d: number;
+    completed7d: number;
+    firstPassSuccessRate: number;
+    overallCompletionRate: number;
+    selfHealedCount: number;
+    salvagedCount: number;
+    avgDurationMs: number;
+    topFailureCategories: { category: 'timeout' | 'offline' | 'quota' | 'access' | 'other'; count: number }[];
+}
+
 export interface SpecialistStats {
+    avgDurationMs?: number;
+    selfHealed7d?: number;
+    salvaged7d?: number;
     runsTotal: number;
     runs7d: number;
     completed7d: number;
@@ -203,6 +217,7 @@ export interface LiveReadingRoomSpecialist {
 }
 
 export interface SpecialistsResponse {
+    reliabilityOverview?: ReliabilityOverview;
     canManage: boolean;
     canCreateSpecialist?: boolean;
     canReviewPublish?: boolean;
@@ -352,6 +367,7 @@ export const postSpecialistScheduleNow = (specialistId: string) =>
 // ---------------------------------------------------------------------------
 
 export interface SpecialistsState {
+    reliabilityOverview?: ReliabilityOverview;
     specialists: DigitalSpecialist[];
     runs: SpecialistRun[];
     canManage: boolean;
@@ -434,6 +450,7 @@ export function refreshSpecialists(options?: { force?: boolean }): Promise<void>
     const current = () => owner === mine && token() === mine;
     const isLatestRoster = () => need === Need.count || seq === refreshSeq;
     const rosterPart = (roster: SpecialistsResponse) => ({
+        reliabilityOverview: roster?.reliabilityOverview,
         specialists: list<DigitalSpecialist>(roster?.specialists), canManage: roster?.canManage === true,
         // A server from before self-service says nothing, and only its administrators create.
         canCreateSpecialist: (roster?.canCreateSpecialist ?? roster?.canManage) === true,

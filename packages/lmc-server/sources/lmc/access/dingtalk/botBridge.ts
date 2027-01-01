@@ -2805,6 +2805,14 @@ export function createDingtalkBotBridge(deps: {
                 },
             };
         },
+        async groupOwner(caller, owner) {
+            if (!caller.isGroup || personal || await currentActor(owner).catch(() => false)) return owner;
+            const sender = await deps.backend.findSender(caller.corpId, caller.staffId);
+            if (sender?.role !== 'admin' || sender.accountId !== caller.accountId || !await currentActor(caller)) {
+                throw new Error('run_card_revoked');
+            }
+            return caller;
+        },
         async retire(t, track, visible) {
             // Revoke stale slots even if DingTalk refuses the cosmetic update.
             cardInstances.delete(track);

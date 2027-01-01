@@ -10,7 +10,7 @@ export type RunTarget = {
 };
 type Live = {
     target: RunTarget; last?: number; track?: string; timer?: unknown; busy?: Promise<void>;
-    terminal?: boolean; disabled?: boolean; retries?: number; markdownEnded?: boolean;
+    terminal?: boolean; paused?: 'disabled' | 'visibility'; retries?: number; markdownEnded?: boolean;
 };
 const retryDelays = [3000, 10_000, 30_000];
 const key = (t: RunTarget) => JSON.stringify([t.appKey, t.corpId, t.isGroup, t.conversationId, t.department, t.staffId, t.accountId]);
@@ -26,6 +26,7 @@ export function progressPanel(r: RunView, now: number): BotPanel {
         title: badge(r) + ' · ' + r.name,
         body: [
             r.id + ' · ' + r.engine + ' · ' + Math.floor(seconds / 60) + '分' + seconds % 60 + '秒 · 在途子节点 ' + (r.children ?? '未知'),
+            r.stages?.slice(-3).map(stage => '✓ ' + stage).join('  ·  '),
             r.note && '当前 · ' + r.note,
             ...r.milestones.filter(m => m !== r.note).map(m => '- ' + m),
         ].filter(Boolean).join('\n\n'),
@@ -41,6 +42,7 @@ export function createRunCards(deps: {
     control: () => RunControl | undefined;
     actor: (t: RunTarget, retry: boolean) => Promise<RunActor>;
     paint: (t: RunTarget, panel: BotPanel, visible: () => boolean, track?: string, fallback?: boolean) => Promise<string | undefined>;
+    groupOwner: (caller: RunTarget, owner: RunTarget) => Promise<RunTarget>;
     retire: (t: RunTarget, track: string, visible: () => boolean) => Promise<void>;
     hint: (t: RunTarget, text: string) => Promise<void>;
 }) {
@@ -71,12 +73,13 @@ export function createRunCards(deps: {
             if (live.get(id) !== state || !ctrl) return;
             const neutral = !r && state.track ? ctrl.closure?.(actor, id) : null;
             if (!neutral && !r?.canControl) return;
-            if (neutral === 'disabled' && state.disabled) return;
-            state.disabled = false;
+            if (neutral && neutral === state.paused) return;
+            state.paused = undefined;
             terminal = !r || !activeRun(r);
             // A template-less bot gets one initial Markdown card and, on failure, rescue actions.
             if (!state.track && state.last !== undefined && !manual && r?.status !== 'failed') return;
-            const message = neutral === 'disabled' ? '专员已停用，任务状态请到网页查看' : '任务已结束';
+            const message = neutral === 'visibility' ? '专员可见范围已变更，任务状态请到网页查看'
+                : neutral === 'disabled' ? '专员已停用，任务状态请到网页查看' : '任务已结束';
             const panel = r ? progressPanel(r, deps.now())
                 : { title: message, body: message, buttons: [], footer: [] };
             const visible = () => live.get(id) === state && (neutral
@@ -89,12 +92,12 @@ export function createRunCards(deps: {
             if (written) {
                 state.track = written;
                 state.retries = undefined;
-                state.disabled = neutral === 'disabled';
-                state.terminal = terminal && !state.disabled;
+                state.paused = neutral === 'disabled' || neutral === 'visibility' ? neutral : undefined;
+                state.terminal = terminal && !state.paused;
             } else if (!state.track && terminal) state.markdownEnded = true;
         })().catch(() => {}).finally(() => {
             state.busy = undefined;
-            if (live.get(id) !== state || !terminal || !state.track || state.terminal || state.disabled) return;
+            if (live.get(id) !== state || !terminal || !state.track || state.terminal || state.paused) return;
             const index = state.retries ?? 0;
             state.retries = index + 1;
             if (index < retryDelays.length) {
@@ -123,6 +126,10 @@ export function createRunCards(deps: {
         async updated(run: SpecialistRun, target?: RunTarget) {
             if (!deps.control() || run.triggerKind !== 'manual') return;
             const state = live.get(run.id) ?? (target && activeRun(run) ? track(run.id, target) : undefined);
+            if (state?.terminal && state.track && state.target.isGroup) {
+                const actor = await deps.actor(state.target, false);
+                if (deps.control()?.closure?.(actor, run.id) === 'visibility') state.terminal = false;
+            }
             if (state) await refresh(run.id, state, !activeRun(run));
         },
         async command(t: RunTarget, raw: string, boardTrack?: string, inPlace = false): Promise<boolean> {
@@ -145,16 +152,21 @@ export function createRunCards(deps: {
                 const board = /^\/runs(?:\s+(\d{1,4}))?$/.exec(cmd);
                 if (board) {
                     const actor = await deps.actor(t, false);
-                    const rows = await ctrl.list(actor);
+                    const snapshot = await ctrl.board?.(actor);
+                    const rows = snapshot?.rows ?? await ctrl.list(actor);
+                    const stats = snapshot?.overview;
+                    const summary = stats ? '近 7 日：' + stats.totalRuns7d + ' 单 · 完成率 '
+                        + (stats.totalRuns7d ? Math.round(stats.overallCompletionRate * 100) + '%' : '—')
+                        + ' · 自愈 ' + stats.selfHealedCount + ' 次' : '';
                     const page = Math.max(1, Math.min(Number(board[1] || 1), Math.ceil(rows.length / 12)));
                     const items = rows.slice((page - 1) * 12, page * 12);
                     await deps.paint(t, {
                         title: t.isGroup ? '本群公开任务' : '我的专员任务',
-                        body: items.map((r, i) => (i + 1) + '. ' + badge(r) + ' · ' + r.name + ' · ' + r.id).join('\n\n') || '暂无任务',
+                        body: [summary, items.map((r, i) => (i + 1) + '. ' + badge(r) + ' · ' + r.name + ' · ' + r.id).join('\n\n') || '暂无任务'].filter(Boolean).join('\n\n'),
                         buttons: items.map((r, i) => ({ label: (i + 1) + ' · ' + badge(r), command: '/run ' + r.id })),
                         footer: [page - 1, page + 1].filter(p => p > 0 && p <= Math.ceil(rows.length / 12))
                             .map(p => ({ label: p < page ? '上一页' : '下一页', command: '/runs ' + p })),
-                    }, () => items.every(r => ctrl.canDisplay(actor, r.id)), boardTrack, true);
+                    }, () => (!snapshot || snapshot.visible()) && items.every(r => ctrl.canDisplay(actor, r.id)), boardTrack, true);
                     return true;
                 }
                 const parsed = /^\/run(?:-(steer|cancel|resume|restart|switch))?\s+(\S+)(?:\s+([\s\S]+))?$/.exec(cmd);
@@ -182,9 +194,10 @@ export function createRunCards(deps: {
                     return true;
                 }
                 const previous = live.get(id);
-                // Group administrators act as themselves, but do not acquire the initiator's card binding.
-                const owner = t.isGroup && (previous?.target ?? view.groupInitiator);
-                const target = owner ? { ...t, staffId: owner.staffId, accountId: owner.accountId } : t;
+                // Keep the original binding while the initiator is active.
+                const owner = t.isGroup && (view.groupInitiator ?? previous?.target);
+                const target = owner && owner.staffId !== t.staffId
+                    ? await deps.groupOwner(t, { ...t, staffId: owner.staffId, accountId: owner.accountId }) : t;
                 if (!action) {
                     if (!inPlace && previous?.track) {
                         // Keep the previous card and its retry timer until the replacement actually exists.
@@ -201,7 +214,7 @@ export function createRunCards(deps: {
                         }
                         // Let any already-sent PUT finish first so it cannot restore the old controls.
                         await previous.busy;
-                        await deps.retire(previous.target, previous.track, () => ctrl.canDisplay(actor, id)).catch(() => {});
+                        await deps.retire(target, previous.track, () => ctrl.canDisplay(actor, id)).catch(() => {});
                     } else await refresh(id, track(id, target, !inPlace), !activeRun(view), true);
                 } else if (action === 'steer' && !activeRun(view)) {
                     await hint('任务已结束，内容未提交。请用 /run ' + id + ' 查看结果或续跑。');

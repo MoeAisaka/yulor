@@ -13,6 +13,7 @@ import {
 } from '@/sync/apiSpecialists';
 import { usePaneMotion } from '@/hooks/usePaneMotion';
 import { t } from '@/text';
+import { SpecialistReliabilityCard } from '../briefings/SpecialistMetricsCard';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { FoldedText } from '../LiaisonHubPane';
 import { MissionBadge, MissionButton, MissionField, MissionNotice } from '../missionUi';
@@ -357,8 +358,9 @@ function Empty({ icon, title, body, action }: { icon: keyof typeof Ionicons.glyp
 export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focusRunId, onOpenSession }: { focusRunId?: string; onOpenSession: OpenSession }) {
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
-    const wide = useWindowDimensions().width >= 860;
-    const { specialists, runs, canCreateSpecialist, defaultWebhookTemplate, pendingApprovalsCount, loaded, error } = useSpecialistsStore();
+    const { width } = useWindowDimensions();
+    const wide = width >= 860;
+    const { reliabilityOverview, specialists, runs, canCreateSpecialist, defaultWebhookTemplate, pendingApprovalsCount, loaded, error } = useSpecialistsStore();
     const [chosen, setView] = React.useState<View_ | null>(focusRunId ? 'ledger' : null);
     const view = chosen ?? (pendingApprovalsCount > 0 ? 'ledger' : 'roster');
     // Opens on what waits, and stays there: an approval given later does not turn the page.
@@ -427,6 +429,7 @@ export const SpecialistsHubPane = React.memo(function SpecialistsHubPane({ focus
                         </View>
                     ) : null}
                 </View>
+                {reliabilityOverview && <SpecialistReliabilityCard overview={reliabilityOverview} width={width} />}
                 <View key={view} testID={`specialists-pane-${view}`} {...paneMotion} style={{ gap: 14 }}>
                 {view === 'ledger' ? (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
