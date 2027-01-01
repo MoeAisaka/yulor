@@ -4,6 +4,7 @@ import {
     constants as fsConstants,
     copyFileSync,
     existsSync,
+    fstatSync,
     linkSync,
     lstatSync,
     mkdirSync,
@@ -19,7 +20,7 @@ import {
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -627,15 +628,54 @@ export interface CodexSharedAccountHome {
     configPath: string;
     agentsMdPath: string;
     authLinked: boolean;
+    /** Compatibility flag: true when the host ID was provisioned as a private copy. */
     installationIdLinked: boolean;
+}
+
+// Codex opens installation_id for writing even when the ID already exists.
+// Never truncate or chmod a legacy link (including Windows hardlinks).
+function copyCodexInstallationId(hostDir: string, memberDir: string): boolean {
+    const source = join(hostDir, 'installation_id');
+    const destination = join(memberDir, 'installation_id');
+    const previous = lstatSync(destination, { throwIfNoEntry: false });
+    if (previous?.isSymbolicLink() || (previous?.isFile() && previous.nlink > 1)) {
+        rmSync(destination, { force: true });
+    }
+    // An absent host ID is valid on first run. Keep an existing independent
+    // member ID and otherwise let Codex initialize one.
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) return false;
+    const fd = openSync(source, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    let text: string;
+    try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size > 4096) return false;
+        text = readFileSync(fd, 'utf8');
+        if (!text.trim() || text.includes('\0')) return false;
+    } finally {
+        closeSync(fd);
+    }
+
+    // Publish a complete file in one rename, even when sessions start together.
+    const staging = join(memberDir, `.installation_id-${randomUUID()}`);
+    const output = openSync(staging, 'wx', 0o600);
+    try {
+        try {
+            writeFileSync(output, text);
+        } finally {
+            closeSync(output);
+        }
+        renameSync(staging, destination);
+    } finally {
+        rmSync(staging, { force: true });
+    }
+    return true;
 }
 
 /**
  * Prepare an isolated `CODEX_HOME` for a non-owner shared account so Codex
  * NEVER reads host `~/.codex/AGENTS.md`, host `~/.codex/config.toml`
  * (MCPs, plugins, hooks, skills, projects), or host Codex session history,
- * while seamlessly reusing host `auth.json` and `installation_id` via
- * symlink/hardlink (zero copy, unified single-device upstream identity).
+ * while linking host `auth.json` and copying the device ID into a writable file.
  */
 export function prepareCodexSharedAccountHome(
     opts: PrepareCodexSharedAccountHomeOptions,
@@ -652,7 +692,8 @@ export function prepareCodexSharedAccountHome(
         ? join(lmcHomeDir, 'shared-profiles', safeAccountId, opts.profileVariant)
         : join(lmcHomeDir, 'shared-profiles', safeAccountId);
     const codexHomeDir = join(profileRoot, 'codex-home');
-    if (!isPathInsideDirectory(codexHomeDir, join(lmcHomeDir, 'shared-profiles'))) {
+    if (!isPathInsideDirectory(codexHomeDir, join(lmcHomeDir, 'shared-profiles'))
+        || tryCanonicalPath(codexHomeDir) === tryCanonicalPath(hostCodexHomeDir)) {
         throw new Error('Invalid shared Codex profile directory');
     }
     mkdirSync(codexHomeDir, { recursive: true, mode: 0o700 });
@@ -662,11 +703,7 @@ export function prepareCodexSharedAccountHome(
         join(codexHomeDir, 'auth.json'),
         platform,
     );
-    const installationIdLinked = ensureStrictFileLink(
-        join(hostCodexHomeDir, 'installation_id'),
-        join(codexHomeDir, 'installation_id'),
-        platform,
-    );
+    const installationIdLinked = copyCodexInstallationId(hostCodexHomeDir, codexHomeDir);
 
     const hostConfig = readParsedTomlFile(join(hostCodexHomeDir, 'config.toml'));
     const tomlLines: string[] = [

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.237` · `Agent 1.2.377`** — Los especialistas autorizados pueden asignar dos trabajadores directos y retomar sesiones en encargos posteriores. DingTalk reintenta las entregas interrumpidas.
+> **`v2.10.238` · `Agent 1.2.378`** — Los grupos pueden consultar el conocimiento compartido en modo de solo lectura. Tras una transferencia, cada respuesta sigue vinculada al mensaje original. Se corrigió el inicio de Claude y Codex en sesiones aisladas de Linux.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

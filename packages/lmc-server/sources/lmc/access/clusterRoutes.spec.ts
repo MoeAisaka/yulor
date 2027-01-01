@@ -91,9 +91,10 @@ vi.mock('./clusterRuntime', async (importOriginal) => {
     };
 });
 
+import { clusterAlertName, createClusterHealthAlerts } from './clusterHealthAlerts';
 import { registerClusterRoutes } from './clusterRoutes';
 import { memberPolicyStore } from './memberPolicies';
-import { clusterBreakers } from './clusterScheduler';
+import { breakerKeyForSignal, clusterBreakers, createClusterBreakerRegistry, type ClusterHealthSignal } from './clusterScheduler';
 import { clusterStore } from './clusterStore';
 import { trafficEgressStore } from './trafficEgress';
 
@@ -104,6 +105,19 @@ function app() {
     return a;
 }
 const auth = (t: string) => ({ authorization: `Bearer ${t}` });
+
+function alertFixture(send: (id: string, text: string) => Promise<boolean>) {
+    const breakers = createClusterBreakerRegistry(() => Date.now());
+    const health = createClusterHealthAlerts(async () => ['admin', 'muted'], send, undefined, breakers);
+    const signal = (event: ClusterHealthSignal) => {
+        const entry = breakers.record(event);
+        health({
+            machineId: event.machineId, nodeName: event.machineId, engine: event.engine,
+            key: breakerKeyForSignal(event)!.key, recovered: event.kind === 'recovered', until: entry?.until,
+        });
+    };
+    return { breakers, signal };
+}
 
 let dataDir = '';
 beforeEach(() => {
@@ -143,6 +157,207 @@ const pushBody = {
 };
 
 describe('cluster routes fail-closed', () => {
+    it('forwards the operator label and the affected engine only for authorized signals', async () => {
+        const a = Fastify();
+        const onHealth = vi.fn();
+        registerClusterRoutes(a, { enabled: () => true, origin: ORIGIN, onHealth });
+        clusterStore.setMachineSlotBinding('node1', { label: '计算节点 1' }, 'admin');
+        const payload = { machineId: 'node1', kind: 'egress_unreachable', engine: 'agy' };
+        for (const token of ['other-device', 'member-session', 'admin-device']) {
+            await a.inject({ method: 'POST', url: '/v1/lmc/cluster/health-signal', headers: auth(token), payload });
+        }
+        expect(onHealth).toHaveBeenCalledExactlyOnceWith({
+            machineId: 'node1', nodeName: '计算节点 1', key: 'engine:node1:agy', engine: 'agy', recovered: false,
+            until: clusterBreakers.list()[0].until,
+        });
+        for (const unsafe of ['192.0.2.1', '/home/node', 'secret-value', 'sk-example', 'host.local', 'token=abc']) {
+            expect(clusterAlertName(unsafe)).toBeUndefined();
+        }
+        await a.close();
+    });
+
+    it('uses the display name once per incident and hides unsafe or unavailable names', async () => {
+        vi.useFakeTimers();
+        try {
+            const send = vi.fn().mockResolvedValue(true);
+            const name = vi.fn().mockResolvedValueOnce('East 2').mockResolvedValueOnce('198.51.100.1').mockRejectedValueOnce(new Error());
+            const health = createClusterHealthAlerts(async () => ['admin'], send, name);
+            for (const machineId of ['first', 'second', 'third']) {
+                for (const recovered of [false, true]) health({ machineId, key: machineId, recovered });
+                await vi.advanceTimersByTimeAsync(0);
+            }
+            expect(name).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenCalledTimes(6);
+            expect(send.mock.calls[0][1]).toContain('East 2');
+            expect(send.mock.calls[1][1]).toContain('East 2');
+            for (const [, text] of send.mock.calls.slice(2)) expect(text).toMatch(/^节点 [a-f0-9]{8}（整机）/);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('coalesces engines per machine and pairs full recovery only with delivered warnings', async () => {
+        vi.useFakeTimers();
+        try {
+            const send = vi.fn(async (id: string, _text: string) => id === 'admin');
+            const fixture = alertFixture(send);
+            const signal = (machineId: string, engine: 'agy' | 'claude' | 'codex', recovered = false) =>
+                fixture.signal({ machineId, engine, kind: recovered ? 'recovered' : 'egress_unreachable' });
+            signal('A', 'agy', true);
+            signal('A', 'agy');
+            signal('A', 'codex');
+            signal('A', 'claude');
+            signal('B', 'agy');
+            await vi.advanceTimersByTimeAsync(1100);
+            expect(send.mock.calls.filter(([id]) => id === 'admin')).toEqual([
+                ['admin', 'A（agy、claude、codex）运行异常，请查看集群健康状态。'],
+                ['admin', 'B（agy）运行异常，请查看集群健康状态。'],
+            ]);
+            signal('A', 'agy', true);
+            signal('A', 'codex', true);
+            signal('A', 'claude');
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(send).toHaveBeenCalledTimes(4);
+            signal('A', 'claude', true);
+            signal('A', 'claude', true);
+            signal('A', 'agy');
+            signal('A', 'agy', true);
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(send).toHaveBeenCalledTimes(5);
+            expect(send).toHaveBeenLastCalledWith('admin', 'A（agy、claude、codex）已恢复。');
+            await vi.advanceTimersByTimeAsync(30 * 60_000);
+            expect(send).toHaveBeenLastCalledWith('admin', 'B（agy）已恢复。');
+            signal('A', 'agy');
+            signal('A', 'agy', true);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(9);
+            expect(send).toHaveBeenLastCalledWith('admin', 'A（agy）已恢复。');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('rechecks an extended pool expiry without a paired recovery and ignores other machines', async () => {
+        vi.useFakeTimers();
+        try {
+            const send = vi.fn(async (id: string, _text: string) => id === 'admin');
+            const { signal, breakers } = alertFixture(send);
+            const pool = { machineId: 'A', kind: 'rate_limited', engine: 'claude', poolId: 'p1' } as const;
+            signal(pool);
+            signal({ machineId: 'A', kind: 'egress_unreachable', engine: 'codex' });
+            await vi.advanceTimersByTimeAsync(10_000);
+            signal({ machineId: 'A', kind: 'recovered', engine: 'codex' });
+            breakers.record(pool);
+            breakers.record({ ...pool, machineId: 'B', poolId: 'p2', kind: 'quota_exhausted' });
+            await vi.advanceTimersByTimeAsync(89_999);
+            expect(send).toHaveBeenCalledTimes(2);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(send).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenLastCalledWith('admin', 'A（claude、codex）已恢复。');
+            expect(vi.getTimerCount()).toBe(0);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it.each(['start_failed', 'cli_unavailable'] as const)('honors live %s on an unmatched recovery after silent pool reset', async kind => {
+        vi.useFakeTimers();
+        try {
+            const send = vi.fn(async (id: string, _text: string) => id === 'admin');
+            const { signal, breakers } = alertFixture(send);
+            signal({ machineId: 'A', kind: 'quota_exhausted', engine: 'agy', poolId: 'p1' });
+            await vi.advanceTimersByTimeAsync(1000);
+            const other = breakers.record({ machineId: 'A', kind, engine: 'codex' })!;
+            breakers.reset('pool:agy:p1');
+            const unmatched = { machineId: 'A', kind: 'recovered', engine: 'claude' } as const;
+            signal(unmatched);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(send).toHaveBeenCalledTimes(2);
+            breakers.reset(other.key);
+            signal(unmatched);
+            signal(unmatched);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenLastCalledWith('admin', 'A（agy）已恢复。');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('reconciles targeted and full admin resets while a validated member pool can only delay recovery', async () => {
+        const a = Fastify();
+        mocks.tokens.set('member-device', { userId: 'member', kind: 'device' });
+        const send = vi.fn().mockResolvedValue(true);
+        registerClusterRoutes(a, { enabled: () => true, origin: ORIGIN, onHealth: createClusterHealthAlerts(async () => ['admin'], send) });
+        await a.ready();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        try {
+            const post = async (path: string, token: string, payload: Record<string, string>) => {
+                const res = await a.inject({ method: 'POST', url: '/v1/lmc/cluster/' + path, headers: auth(token), payload });
+                expect(res.statusCode).toBe(200);
+            };
+            await post('health-signal', 'member-session', { machineId: 'node1', engine: 'claude', poolId: 'p1', kind: 'auth_failed' });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(send).not.toHaveBeenCalled();
+            await post('health-signal', 'admin-device', { machineId: 'node1', engine: 'codex', kind: 'egress_unreachable' });
+            await post('health-signal', 'member-device', { machineId: 'member-box', engine: 'agy', poolId: 'p2', kind: 'rate_limited' });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(send).toHaveBeenCalledTimes(2);
+            await post('breakers/reset', 'admin-web', { key: 'engine:node1:codex' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(2);
+            await post('breakers/reset', 'admin-web', { key: 'pool:agy:p2' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenLastCalledWith('admin', expect.stringContaining('（agy）已恢复。'));
+            await post('breakers/reset', 'admin-web', {});
+            await post('breakers/reset', 'admin-web', {});
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(4);
+            expect(send).toHaveBeenLastCalledWith('admin', expect.stringContaining('（codex）已恢复。'));
+        } finally {
+            await a.close();
+            vi.useRealTimers();
+        }
+    });
+
+    it('rechecks a fault returning during warning delivery before sending recovery', async () => {
+        vi.useFakeTimers();
+        try {
+            let finish!: (ok: boolean) => void;
+            const pending = new Promise<boolean>(resolve => { finish = resolve; });
+            const send = vi.fn(async (id: string, _text: string) => id === 'admin' && await pending);
+            const { signal } = alertFixture(send);
+            signal({ machineId: 'A', kind: 'rate_limited', engine: 'agy', poolId: 'p1' });
+            await vi.advanceTimersByTimeAsync(1000);
+            signal({ machineId: 'A', kind: 'recovered', engine: 'agy', poolId: 'p1' });
+            signal({ machineId: 'A', kind: 'egress_unreachable', engine: 'codex' });
+            finish(true);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(2);
+            signal({ machineId: 'A', kind: 'recovered', engine: 'codex' });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(send).toHaveBeenCalledTimes(3);
+            expect(send).toHaveBeenLastCalledWith('admin', 'A（agy、codex）已恢复。');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('unrefs aggregation and expiry timers and cancels both on server close', async () => {
+        const a = Fastify();
+        const send = vi.fn().mockResolvedValue(true);
+        const onHealth = createClusterHealthAlerts(async () => ['admin'], send);
+        registerClusterRoutes(a, { enabled: () => true, origin: ORIGIN, onHealth });
+        await a.ready();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        const timers = vi.spyOn(globalThis, 'setTimeout');
+        try {
+            const event = { machineId: 'A', key: 'pool:agy:p1', recovered: false, until: Date.now() + 90_000 };
+            onHealth(event);
+            expect(timers.mock.calls.map(([, ms]) => ms).sort((a, b) => Number(a) - Number(b))).toEqual([1000, 90_000]);
+            for (const timer of timers.mock.results) expect(timer.type === 'return' && !timer.value.hasRef()).toBe(true);
+            await a.close();
+            onHealth(event);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(100_000);
+            expect(send).not.toHaveBeenCalled();
+        } finally {
+            timers.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
     it('blocks pending accounts on every cluster route', async () => {
         const a = app();
         for (const [method, url, payload] of [

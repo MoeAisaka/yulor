@@ -13,6 +13,8 @@ export type MessageIntent = 'queue' | 'steer' | 'interrupt';
 
 export function readMessageIntent(meta: unknown): MessageIntent | undefined {
     if (!meta || typeof meta !== 'object') return undefined;
+    // Older group senders omitted intent. Never merge a speaker into a handoff.
+    if ((meta as Record<string, unknown>).sentFrom === 'dingtalk-group') return 'queue';
     const intent = (meta as Record<string, unknown>).intent;
     return intent === 'queue' || intent === 'steer' || intent === 'interrupt' ? intent : undefined;
 }

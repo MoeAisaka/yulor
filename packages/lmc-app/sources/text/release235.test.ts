@@ -20,7 +20,7 @@ const say = (value: unknown): string => (typeof value === 'function' ? value(PAR
 const words = (table: any): Record<string, string> => Object.fromEntries([
     ...Object.entries(table.lmc.shellSkin),
     ...Object.entries(table.lmc.liaison).filter(([key]) => /^ooo|Ooo$|^errSensitive$/.test(key)),
-    ...Object.entries(table.lmc.specialists).filter(([key]) => key.startsWith('knowledge')),
+    ...Object.entries(table.lmc.specialists).filter(([key]) => key.startsWith('knowledge') || key === 'reviewReturned' || key === 'notifyOwnerHint'),
 ].map(([key, value]) => [key, say(value)]));
 const holes = (text: string) => Object.values(PARAMS).map(String).filter((value) => new RegExp(`(?<![0-9A-Za-z.])${value}(?![0-9])`).test(text));
 
@@ -45,6 +45,7 @@ describe('new words in every language', () => {
 
 it.each(Object.keys(languages))('%s explains specialist routing', name => {
     const groupHint = languages[name].dingtalk.bot.allowedGroupsHint;
+    expect(groupHint).toContain('/staff');
     expect(groupHint).toContain('/new');
     expect(groupHint).toContain('/stop');
     expect(groupHint).toContain('20');

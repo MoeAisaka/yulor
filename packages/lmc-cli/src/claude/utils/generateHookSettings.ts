@@ -6,9 +6,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
-import { writeFileSync, mkdirSync, unlinkSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { writeFileSync, mkdirSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
 import { configuration } from '@/configuration';
+import { isSharedSessionEnv } from '@/daemon/linuxSandbox';
 import { logger } from '@/ui/logger';
 import { projectPath } from '@/projectPath';
 
@@ -24,15 +26,25 @@ export interface GenerateHookSettingsOptions {
 }
 
 export function generateHookSettingsFile(port: number, opts: GenerateHookSettingsOptions = {}): string {
-    const hooksDir = join(configuration.lmcHomeDir, 'tmp', 'hooks');
-    mkdirSync(hooksDir, { recursive: true });
+    // The parent writes and cleans up via the real path. Only the Linux child
+    // sees the member's temporary directory mounted at /tmp.
+    const isolated = opts.isolatedSharedAccount || isSharedSessionEnv();
+    const memberTmp = process.env.TMPDIR?.trim() || tmpdir();
+    if (isolated && (!isAbsolute(memberTmp)
+        || lstatSync(resolve(memberTmp), { throwIfNoEntry: false })?.isSymbolicLink())) {
+        throw new Error('Invalid Claude temporary directory');
+    }
+    const hooksDir = isolated ? join(memberTmp, 'lmc-hooks') : join(configuration.lmcHomeDir, 'tmp', 'hooks');
+    mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
+    if (isolated && !lstatSync(hooksDir).isDirectory()) throw new Error('Invalid Claude hooks directory');
 
     // Unique filename per process to avoid conflicts
     const rosterPrefix = `http://127.0.0.1:${port}/hook/roster/`;
     const url = opts.localRosterHookUrl;
-    const rosterUrl = !opts.isolatedSharedAccount && url?.startsWith(rosterPrefix) && /^[0-9a-f-]{36}$/.test(url.slice(rosterPrefix.length))
+    const rosterUrl = !isolated && url?.startsWith(rosterPrefix) && /^[0-9a-f-]{36}$/.test(url.slice(rosterPrefix.length))
         ? url : undefined;
-    const filename = rosterUrl ? `local-session-hook-${randomUUID()}.json` : `session-hook-${process.pid}.json`;
+    const filename = rosterUrl ? `local-session-hook-${randomUUID()}.json`
+        : isolated ? `session-hook-${randomUUID()}.json` : `session-hook-${process.pid}.json`;
     const filepath = join(hooksDir, filename);
 
     // Path to the hook forwarder script
@@ -40,7 +52,7 @@ export function generateHookSettingsFile(port: number, opts: GenerateHookSetting
     const hookCommand = `node "${forwarderScript}" ${port}`;
 
     const settings: Record<string, unknown> = {
-        ...(opts.isolatedSharedAccount
+        ...(isolated
             ? {
                 syncClaudeAiPlugins: false,
                 syncClaudeAiSkills: false,
@@ -63,7 +75,7 @@ export function generateHookSettingsFile(port: number, opts: GenerateHookSetting
         }
     };
 
-    writeFileSync(filepath, JSON.stringify(settings, null, 2), rosterUrl ? { flag: 'wx', mode: 0o600 } : undefined);
+    writeFileSync(filepath, JSON.stringify(settings, null, 2), isolated || rosterUrl ? { flag: 'wx', mode: 0o600 } : undefined);
     logger.debug(`[generateHookSettings] Created hook settings file: ${filepath}`);
 
     return filepath;

@@ -12,7 +12,7 @@ export type QueueSessionClient = {
     claimSharedCommand?(key: string): Promise<boolean>;
     updateAgentState(handler: (state: AgentState) => AgentState): void;
     updateMetadata(handler: (metadata: Metadata) => Metadata): void;
-    sendSessionEvent(event: { type: 'message'; message: string } | { type: 'queue-withdrawn'; key: string } | { type: 'queue-released'; keys: string[] } | { type: 'queue-updated'; key: string; text: string }): void;
+    sendSessionEvent(event: { type: 'message'; message: string } | { type: 'queue-withdrawn'; key: string } | { type: 'queue-released'; keys: string[]; dequeued?: true } | { type: 'queue-updated'; key: string; text: string }): void;
     rpcHandlerManager: {
         registerHandler<TRequest = any, TResponse = any>(method: string, handler: (data: TRequest) => Promise<TResponse> | TResponse): void;
     };
@@ -46,7 +46,12 @@ export function attachQueuePublisher<T>(queue: MessageQueue2<T>, client: QueueSe
     };
     queue.setOnChange(publish);
     queue.setLifecycleHandlers(
-        keys => { client.sendSessionEvent({ type: 'queue-released', keys }); rememberReleased(queue, keys); },
+        // Only a new batch changes turn ownership. Steering, inline consumption
+        // and discarded deliveries also retire keys but do not start a turn.
+        (keys, dequeued) => {
+            client.sendSessionEvent({ type: 'queue-released', keys, ...(dequeued ? { dequeued } : {}) });
+            rememberReleased(queue, keys);
+        },
         keys => keys.forEach(key => client.sendSessionEvent({ type: 'queue-withdrawn', key })),
     );
     publish(queue.snapshot());

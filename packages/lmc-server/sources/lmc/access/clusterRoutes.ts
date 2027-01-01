@@ -18,6 +18,7 @@ import {
     type ClusterMultiPoolMode,
     type ClusterPoolView,
 } from './clusterStore';
+import { clusterAlertName, type ClusterHealthHandler } from './clusterHealthAlerts';
 import { clusterPoolLoadOpts, resolveAccountClusterPoolAccess, resolveAccountClusterPoolAccessBatch } from './clusterPools';
 import { trafficEgressStore } from './trafficEgress';
 import {
@@ -379,7 +380,7 @@ export async function enrichClusterPoolOverviews(
 
 const PullQuerySchema = z.object({ sinceSeq: z.coerce.number().int().nonnegative().max(1_000_000).optional() }).strict();
 
-export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string; onHealth?: (key: string, recovered: boolean) => void }) {
+export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () => boolean; origin: string; onHealth?: ClusterHealthHandler }) {
     const vaultCleanupTimer = setInterval(() => {
         try {
             cleanupStaleClusterVaults();
@@ -390,6 +391,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
     vaultCleanupTimer.unref?.();
     app.addHook('onClose', async () => {
         clearInterval(vaultCleanupTimer);
+        deps.onHealth?.close?.();
     });
 
     app.register(async scope => {
@@ -904,6 +906,7 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
             requireAdmin(actor.role);
             const { key } = BreakerResetBodySchema.parse(req.body ?? {});
             const cleared = clusterBreakers.reset(key);
+            deps.onHealth?.reconcile?.();
             return { cleared, breakers: clusterBreakers.list() };
         });
 
@@ -943,9 +946,18 @@ export function registerClusterRoutes(app: FastifyInstance, deps: { enabled: () 
                 ...(body.poolId ? { poolId: body.poolId } : {}),
                 ...(body.scope ? { scope: body.scope } : {}),
             }, actor.kind === 'session' ? { kind: 'session', accountId: actor.userId, admin: actor.role === 'admin' } : { kind: 'device' });
-            if (deps.onHealth && (actor.kind === 'device' || actor.role === 'admin')) {
+            if (entry?.scope === 'pool' && actor.kind === 'session' && actor.role !== 'admin') {
+                deps.onHealth?.observePool?.(body.machineId, entry.key, entry.until);
+            } else if (deps.onHealth && (actor.kind === 'device' || actor.role === 'admin')) {
                 const target = breakerKeyForSignal({ ...body, kind: body.kind as (typeof CLUSTER_HEALTH_SIGNAL_KINDS)[number] });
-                if (target && (entry || body.kind === 'recovered')) deps.onHealth(target.key, body.kind === 'recovered');
+                if (target && (entry || body.kind === 'recovered')) {
+                    deps.onHealth({
+                        key: target.key, machineId: body.machineId, recovered: body.kind === 'recovered',
+                        ...(entry ? { until: entry.until } : {}),
+                        nodeName: clusterAlertName(clusterStore.getMachineSlotBinding(body.machineId)?.label),
+                        ...(body.engine ? { engine: body.engine } : {}),
+                    });
+                }
             }
             return { ok: true, breaker: entry };
         });

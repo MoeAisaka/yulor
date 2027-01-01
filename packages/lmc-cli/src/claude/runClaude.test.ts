@@ -864,6 +864,20 @@ describe('runClaude remote JSONL scanner', () => {
         await harness.finish();
     });
 
+    it('keeps a group message separate from the waiting handoff even in batch mode', async () => {
+        const harness = await startRemoteRunClaudeHarness();
+        try {
+            const incoming = harness.sessionClient.onUserMessage.mock.calls[0][0];
+            const queue = harness.loopOptions.messageQueue;
+            queue.setQueueMode('batch');
+            await incoming({ localKey: 'old', content: { text: 'handoff' }, meta: {} });
+            await incoming({ localKey: 'group', content: { text: 'question' }, meta: { sentFrom: 'dingtalk-group', intent: 'queue' } });
+            expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: 'handoff' });
+            expect(queue.size()).toBe(1);
+            expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: 'question', isolate: true });
+        } finally { await harness.finish(); }
+    });
+
     it('accepts configuration without inventing a model turn, including explicit default after bypass', async () => {
         const harness = await startRemoteRunClaudeHarness();
         harness.sessionClient.updateMetadata(m => ({ ...m, permissionMode: 'bypassPermissions', modelMode: 'claude-opus-5', effortLevel: 'high' }));

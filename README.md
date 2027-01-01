@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.237` · `Agent 1.2.377`** — Authorized specialists can assign two direct workers. Follow-up orders can resume a previous session. DingTalk retries interrupted deliveries.
+> **`v2.10.238` · `Agent 1.2.378`** — Group chats can query shared knowledge in read-only mode. After a handoff, replies stay linked to the original message. Claude and Codex workers start reliably in isolated Linux sessions.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

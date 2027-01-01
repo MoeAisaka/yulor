@@ -1,4 +1,4 @@
-import { claudeTurnFailure } from '@/modules/orchestration/quota';
+import { claudeTurnFailure, isQuotaFailure } from '@/modules/orchestration/quota';
 import { claudeTurnTotal, claudeTurnUsage } from '@/modules/orchestration/meter';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { SafeSessionRefresh } from '@/utils/safeSessionRefresh';
@@ -663,6 +663,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             abortFuture = new Future<void>();
             let modeHash: string | null = null;
             let mode: EnhancedMode | null = null;
+            let initialized = false;
+            const activeWorkerTurn = () => !safeIdle && !pending && modeHash !== null
+                && session.client.getMetadata()?.orchestration?.role === 'worker';
             const discardMissingSession = async (id: string) => {
                 const replaced = () => (session.sessionId && session.sessionId !== id)
                     || (session.client.getMetadata()?.claudeSessionId && session.client.getMetadata()?.claudeSessionId !== id);
@@ -826,6 +829,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     },
                     prepareGoalMessage: session.prepareGoalMessage,
                     onSDKMetadata: (metadata) => {
+                        initialized = true;
                         logger.debug('[remote] SDK metadata received, updating session:', metadata);
                         session.onMcpStartupReady?.(metadata.mcpServers ?? []);
                         session.client.updateMetadata((currentMetadata) => ({
@@ -903,6 +907,11 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     },
                     signal: abortController.signal,
                 });
+                // Some SDK transports end the iterator without throwing when
+                // the child exits before init. The dequeued prompt is gone.
+                if (!initialized && !exitReason && !controller.signal.aborted && activeWorkerTurn()) {
+                    throw new Error('Claude process exited before initialization');
+                }
                 
                 // An isolated first batch can request a restart before the SDK
                 // ever sees --resume. Keep that identity for the carried batch.
@@ -932,14 +941,31 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                     continue;
                 }
-                if (!exitReason && e instanceof ClaudeContextResetRequired) {
+                if (exitReason) continue;
+                const resetRequired = e instanceof ClaudeContextResetRequired;
+                if (resetRequired) {
                     // Cancel any outstanding nextMessage waiter from the failed
                     // query. The next iteration waits for /clear, never retries.
                     controller.abort();
                     session.blockedClaudeResumeId = e.resumeId;
                     doneNotifier.cancel();
+                }
+                // Neither waiting for /clear nor reopening the query replays a
+                // consumed dispatch. Both recovery errors are terminal for it.
+                const lostWorkerTurn = activeWorkerTurn();
+                if (lostWorkerTurn) {
+                    const detail = e instanceof Error ? e.message : '';
+                    const reason = e instanceof ConversationUnavailable ? 'Claude conversation unavailable'
+                        : isQuotaFailure(detail) ? 'Claude quota exceeded'
+                        : isEngineAuthError(detail) ? 'Claude authentication failed'
+                        : 'Claude worker exited unexpectedly';
+                    await session.onTurnFailure?.(reason, true);
+                }
+                if (resetRequired || lostWorkerTurn) {
                     lastAssistantText = '';
                     lastTurnHadFailure = false;
+                }
+                if (!exitReason && resetRequired) {
                     session.client.closeClaudeSessionTurn('failed');
                     session.client.sendSessionEvent({ type: 'message', message: e.message });
                     continue;

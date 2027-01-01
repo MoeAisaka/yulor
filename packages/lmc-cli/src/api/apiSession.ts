@@ -1703,7 +1703,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     sendSessionEvent(event: {
-        type: 'queue-released', keys: string[]
+        type: 'queue-released', keys: string[], dequeued?: true
     } | {
         type: 'queue-withdrawn', key: string
     } | {

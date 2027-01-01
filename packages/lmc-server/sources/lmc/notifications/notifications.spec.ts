@@ -21,6 +21,7 @@ import {
     notifySessionEventDingtalk,
     notifyConsoleDm,
     notifySpecialistRunFinished,
+    notifySpecialistApprovalRequired,
     notifySpecialMedalGranted,
     resetNotificationCooldownsForTests,
     type NotificationRecipient,
@@ -284,6 +285,41 @@ describe('unified notifications store, service & routes', () => {
         expect(r9).toEqual({ webPushAttempted: 1, dingtalkAttempted: 1 });
         expect(dms[dms.length - 1].userId).toBe('dt_member1');
         expect(dms[dms.length - 1].text).toContain('Yulor 社区精华帖通知');
+    });
+
+    it('silences hub receipts while retaining real incidents, approvals and independent results', async () => {
+        const recordInbox = vi.fn(), notifyInboxRealtime = vi.fn(), deliverWebPush = vi.fn(async () => undefined);
+        const deps: UnifiedNotifierDeps = {
+            origin: ORIGIN, recordInbox, notifyInboxRealtime, deliverWebPush,
+            loadRecipient: async accountId => ({ accountId, role: 'admin' }),
+        };
+        const hub = { runId: 'run', specialistName: 'QA', inputTitle: 'Review', recipientAccountIds: ['admin'],
+            triggerKind: 'manual' as const, sourceSessionId: 'hub' };
+        for (const status of ['completed', 'cancelled'] as const) await notifySpecialistRunFinished(deps, { ...hub, status });
+        await notifySpecialistRunFinished(deps, { ...hub, status: 'failed', reviewReturned: true });
+        expect(recordInbox).not.toHaveBeenCalled();
+        expect(notifyInboxRealtime).not.toHaveBeenCalled();
+        expect(deliverWebPush).not.toHaveBeenCalled();
+        await notifySpecialistRunFinished(deps, { ...hub, status: 'failed', sourceSessionId: null, reviewReturned: true, error: 'CR 退回' });
+        expect(recordInbox.mock.calls[0][0][0]).toMatchObject({ kind: 'specialist_completed', statusBadge: '评审退回', body: 'CR 退回' });
+        expect(deliverWebPush).not.toHaveBeenCalled();
+        await notifySpecialistRunFinished(deps, { ...hub, status: 'failed', error: '执行超时' });
+        expect(recordInbox.mock.calls[1][0][0]).toMatchObject({ kind: 'specialist_failed', statusBadge: '执行异常' });
+        expect(deliverWebPush).toHaveBeenCalledOnce();
+        await notifySpecialistApprovalRequired(deps, { ...hub, specialistRole: 'QA', reason: 'reason', proposedAction: 'action' });
+        expect(recordInbox.mock.calls[2][0][0].kind).toBe('specialist_approval');
+        for (const triggerKind of ['manual', 'schedule', 'webhook'] as const) {
+            const independent = { ...hub, triggerKind, sourceSessionId: triggerKind === 'manual' ? null : 'hub' };
+            const priorPushes = deliverWebPush.mock.calls.length;
+            await notifySpecialistRunFinished(deps, { ...independent, status: 'failed', reviewReturned: true });
+            expect(recordInbox.mock.calls.at(-1)![0][0]).toMatchObject({ kind: 'specialist_completed', statusBadge: '评审退回' });
+            await notifySpecialistRunFinished(deps, { ...independent, status: 'completed' });
+            expect(recordInbox.mock.calls.at(-1)![0][0]).toMatchObject({ kind: 'specialist_completed', statusBadge: '已结单' });
+            expect(deliverWebPush).toHaveBeenCalledTimes(priorPushes);
+            await notifySpecialistRunFinished(deps, { ...independent, status: 'cancelled' });
+        }
+        expect(recordInbox).toHaveBeenCalledTimes(12);
+        expect(notifyInboxRealtime).toHaveBeenCalledTimes(12);
     });
 
     it('keeps web specialist results in the inbox and delivers a private console summary only to its recipient', async () => {

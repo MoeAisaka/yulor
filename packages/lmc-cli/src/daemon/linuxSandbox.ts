@@ -159,7 +159,6 @@ const HOST_ENGINE_METADATA_RO_REL_PATHS = [
     '.gemini/antigravity-cli/installation_id',
     '.gemini/antigravity-cli/cache/onboarding.json',
     '.gemini/antigravity-cli/cache/default_project_id.txt',
-    '.codex/installation_id',
 ] as const;
 
 /**
@@ -1502,7 +1501,23 @@ function buildSharedLinuxSandboxLayout(
         bwrapArgs.push('--chdir', cwd);
     }
 
-    bwrapArgs.push('--', command, ...args);
+    // Rewrite only generated Claude settings when the member /tmp bind was
+    // actually accepted. Fallback launches and user-supplied paths stay intact.
+    const childArgs = [...args];
+    if (opts.engine === 'claude' && memberTmpBindDir && rawTmpDir) {
+        const hooksDir = resolve(rawTmpDir, 'lmc-hooks');
+        for (let i = 0; i < childArgs.length; i++) {
+            const arg = childArgs[i];
+            if (arg === '--') break;
+            const prefix = arg.startsWith('--settings=') ? '--settings=' : '';
+            if (!prefix && childArgs[i - 1] !== '--settings') continue;
+            const path = arg.slice(prefix.length);
+            if (dirname(path) === hooksDir && /^session-hook-[a-f0-9-]+\.json$/i.test(basename(path))) {
+                childArgs[i] = `${prefix}/tmp/lmc-hooks/${basename(path)}`;
+            }
+        }
+    }
+    bwrapArgs.push('--', command, ...childArgs);
     return { bwrapArgs, commandMaskedPath };
 }
 

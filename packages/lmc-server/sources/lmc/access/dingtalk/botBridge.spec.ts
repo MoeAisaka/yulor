@@ -109,6 +109,7 @@ function world(opts: {
     policy?: EffectiveMemberPolicy;
     allowedEngines?: DingtalkBotEngine[];
     governance?: AccessError;
+    manualRelease?: boolean;
     log?: (message: string) => void;
     transcribeAudio?: (bytes: Uint8Array) => Promise<string | null>;
     dingtalk?: { createStatus?: number; webhookStatus?: number; proactiveStatus?: number; groupStatus?: number };
@@ -181,6 +182,9 @@ function world(opts: {
             if (opts.governance) throw opts.governance;
             posted.push(input);
             writes.push('message');
+            if (!opts.manualRelease && input.record.meta.sentFrom === 'dingtalk-group') {
+                emit(input.sessionId, released(input.record.localKey));
+            }
             return { seq: posted.length * 10 };
         },
         postAttachments: async (input) => {
@@ -326,6 +330,7 @@ function world(opts: {
     };
 }
 
+const released = (...keys: string[]) => ({ role: 'agent', content: { type: 'event', data: { type: 'queue-released', keys, dequeued: true } } });
 const agentText = (text: string) => ({ role: 'session', content: { id: 'e', time: 1, role: 'agent', ev: { t: 'text', text } } });
 const turnEnd = { role: 'session', content: { id: 'e', time: 1, role: 'agent', ev: { t: 'turn-end', status: 'completed' } } };
 
@@ -652,7 +657,7 @@ describe('rule 4: source framing and model routing', () => {
         expect(direct.content.text.startsWith('[Yulor 消息来源：钉钉单聊 · 离开电脑后的远程续办通道]\n仅本条消息来自钉钉单聊：')).toBe(true);
         expect(direct.content.text).toContain(`若后续消息不带此来源标记，说明用户已切回 Yulor 工作台。${BOT_COMPLETION_GUARD}\n---\n`);
         // A shared group session hears several people: the message says who is speaking.
-        expect(grouped.meta).toMatchObject({ sentFrom: 'dingtalk-group', displayText: '[群成员：Alice] 这个需求什么时候上线？' });
+        expect(grouped.meta).toMatchObject({ sentFrom: 'dingtalk-group', intent: 'queue', displayText: '[群成员：Alice] 这个需求什么时候上线？' });
         expect(grouped.content.text).toBe(`${BOT_GROUP_PREFIX}[群成员：Alice] 这个需求什么时候上线？`);
         expect(BOT_GROUP_PREFIX.endsWith(`${BOT_COMPLETION_GUARD}\n---\n`)).toBe(true);
         expect(BOT_COMPLETION_GUARD).toBe('若调用了工具或子代理，完成后务必输出一句清晰的中文结果回复，切勿停留在过渡句或空回复。');
@@ -660,6 +665,8 @@ describe('rule 4: source framing and model routing', () => {
         expect(grouped.content.text).toContain('严禁读取或提及任何个人私有记忆、本机文件或敏感配置');
         // The one memory source a group turn may read is the shared read-only company space.
         expect(BOT_GROUP_PREFIX).toContain('nowledge-mem');
+        expect(BOT_GROUP_PREFIX).toContain('可直接调用本会话已挂载的群只读业务 MCP');
+        expect(BOT_GROUP_PREFIX).toContain('自动锁定本群共享只读空间');
         expect(BOT_GROUP_PREFIX).toContain('公司共享的只读知识空间（shared-all）');
         expect(BOT_GROUP_PREFIX).toContain('不得查询或引用任何个人空间');
         expect(BOT_GROUP_PREFIX).toContain('不得新增或改动任何记忆');
@@ -678,7 +685,7 @@ describe('rule 4: source framing and model routing', () => {
             }
         }
         const record = buildBotUserRecord({ isGroup: true, text: 'hello', routing: { engine: 'claude', model: null, effort: null, fastMode: false }, localKey: 'k' });
-        expect(record.meta).toEqual({ sentFrom: 'dingtalk-group', displayText: 'hello' });
+        expect(record.meta).toEqual({ sentFrom: 'dingtalk-group', intent: 'queue', displayText: 'hello' });
     });
 
     it('prefers fast models per engine, defaults to medium effort and stays inside the member policy', () => {
@@ -1089,7 +1096,7 @@ describe('unified group sessions (company robot, v2.10.50)', () => {
             `${BOT_GROUP_PREFIX}[群成员：Bob] 第二个问题`,
         ]);
         expect(w.posted.map((entry) => entry.strictReview)).toEqual([{ text: '第一个问题', engine: 'agy' }, { text: '第二个问题', engine: 'agy' }]);
-        expect(w.posted[0].record.meta).toEqual({ sentFrom: 'dingtalk-group', displayText: '[群成员：Alice] 第一个问题', model: 'gemini-4-neon', effort: 'medium' });
+        expect(w.posted[0].record.meta).toEqual({ sentFrom: 'dingtalk-group', intent: 'queue', displayText: '[群成员：Alice] 第一个问题', model: 'gemini-4-neon', effort: 'medium' });
 
         // While each turn ran, its usage belonged to its own speaker.
         expect(seen).toEqual([
@@ -1293,6 +1300,7 @@ describe('single chat runs unattended: autonomous permission mode, never in a gr
             const grouped = buildBotUserRecord({ isGroup: true, text: 'x', routing: { engine, model: null, effort: null, fastMode: false }, localKey: 'k' });
             expect('permissionMode' in grouped.meta).toBe(false);
             const direct = buildBotUserRecord({ isGroup: false, text: 'x', routing: { engine, model: null, effort: null, fastMode: false }, localKey: 'k' });
+            expect(direct.meta.intent).toBeUndefined();
             expect(direct.meta.permissionMode).toBe(botAutonomousPermissionMode(engine));
         }
     });
@@ -2686,6 +2694,17 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(dtmdLink('切 [模型]', '/model x')).toBe('[切  模型 ](dtmd://dingtalkclient/sendMessage?content=%2Fmodel%20x)');
     });
 
+    it('shows only the resolved /status details in the console', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        w.member('staff001');
+        await w.turn(dm('/status'));
+        expect(lastParams(w).body).toBe('当前还没有进行中的会话，直接发送消息即可开始。');
+        await w.turn(dm('开始'));
+        await w.turn(dm('/status'));
+        const body = lastParams(w).body;
+        for (const label of ['在 Yulor 中查看', '模型：', '引擎：', '思考深度：']) expect(body.split(label)).toHaveLength(2);
+    });
+
     it('writes every slot of the control template, so old buttons disappear', () => {
         const params = botPanelParams({ title: 'T', body: '', buttons: [{ label: 'a', command: '/x', active: true }, { label: 'b', command: '/y' }], footer: [{ label: 'f', command: '/z' }] });
         expect(params).toMatchObject({ title: 'T', body: 'T', b0: '✓ a', c0: 'blue', b1: 'b', c1: 'gray', b2: '', b11: '', c11: 'gray', f0: 'f', f1: '', f3: '' });
@@ -3948,6 +3967,120 @@ describe('DingTalk turn boundaries and recovery', () => {
     };
     const second = (text: string) => group(text, { senderStaffId: 'staff002', senderNick: 'Bob' });
     const key = 'group:cidGROUP0001';
+
+    it.each(['agy', 'codex', 'claude'] as const)('waits for the exact %s group prompt after a drain', async engine => {
+        const w = world({ runtime: { ...unifiedRuntime, botDefaultEngine: engine }, manualRelease: true });
+        w.member('staff001');
+        await w.turn(group('查报表'), async sid => {
+            const key = w.posted[0].record.localKey;
+            const target = w.bridge.resolveDingtalkGroupReplyTarget(sid);
+            expect(target?.turnId).toBe(key);
+            w.emit(sid, { role: 'user', localKey: 'old', content: { type: 'text', text: '[handoff from Codex]' } });
+            w.emit(sid, released('old'));
+            w.activity(sid, true);
+            w.emit(sid, { role: 'session', content: { ...agentText('已完成的历史任务').content, turn: 'handoff' } });
+            w.emit(sid, turnEnd);
+            w.emit(sid, { role: 'agent', content: { type: 'event', data: { type: 'ready' } } });
+            w.activity(sid, false);
+            await settle();
+            expect(w.replies()).toEqual([]);
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(sid)).toEqual(target);
+            w.advance(5000);
+            w.emit(sid, released(key));
+            w.emit(sid, { role: 'session', content: { ...turnEnd.content, turn: 'handoff' } });
+            for (const observer of w.observers.get(sid)!) {
+                // Late delivery of the old result, newer than our insert but older than its release.
+                observer({ type: 'new-message', userId: 'owner', sessionId: sid, message: {
+                    seq: 11, content: { t: 'encrypted', c: JSON.stringify(turnEnd) },
+                } });
+            }
+            expect(w.bridge.registerDingtalkGroupReceipt(sid, target!)).toBe(true);
+            w.emit(sid, agentText('本轮查询结果'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies()).toEqual(['本轮查询结果']);
+        expect(w.live()).toHaveLength(0);
+    });
+
+    it('ignores inline receipts both before dequeue and while a group reply is streaming', async () => {
+        const w = world({ runtime: unifiedRuntime, manualRelease: true });
+        w.member('staff001');
+        await w.turn(group('查报表'), sid => {
+            const { localKey, meta } = w.posted[0].record;
+            expect(meta.intent).toBe('queue');
+            const inline = (key: string) => ({ role: 'agent', content: { type: 'event', data: { type: 'queue-released', keys: [key] } } });
+            w.emit(sid, inline(localKey));
+            w.emit(sid, agentText('旧交接'));
+            w.emit(sid, turnEnd);
+            w.emit(sid, released(localKey));
+            w.emit(sid, agentText('前半部分'));
+            const target = w.bridge.resolveDingtalkGroupReplyTarget(sid);
+            w.emit(sid, inline('web-steer'));
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(sid)).toEqual(target);
+            expect(w.bridge.registerDingtalkGroupReceipt(sid, target!)).toBe(true);
+            w.emit(sid, released());
+            w.emit(sid, agentText('后半部分'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies()).toHaveLength(1);
+        expect(w.replies()[0]).toMatch(/前半部分[\s\S]*后半部分/);
+        expect(w.replies()[0]).not.toContain('旧交接');
+    });
+
+    it('stops attributing output once a different turn actually dequeues', async () => {
+        const w = world({ runtime: unifiedRuntime, manualRelease: true });
+        w.member('staff001');
+        await w.turn(group('查报表'), sid => {
+            const key = w.posted[0].record.localKey;
+            w.emit(sid, released(key));
+            w.emit(sid, agentText('本轮回复'));
+            w.emit(sid, toolStart());
+            const target = w.bridge.resolveDingtalkGroupReplyTarget(sid)!;
+            w.emit(sid, released('new-handoff'));
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(sid)).toBeNull();
+            expect(w.bridge.registerDingtalkGroupReceipt(sid, target)).toBe(false);
+            expect(getActiveGroupSpeakerAccountId(sid)).toBeNull();
+            w.emit(sid, released(key));
+            w.emit(sid, agentText('其他回合'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.posted).toHaveLength(1);
+        expect(w.replies()).toEqual(['本轮回复']);
+    });
+
+    it('requires a fresh matching receipt for the group continuation nudge', async () => {
+        const w = world({ runtime: unifiedRuntime, manualRelease: true });
+        w.member('staff001');
+        await w.turn(group('查报表'), async sid => {
+            const first = w.posted[0].record.localKey;
+            w.emit(sid, released(first));
+            w.emit(sid, toolStart());
+            w.emit(sid, turnEnd);
+            await settle();
+            const nudge = w.posted[1].record.localKey;
+            expect(w.posted[1].record.meta.intent).toBe('queue');
+            expect(nudge).not.toBe(first);
+            w.emit(sid, released(first));
+            w.emit(sid, agentText('过期答案'));
+            w.emit(sid, turnEnd);
+            w.emit(sid, released(nudge));
+            w.emit(sid, agentText('查询完成'));
+            w.emit(sid, turnEnd);
+        });
+        expect(w.replies()).toEqual(['查询完成']);
+    });
+
+    it('does not deliver unconfirmed output when an older runner sends no receipt', async () => {
+        const w = world({ runtime: unifiedRuntime, manualRelease: true });
+        w.member('staff001');
+        await w.turn(group('查报表'), sid => {
+            w.emit(sid, agentText('未确认的旧结果'));
+            w.emit(sid, turnEnd);
+            w.fireTimer(BOT_TURN_TIMEOUT_MS);
+        });
+        expect(w.replies()[0]).toContain('升级');
+        expect(w.replies()[0]).not.toContain('旧结果');
+    });
 
     it('isolates expired session events but delivers a dispatched receipt to the original speaker after dequeue', async () => {
         const w = both();

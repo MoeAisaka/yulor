@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { configuration } from '@/configuration';
 import {
     assertSafeSharedAccountId,
     ensureSharedSkillsDirLinks,
@@ -25,6 +26,7 @@ describe('sharedAccountIsolation', () => {
     };
 
     afterEach(() => {
+        vi.unstubAllEnvs();
         while (hookFiles.length > 0) {
             const p = hookFiles.pop();
             if (p) cleanupHookSettingsFile(p);
@@ -125,6 +127,8 @@ describe('sharedAccountIsolation', () => {
         });
 
         it('serves only the local Owner launch from the exact hook URL returned after listening', async () => {
+            vi.stubEnv('LMC_SHARED_USER_ROOT', undefined);
+            vi.stubEnv('LMC_SHARED_WORKSPACE_ROOT', undefined);
             let reads = 0;
             const owner = await startHookServer({
                 onSessionHook: () => {},
@@ -165,8 +169,13 @@ describe('sharedAccountIsolation', () => {
         });
 
         it('disables Claude.ai cloud plugin/skill/connector sync only for isolated shared accounts', () => {
+            const tmp = makeTempDir('lmc-hooks-');
+            vi.stubEnv('TMPDIR', tmp);
+            vi.stubEnv('LMC_SHARED_USER_ROOT', undefined);
+            vi.stubEnv('LMC_SHARED_WORKSPACE_ROOT', undefined);
             const ownerHookPath = generateHookSettingsFile(41001);
             hookFiles.push(ownerHookPath);
+            expect(dirname(ownerHookPath)).toBe(join(configuration.lmcHomeDir, 'tmp', 'hooks'));
             const ownerSettings = JSON.parse(readFileSync(ownerHookPath, 'utf8'));
             expect(ownerSettings.syncClaudeAiPlugins).toBeUndefined();
             expect(ownerSettings.disableClaudeAiConnectors).toBeUndefined();
@@ -180,15 +189,98 @@ describe('sharedAccountIsolation', () => {
             if (process.platform !== 'win32') expect(lstatSync(localHookPath).mode & 0o077).toBe(0);
             const sharedHookPath = generateHookSettingsFile(41001, { isolatedSharedAccount: true, localRosterHookUrl });
             hookFiles.push(sharedHookPath);
+            expect(dirname(sharedHookPath)).toBe(join(tmp, 'lmc-hooks'));
+            if (process.platform !== 'win32') expect(lstatSync(sharedHookPath).mode & 0o777).toBe(0o600);
             const sharedSettings = JSON.parse(readFileSync(sharedHookPath, 'utf8'));
             expect(sharedSettings.hooks.UserPromptSubmit).toBeUndefined();
             expect(sharedSettings.syncClaudeAiPlugins).toBe(false);
             expect(sharedSettings.syncClaudeAiSkills).toBe(false);
             expect(sharedSettings.disableClaudeAiConnectors).toBe(true);
+            cleanupHookSettingsFile(sharedHookPath);
+            expect(existsSync(sharedHookPath)).toBe(false);
+            expect(existsSync(ownerHookPath)).toBe(true);
+        });
+
+        it('uses separate hook files for sandbox launches even without an explicit isolation option', () => {
+            const root = makeTempDir('lmc-sandbox-hooks-');
+            vi.stubEnv('LMC_SHARED_USER_ROOT', root);
+            vi.stubEnv('TMPDIR', join(root, 'tmp'));
+            const first = generateHookSettingsFile(41001);
+            const second = generateHookSettingsFile(41002);
+            expect(first).not.toBe(second);
+            expect(dirname(first)).toBe(join(root, 'tmp', 'lmc-hooks'));
+            expect(readFileSync(first, 'utf8')).toContain('41001');
+            expect(readFileSync(second, 'utf8')).toContain('41002');
+        });
+
+        it.each(['tmp', 'lmc-hooks'])('refuses a redirected %s directory', entry => {
+            const root = makeTempDir('lmc-hooks-link-');
+            const outside = makeTempDir('lmc-hooks-other-');
+            vi.stubEnv('TMPDIR', entry === 'tmp' ? join(root, entry) : root);
+            symlinkSync(outside, join(root, entry), 'junction');
+            expect(() => generateHookSettingsFile(41001, { isolatedSharedAccount: true })).toThrow();
         });
     });
 
     describe('Codex shared-account isolation', () => {
+        function installationFixture() {
+            const root = makeTempDir('lmc-codex-id-');
+            const hostHomeDir = join(root, 'host');
+            const hostCodexHomeDir = join(hostHomeDir, '.codex');
+            const lmcHomeDir = join(root, 'agent');
+            const accountId = 'member';
+            const memberDir = join(lmcHomeDir, 'shared-profiles', accountId, 'codex-home');
+            mkdirSync(hostCodexHomeDir, { recursive: true });
+            mkdirSync(memberDir, { recursive: true });
+            return {
+                source: join(hostCodexHomeDir, 'installation_id'),
+                dest: join(memberDir, 'installation_id'),
+                prepare: () => prepareCodexSharedAccountHome({ accountId, lmcHomeDir, hostHomeDir, hostCodexHomeDir }),
+            };
+        }
+
+        it.each(['new', 'stale', 'symlink', 'hardlink'])('provisions an independent writable Codex ID (%s)', state => {
+            const { source, dest, prepare } = installationFixture();
+            const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n';
+            writeFileSync(source, id, { mode: 0o644 });
+            const originalMode = lstatSync(source).mode;
+            if (state === 'stale') writeFileSync(dest, 'old');
+            if (state === 'symlink') symlinkSync(source, dest, 'file');
+            if (state === 'hardlink') linkSync(source, dest);
+            expect(prepare().installationIdLinked).toBe(true);
+            expect(lstatSync(dest).isFile()).toBe(true);
+            expect(lstatSync(dest).nlink).toBe(1);
+            if (process.platform !== 'win32') expect(lstatSync(dest).mode & 0o777).toBe(0o600);
+            expect(readFileSync(dest, 'utf8')).toBe(id);
+            writeFileSync(dest, 'changed by member');
+            expect(readFileSync(source, 'utf8')).toBe(id);
+            expect(lstatSync(source).mode).toBe(originalMode);
+            prepare();
+            expect(readFileSync(dest, 'utf8')).toBe(id);
+        });
+
+        it('removes dangling legacy links without creating a host ID and preserves a local first-run ID', () => {
+            const { source, dest, prepare } = installationFixture();
+            symlinkSync(source, dest, 'file');
+            expect(prepare().installationIdLinked).toBe(false);
+            expect(lstatSync(dest, { throwIfNoEntry: false })).toBeUndefined();
+            writeFileSync(dest, 'initialized locally');
+            prepare();
+            expect(readFileSync(dest, 'utf8')).toBe('initialized locally');
+            expect(existsSync(source)).toBe(false);
+        });
+
+        it('does not follow a redirected host ID or overwrite an unrelated target', () => {
+            const { source, dest, prepare } = installationFixture();
+            const other = join(dirname(source), 'other');
+            writeFileSync(other, 'unrelated');
+            symlinkSync(other, source, 'file');
+            symlinkSync(other, dest, 'file');
+            expect(prepare().installationIdLinked).toBe(false);
+            expect(lstatSync(dest, { throwIfNoEntry: false })).toBeUndefined();
+            expect(readFileSync(other, 'utf8')).toBe('unrelated');
+        });
+
         it('disables host global MCPs, plugins, hooks, apps, and skills while keeping workspace configs and happy', () => {
             const root = makeTempDir('lmc-codex-iso-');
             const fakeHome = join(root, 'host-home');

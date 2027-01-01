@@ -70,7 +70,7 @@ export class MessageQueue2<T> {
     private onMessageHandler: ((message: string, mode: T) => void) | null = null;
     private onChangeHandler: ((snapshot: QueueSnapshotItem[]) => void) | null = null;
     private readonly changeWaiters = new Set<() => void>();
-    private onConsumeHandler: ((keys: string[]) => void) | null = null;
+    private onConsumeHandler: ((keys: string[], dequeued?: true) => void) | null = null;
     private onDiscardHandler: ((keys: string[]) => void) | null = null;
     private autoConsumePredicate: ((item: QueueItem<T>) => boolean) | null = null;
     private queueMode: QueueMode = 'batch';
@@ -118,7 +118,7 @@ export class MessageQueue2<T> {
     }
 
     /** Durable UI receipts are enqueued before the queue changes. */
-    setLifecycleHandlers(onConsume: (keys: string[]) => void, onDiscard: (keys: string[]) => void): void {
+    setLifecycleHandlers(onConsume: (keys: string[], dequeued?: true) => void, onDiscard: (keys: string[]) => void): void {
         this.onConsumeHandler = onConsume;
         this.onDiscardHandler = onDiscard;
     }
@@ -571,7 +571,7 @@ export class MessageQueue2<T> {
         }
         // If a receipt cannot be queued, leave the prompts untouched. Removing
         // a snapshot alone is not proof of consumption (steer may be restored).
-        this.onConsumeHandler?.(this.queue.slice(0, count).map(item => item.key));
+        this.onConsumeHandler?.(this.queue.slice(0, count).map(item => item.key), true);
 
         // An isolated message is processed alone; so is every message when the
         // queue is sequential.

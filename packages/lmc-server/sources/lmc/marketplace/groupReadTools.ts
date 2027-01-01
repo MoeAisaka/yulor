@@ -10,11 +10,14 @@ const mysql = new Set([
     'search_schema', 'read_schema', 'read_knowledge_base', 'recall_memory', 'run_sql', '3d66_query_data',
     'analyze_result', 'generate_chart', 'generate_viz_page', 'export_excel',
 ]);
+// No upstream job or history is bound to both this group and this speaker.
+// Only expose standalone calls, even when the relay uses a host account.
+const xiaoliu = new Set(['inspect_schema', 'run_readonly_sql', 'ask_data']);
 const dataworks = new Set([
     'sql_list_tables', 'sql_describe_table', 'sql_get_audit_trail', 'sql_query', 'sql_explain',
     'estimate_sql_cost', 'search_verified_sql', 'query_sql', 'run_readonly_sql', 'execute_readonly_sql',
     'run_sql', 'dataworks_run_sql', 'dataworks_get_table', 'list_tables', 'get_table', 'describe_table',
-    'search_tables', 'get_query_result', 'list_my_queries', 'inspect_schema', 'get_table_schema',
+    'search_tables', 'inspect_schema', 'get_table_schema',
     'GetMetaTableBasicInfo', 'GetMetaTableColumn', 'GetMetaTablePartition', 'GetMetaTableList',
     'ListInstances', 'GetInstance', 'GetInstanceLog', 'ListFiles', 'GetFile',
 ]);
@@ -202,7 +205,7 @@ const dingTalk = new Map<string, ReadonlySet<string>>([
 ]);
 
 const team = new Map<string, ReadonlySet<string>>([
-    ['xiaoliu-data-query', mysql], ['figma-corp-readonly', figmaRest], ['dataworks-lan', dataworks],
+    ['xiaoliu-data-query', xiaoliu], ['figma-corp-readonly', figmaRest], ['dataworks-lan', dataworks],
     ['3d66-mysql-data-query', mysql], ['dataworks-lan-readonly', dataworks], ['dataworks', new Set([...dataworks, ...dataworksApi])],
     ['aliyun-dataworks', dataworksApi], ['yunxiao', yunxiao], ['figma', figma], ['team-figma', figma],
     ['figma-console', figma], ['figjam', figjam], ['figma-bridge', bridge], ['yulor-figma-bridge', bridge],

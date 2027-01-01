@@ -492,6 +492,7 @@ export interface AgyAcpSessionOptions {
   groupSafeDirectSqlServers?: Iterable<string>;
   /** Approve the read-only `nowledge-mem` tools; set only when the host proxy mounted that route. */
   groupSafeReadOnlyNmem?: boolean;
+  sharedReadOnlySpaceIds?: readonly string[];
   /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
   confirmReadOnlyNmemRoute?: () => boolean;
   /** True when running under Autopilot Mission deterministic gating: never passes --dangerously-skip-permissions and never auto-approves via skip/safe-yolo. */
@@ -944,7 +945,7 @@ export function isGroupSafeMcpPermissionRequest(
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
   readOnlyNmem = false,
-  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean; groupFiles?: GroupTurnFiles },
+  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean; groupFiles?: GroupTurnFiles; sharedReadOnlySpaceIds?: readonly string[] },
 ): boolean {
   if (opts?.groupSafeOnly) {
     const file = asPlainObject(params.toolCall);
@@ -980,7 +981,7 @@ export function isGroupSafeMcpPermissionRequest(
       && (database === undefined || (typeof database === 'string' && directSqlServers.has(database.trim())));
   }
   if (call.server === 'nowledge-mem') return readOnlyNmem && (opts?.groupSafeOnly
-    ? allowsGroupMemoryRead(call.tool, call.args) : GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool));
+    ? allowsGroupMemoryRead(call.tool, call.args, opts.sharedReadOnlySpaceIds) : GROUP_SAFE_NMEM_READONLY_TOOLS.has(call.tool));
   return allowedServers.has(call.server);
 }
 
@@ -1447,6 +1448,7 @@ export class AgyAcpSession {
   private groupSafeMcpServers: ReadonlySet<string> = new Set();
   private groupSafeDirectSqlServers: ReadonlySet<string> = new Set();
   private groupSafeReadOnlyNmem = false;
+  private sharedReadOnlySpaceIds: readonly string[] = [];
   private readonly confirmReadOnlyNmemRoute?: () => boolean;
   private specialistPermissionMode: SpecialistPermissionMode | null = null;
   private specialistAllowedMcpServers: ReadonlySet<string> = new Set();
@@ -1533,6 +1535,7 @@ export class AgyAcpSession {
       opts.groupSafeDirectSqlServers,
       opts.groupSafeReadOnlyNmem,
       opts.groupSafeOnly,
+      opts.sharedReadOnlySpaceIds,
     );
     this.setSpecialistAccess(
       opts.specialistPermissionMode ?? null,
@@ -1553,10 +1556,12 @@ export class AgyAcpSession {
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
     groupSafeOnly?: boolean,
+    sharedReadOnlySpaceIds: readonly string[] = [],
   ): void {
     this.groupSafeMcpServers = new Set(servers);
     this.groupSafeDirectSqlServers = new Set(directSqlServers);
     this.groupSafeReadOnlyNmem = readOnlyNmem === true;
+    this.sharedReadOnlySpaceIds = readOnlyNmem ? [...sharedReadOnlySpaceIds] : [];
     if (groupSafeOnly !== undefined) {
       this.groupSafeOnly = groupSafeOnly === true;
     }
@@ -3464,6 +3469,7 @@ export class AgyAcpSession {
                 agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
                 groupSafeOnly: this.groupSafeOnly,
                 groupFiles: this.groupFiles,
+                sharedReadOnlySpaceIds: this.sharedReadOnlySpaceIds,
                 workspaceRoot: this.cwd,
               },
             )

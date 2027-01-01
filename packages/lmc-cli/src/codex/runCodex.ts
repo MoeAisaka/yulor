@@ -7,7 +7,7 @@ import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { cachedDefaultEffort, cachedDefaultModel } from '@/runtime/modelCatalogCache';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { readComputerUseSetup } from '@/runtime/computerUse';
-import { buildSpecialistEnvVars, clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import { createSpecialistUnreportedTurnGuard, buildSpecialistEnvVars, clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { codexUsageLimits } from './usageLimits';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
@@ -171,6 +171,36 @@ function describeCodexFailure(msg: any): string | null {
         return err.message;
     }
     return 'Unknown error';
+}
+
+function isCodexCancellation(error: unknown): boolean {
+    const e = error as { name?: string; code?: string; message?: string } | null;
+    if (e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.name === 'CancelledError'
+        || e?.code === 'ABORT_ERR' || e?.code === 'ERR_ABORTED' || e?.code === 'ERR_CANCELED') return true;
+    // Some RPC rejections only carry the cancellation as text. Don't swallow
+    // unrelated failures such as a connection aborted by the remote peer.
+    const message = typeof error === 'string' ? error : e?.message;
+    if (typeof message !== 'string') return false;
+    return /^(?:(?:this |the )?(?:operation|request|turn) (?:was )?)?(?:aborted|cancelled|canceled|interrupted)(?: by (?:the )?user)?[.!]?$/i.test(message.trim())
+        || /^user (?:aborted|cancelled|canceled|interrupted)(?: (?:the )?(?:operation|request|turn))?[.!]?$/i.test(message.trim());
+}
+
+// A rejected turn has no model output and emits no normal completion event.
+// Use the bound run or dispatch only, and keep raw provider errors out of the shared report.
+export async function reportCodexPreTurnFailure(
+    specialist: ReturnType<typeof createSpecialistUnreportedTurnGuard> | null,
+    worker: ReturnType<typeof createWorkerFailureReporter> | null,
+    error: unknown,
+    cancellation?: { requested: boolean; signal: AbortSignal },
+) {
+    if (cancellation?.requested || cancellation?.signal.aborted || isCodexCancellation(error)) return;
+    if (specialist) {
+        await specialist.onTurnFailed(error instanceof AccountModelSelectionError
+            ? 'Codex 账号或模型校验失败，本轮未启动，请检查账号和模型后重试。'
+            : 'Codex 未能启动本轮执行，请检查会话后重试。');
+    } else {
+        await worker?.onFailure('Codex turn startup failed', 'pre-turn');
+    }
 }
 
 function hasCodexSubagentReference(message: Record<string, unknown>): boolean {
@@ -694,7 +724,7 @@ export async function runCodex(opts: {
             queue: messageQueue,
             attachments: attachmentsForThisMessage,
             key: queueKey,
-            isolate: isMissionMsg || taskMail,
+            isolate: isMissionMsg || message.meta?.sentFrom === 'dingtalk-group' || taskMail,
             coalesceKey: routineCoalesceKey,
         });
         if (intent === 'steer' && turnRunning && enqueueResult === 'queued') {
@@ -810,6 +840,9 @@ export async function runCodex(opts: {
     // AbortController is used ONLY to wake messageQueue.waitForMessages when idle.
     // Turn cancellation uses client.interruptTurn() — no AbortController hack needed.
     let abortController = new AbortController();
+    // Keep the original signal through both catch paths, even after the idle
+    // waiter gets a fresh controller. Startup is also a pre-turn operation.
+    let turnCancellation = { requested: false, signal: abortController.signal };
     let shouldExit = false;
     // Register inbound user-message handling only after `doneNotifier` and `shouldExit`
     // are initialized (and guard `client` via `hasActiveCodexTurn` because `client` is
@@ -886,6 +919,9 @@ export async function runCodex(opts: {
      * happening but keeps the session alive for new prompts.
      */
     async function handleAbort() {
+        // Permission cleanup or the interrupt itself can reject a pending
+        // preflight before the queue is woken in finally.
+        turnCancellation.requested = true;
         doneNotifier.cancel();
         if (abortInProgress) {
             await abortInProgress;
@@ -1579,6 +1615,24 @@ export async function runCodex(opts: {
     let failures: ReturnType<typeof createWorkerFailureReporter> | null = null;
     let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
+    // A specialist child has its own worker dispatch and must never close the parent run.
+    const specialistGuard = specialistBirth && !specialistBirth.specialistChildWorker
+        ? createSpecialistUnreportedTurnGuard({
+            runId: specialistBirth.runId,
+            sessionId: session.sessionId,
+            serverUrl: configuration.serverUrl,
+            getAuthToken: () => typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token,
+        }) : null;
+    let turnStarted = false;
+    const reportCaughtFailure = async (error: unknown, detail?: string) => {
+        if (shouldExit || ownershipLost || refreshHandoff) return;
+        if (!turnStarted && !client.turnId) {
+            await reportCodexPreTurnFailure(specialistGuard, failures, error, turnCancellation);
+        } else if (!turnCancellation.requested && !isCodexCancellation(error)) {
+            await failures?.onFailure(detail ?? 'Codex worker crashed', detail === undefined);
+        }
+    };
+
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
     client.setEventHandler((msg) => {
         providerActivity++;
@@ -1607,6 +1661,7 @@ export async function runCodex(opts: {
             );
         } else if (msg.type === 'task_started') {
             if (!isSubagentScopedEvent) {
+                turnStarted = true;
                 lastTurnAssistantText = '';
                 missionTurnStartedAt = Date.now();
                 missionTurnTokens = 0;
@@ -1900,6 +1955,11 @@ export async function runCodex(opts: {
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         takeQueuedReportBody: (id, attempt, dispatchId) => consumeQueuedReport.takeBody(id, attempt, dispatchId),
         consumeQueuedReport,
+        onSpecialistReported: (action, runId) => {
+            if (runId && runId !== specialistBirth?.runId) return;
+            if (action === 'request_approval') specialistGuard?.markAwaitingApproval();
+            else specialistGuard?.markExplicitReport();
+        },
         onReportDone: (taskId) => {
             unreportedTurnGuard?.markExplicitReport();
             agentMail.autoArchive.scheduleAfterReportDone(taskId);
@@ -2431,6 +2491,10 @@ export async function runCodex(opts: {
             failures?.observeTurnPrompt(message.message);
             agentMail.observeTurnPrompt(message.message);
             unreportedTurnGuard?.observeTurnPrompt(message.message);
+            specialistGuard?.onTurnStarted();
+            turnStarted = false;
+            const signal = abortController.signal;
+            turnCancellation = { requested: !!abortInProgress, signal };
             await dynamicMission?.onTurnStart(message.message);
 
             lastTurnFailed = false;
@@ -2463,7 +2527,6 @@ export async function runCodex(opts: {
                     client.setDefaultServiceTier(serviceTier);
                 }
                 const turnModel = message.mode.model;
-                const signal = abortController.signal;
                 const startFresh = async (noProgress: () => boolean = () => true) => {
                     const replaces = replacementFor;
                     const allowed = (m: Metadata) => !ownershipLost && !shouldExit
@@ -2608,6 +2671,7 @@ export async function runCodex(opts: {
                     ...(effectiveTurnMode.fastMode !== undefined ? { serviceTier: effectiveTurnMode.fastMode ? 'fast' : 'default' } : {}),
                     extraInputItems: imageInputs.inputItems,
                     onStarted: () => goalLock.inLock(() => {
+                        turnStarted = true;
                         providerActivity++;
                         const meta = session.getMetadata();
                         return createCodexAutomaticGoal(automaticGoalText, {
@@ -2673,7 +2737,7 @@ export async function runCodex(opts: {
                 }
                 const detail = missingCodexThread(error) ? new ConversationUnavailable('Codex').message
                     : error instanceof Error ? error.message : 'Codex 运行异常，请稍后重试。';
-                await failures?.onFailure(detail);
+                await reportCaughtFailure(error, detail);
                 messageBuffer.addMessage(detail, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex 未完成本次请求：${detail}` });
             } finally {
@@ -2703,7 +2767,7 @@ export async function runCodex(opts: {
         }
 
     } catch (error) {
-        if (!ownershipLost && !refreshHandoff) await failures?.onFailure('Codex worker crashed', true);
+        await reportCaughtFailure(error);
         if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {
             const report = await reportSessionRefreshFailure(error, updater => session.updateMetadata(updater));
             if (report !== 'reported') logger.debug(`[codex]: Session refresh failure reporting ${report}; continuing cleanup`);

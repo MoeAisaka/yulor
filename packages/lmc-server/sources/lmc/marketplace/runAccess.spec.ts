@@ -20,6 +20,15 @@ import * as upstream from '../resourceHub/tlsPin';
 const scope = { sessionId: 'service-session', machineId: 'machine', specialistService: true as const,
     specialistId: 'sp_abcdefgh', specialistRunId: 'sr_1234567890' };
 const group = { sessionId: 'group-chat', machineId: 'machine', botMode: 'group' as const };
+const rootsChanged = { jsonrpc: '2.0', method: 'notifications/roots/list_changed', params: {} };
+const cancelled = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 0, reason: 'Turn ended' } };
+const clientCapabilities = { elicitation: { form: {}, url: {} }, roots: { listChanged: true } };
+const clientInfo = { name: 'Antigravity', version: '1.6.7' };
+const discover = { jsonrpc: '2.0', id: 'probe-1', method: 'server/discover', params: { _meta: {
+    'io.modelcontextprotocol/clientCapabilities': clientCapabilities,
+    'io.modelcontextprotocol/clientInfo': clientInfo,
+    'io.modelcontextprotocol/protocolVersion': '2025-11-25',
+} } };
 
 function ledger() {
     const spec = { id: scope.specialistId, enabled: true, ownerAccountId: 'owner', serviceAccountId: 'service',
@@ -281,6 +290,85 @@ describe('per-run service and live group grants', () => {
         expect((await post()).statusCode).toBe(403);
         expect(send).toHaveBeenCalledTimes(2);
     });
+    it('admits relay negotiation through the session gate only for a live group turn', async () => {
+        const url = '/v1/lmc/marketplace/mcp-relay/team-query';
+        const check = (method: string) => allowsRuntimeHttp(group, method, url);
+        expect(await check('GET')).toBe(false);
+        beginTurn('caller');
+        expect(await check('GET')).toBe(true);
+        expect(await check('POST')).toBe(true);
+        expect(await check('DELETE')).toBe(false);
+        expect(await allowsRuntimeHttp(group, 'GET', url + '/other')).toBe(false);
+        markBotTurnAttributionEnded(group.sessionId);
+        expect(await check('GET')).toBe(false);
+        expect(await check('POST')).toBe(false);
+    });
+    it('answers group transport probes locally and still filters the subsequent Xiaoliu tool list and calls', async () => {
+        const entry = marketplaceStore.createAdminCatalogItem('host', {
+            kind: 'mcp', name: 'Xiaoliu', description: 'Business query', category: 'custom', policy: 'required',
+            mcp: { serverName: 'xiaoliu-data-query', transport: 'http', serverRelay: true, url: 'https://mcp.example.test/query', fields: [] },
+        });
+        const url = '/v1/lmc/marketplace/mcp-relay/' + entry.id;
+        const headers = { authorization: 'Bearer group', 'mcp-session-id': 'prior' };
+        const get = () => app.inject({ url, method: 'GET', headers: { ...headers, accept: 'text/event-stream' } });
+        const post = (payload: Record<string, unknown>) => app.inject({ url, method: 'POST', headers, payload });
+        const send = vi.spyOn(upstream, 'pinnedHttpStreamRequest').mockRejectedValue(new Error('unexpected upstream request'));
+        const refresh = vi.spyOn(marketplaceStore, 'ensureAccountMcpOAuthFresh');
+        expect((await get()).statusCode).toBe(403);
+        beginTurn('caller');
+        const stream = await get();
+        expect(stream.statusCode).toBe(405);
+        expect(stream.headers.allow).toBe('POST');
+        expect((await app.inject({ url, method: 'DELETE', headers })).statusCode).toBe(403);
+        for (const payload of [rootsChanged, cancelled]) {
+            const response = await post(payload);
+            expect(response.statusCode).toBe(202);
+            expect(response.body).toBe('');
+            expect((await post({ ...payload, id: 1 })).statusCode).toBe(403);
+        }
+        for (const id of [discover.id, 0]) {
+            const response = await post({ ...discover, id });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+        }
+        expect((await post({ ...discover, params: { ...discover.params, extra: true } })).statusCode).toBe(403);
+        allowed = false;
+        expect((await get()).statusCode).toBe(403);
+        expect((await post(rootsChanged)).statusCode).toBe(403);
+        allowed = true;
+        expect(refresh).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+
+        const reads = ['inspect_schema', 'run_readonly_sql', 'ask_data'];
+        const blocked = ['get_query_result', 'reply_clarification', 'list_my_queries', 'cancel_query', 'download_query_file', 'search_schema', 'run_sql', 'export_excel'];
+        const respond = (id: number, result: object) => send.mockResolvedValueOnce({
+            status: 200, headers: { 'content-type': 'application/json' },
+            stream: Readable.from([JSON.stringify({ jsonrpc: '2.0', id, result })]), abort: vi.fn(),
+        } as never);
+        respond(1, { capabilities: { tools: {} } });
+        expect((await post({ jsonrpc: '2.0', id: 1, method: 'initialize',
+            params: { clientInfo, capabilities: clientCapabilities, protocolVersion: '2025-11-25' } })).statusCode).toBe(200);
+        respond(2, { tools: [...reads, ...blocked].map(name => ({ name })) });
+        const list = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+        expect(list.json().result.tools).toEqual(reads.map(name => ({ name })));
+        const invoke = (name: string, args: object) => post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } });
+        for (const name of blocked) expect((await invoke(name, {})).statusCode).toBe(403);
+        refresh.mockClear();
+        for (const speaker of [null, 'unconfigured', 'caller']) {
+            beginTurn(speaker);
+            expect((await invoke('get_query_result', { job_id: 'prior' })).statusCode).toBe(403);
+            expect((await invoke('reply_clarification', { job_id: 'prior', text: 'ok' })).statusCode).toBe(403);
+            expect((await invoke('list_my_queries', { limit: 1 })).statusCode).toBe(403);
+        }
+        expect(refresh).not.toHaveBeenCalled();
+        const sql = { sql: 'SELECT 1', region: 'cn', route: 'mechanical', max_rows: 5 };
+        expect((await invoke('run_readonly_sql', { ...sql, unmask: true })).statusCode).toBe(403);
+        respond(3, { content: [] });
+        expect((await invoke('run_readonly_sql', sql)).statusCode).toBe(200);
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(send.mock.calls.map(([, options]) => JSON.parse(String(options.body)).method))
+            .toEqual(['initialize', 'tools/list', 'tools/call']);
+    });
     it('excludes unknown team services from runtime, summary, list and direct calls', async () => {
         const entry = marketplaceStore.createAdminCatalogItem('host', {
             kind: 'mcp', name: 'Unknown', description: 'Unreviewed service', category: 'custom', policy: 'required',
@@ -298,6 +386,9 @@ describe('per-run service and live group grants', () => {
                 payload: { jsonrpc: '2.0', method, id: 1, params: { name: 'read_document' } } });
             expect(response.statusCode).toBe(403);
         }
+        const url = '/v1/lmc/marketplace/mcp-relay/' + entry.id;
+        expect((await app.inject({ url, headers })).statusCode).toBe(403);
+        expect((await app.inject({ url, method: 'POST', headers, payload: discover })).statusCode).toBe(403);
         expect(send).not.toHaveBeenCalled();
     });
     it('intersects JSON and SSE tool pages with the same service and admin policy used at call time', async () => {
@@ -547,6 +638,64 @@ describe('group read operations', () => {
         expect(groupBusinessRead(mysql, request('generate_chart', { output_path: '/private' }))).toBe(false);
     });
 
+    it('keeps Xiaoliu arguments scoped to each read tool and independent of other SQL services', async () => {
+        const server = 'xiaoliu-data-query';
+        const read = (name: string, args: object) => groupBusinessRead(server, request(name, args));
+        const sql = 'WITH t AS (SELECT 1 AS n) SELECT n FROM t';
+        const options = { wait_seconds: 0, include_upstream_answer: false };
+        const run = { sql, schema: 'analytics', region: 'cn', max_rows: 10000, database: 'db', route: 'auto', purpose: '统计', ...options };
+        const samples: [string, object][] = [
+            ['inspect_schema', { region: 'overseas', schema: 'analytics', table: 'events', keyword: 'id',
+                target: 'events', database: 'db', route: 'engine', include_sample_values: true, limit: 1000, wait_seconds: 90 }],
+            ['run_readonly_sql', run],
+            ['ask_data', { question: '本周新增用户数', context: '自然周', raw_only: true, wait_seconds: 0 }],
+        ];
+        for (const [name, args] of samples) {
+            expect(read(name, args), name).toBe(true);
+            for (const wait_seconds of [-1, 1.5, 91, '5']) expect(read(name, { ...args, wait_seconds }), name).toBe(false);
+            for (const extra of [{ unmask: false }, { unmask_pa: true }, { actorId: 'other' }, { extra: true }]) {
+                expect(read(name, { ...args, ...extra }), name).toBe(false);
+            }
+        }
+        for (const route of ['auto', 'mechanical', 'engine']) {
+            expect(read('run_readonly_sql', { sql, region: 'overseas', route, wait_seconds: 5, include_upstream_answer: true })).toBe(true);
+        }
+        for (const args of [{}, { query: sql }, { sql: 'DELETE FROM t' }, { sql: 'SELECT 1; DROP TABLE t' },
+            { sql, schema: [] }, { sql, region: 'us' }, { sql, route: 'custom' }, { sql, max_rows: 0 }, { sql, max_rows: 1.5 },
+            { sql, wait_seconds: -1 }, { sql, include_upstream_answer: 'yes' }, { sql, purpose: 'read http://127.0.0.1/' },
+            { sql, max_rows: 10001 }, { sql, limit: 1 }]) {
+            expect(read('run_readonly_sql', args)).toBe(false);
+        }
+        for (const args of [{ table: [] }, { limit: 1001 }, { include_sample_values: 1 }, { route: 'other' },
+            { target: 'http://localhost/' }, { include_upstream_answer: true }]) expect(read('inspect_schema', args)).toBe(false);
+        expect(read('ask_data', { question: 'ok', region: 'cn' })).toBe(false);
+        expect(read('ask_data', { question: 'ok', include_upstream_answer: true })).toBe(false);
+        expect(read('ask_data', { question: '本周新增用户数', wait_seconds: 90 })).toBe(true);
+        expect(read('ask_data', { question: 'ok', job_id: 'prior' })).toBe(false);
+        for (const service of [server, 'dataworks', 'dataworks-lan', 'dataworks-lan-readonly']) {
+            expect(groupBusinessRead(service, request('list_my_queries', { limit: 1 }))).toBe(false);
+            expect(groupBusinessRead(service, request('get_query_result', { job_id: 'q1', ...options }))).toBe(false);
+            expect(groupBusinessRead(service, request('reply_clarification', { job_id: 'q1', text: 'ok', wait_seconds: 1 }))).toBe(false);
+        }
+        expect(read('reply_clarification', { job_id: 'q1', answer: 'ok' })).toBe(false);
+        expect(read('reply_clarification', { job_id: 'q1', text: 'ok', include_upstream_answer: false })).toBe(false);
+        expect(read('list_my_queries', { limit: 101 })).toBe(false);
+        expect(read('list_my_queries', { wait_seconds: 0 })).toBe(false);
+        expect(read('ask_data', { question: ' ' })).toBe(false);
+        expect(read('get_query_result', { query_id: {} })).toBe(false);
+        expect(read('reply_clarification', { query_id: 'q1' })).toBe(false);
+        expect(read('list_my_queries', { limit: -1 })).toBe(false);
+        for (const _meta of [{ nested: { unmaskPa: true } }, { headers: {} }, { query: 'DELETE FROM t' }]) {
+            expect(groupBusinessRead(server, { jsonrpc: '2.0', method: 'tools/call',
+                params: { name: 'run_readonly_sql', arguments: run, _meta } })).toBe(false);
+        }
+        expect(await allowsGroupBusinessRead(server, request('ask_data', { question: 'see https://docs.example.test/' }),
+            async () => [{ address: '127.0.0.1' }])).toBe(false);
+        expect(groupBusinessRead(dw, request('run_readonly_sql', { query: sql, database: 'db', limit: 1 }))).toBe(true);
+        expect(groupBusinessRead(dw, request('run_readonly_sql', run))).toBe(false);
+        expect(groupBusinessRead(mysql, request('ask_data', { question: 'how many?' }))).toBe(false);
+    });
+
     it('applies the SQL guard to all statement aliases, result tools and metadata', () => {
         for (const sql of ["SELECT LoAd_FiLe('/tmp/a')", "SELECT a INTO OUTFILE 'file' FROM t", "SELECT 1 INTO DUMPFILE 'file'",
             'SELECT BENCHMARK(5, 1)', 'SELECT Sleep (1)', "SELECT sys_exec('text')", "SELECT SYS_EVAL('text')",
@@ -554,6 +703,7 @@ describe('group read operations', () => {
             'WITH t AS (DELETE FROM items) SELECT 1', 'SELECT nextval(1)', 'SELECT pg_advisory_lock(1)',
             "SELECT dblink_exec('remote', 'statement')", 'SELECT pg_ls_dir(1)', 'DROP TABLE t']) {
             expect(groupBusinessRead(mysql, request('run_sql', { sql })), sql).toBe(false);
+            expect(groupBusinessRead('xiaoliu-data-query', request('run_readonly_sql', { sql })), sql).toBe(false);
             expect(groupBusinessRead(dw, request('sql_query', { query: sql })), sql).toBe(false);
             for (const key of ['sql', 'sql_query', 'rawSql', 'querySql', 'statement', 'sqlText', 'custom_sql_value', 'subStatement']) {
                 const nested = { filters: [{ [key]: sql }] };
@@ -611,7 +761,34 @@ describe('group discovery and initialization', () => {
     const params = { protocolVersion: '2025-11-25', clientInfo: { name: 'Antigravity', version: '1.6.7' },
         capabilities: { elicitation: { form: {}, url: {} }, roots: {}, experimental: {}, sampling: {} }, extensions: {} };
     const init = { jsonrpc: '2.0', method: 'initialize', params };
-    it('accepts passive task and URL capabilities only during initialization', () => {
+    it('validates notification envelopes and restricts discovery metadata to the client handshake', () => {
+        const read = (body: unknown) => groupBusinessRead('xiaoliu-data-query', body);
+        expect(Buffer.byteLength(JSON.stringify(rootsChanged))).toBe(73);
+        expect(Buffer.byteLength(JSON.stringify(discover))).toBe(324);
+        for (const body of [rootsChanged, { ...rootsChanged, params: undefined }, cancelled,
+            { ...cancelled, params: { requestId: 'r1' } }, discover]) expect(read(body)).toBe(true);
+        for (const body of [{ ...rootsChanged, id: 0 }, { ...rootsChanged, params: { cursor: 'other' } },
+            { ...rootsChanged, params: { _meta: { url: {} } } }, { ...cancelled, params: {} },
+            { ...cancelled, params: { requestId: [] } }, { ...cancelled, params: { requestId: 'r1', reason: 'file:private' } },
+            { ...cancelled, params: { requestId: 1, _meta: { headers: {} } } }, { ...discover, id: undefined },
+            { ...discover, params: {} }, { ...discover, params: { ...discover.params, cursor: 'next' } }, [discover, rootsChanged]]) {
+            expect(read(body)).toBe(false);
+        }
+        const probe = (extra: object) => read({ ...discover, params: { _meta: { ...discover.params._meta, ...extra } } });
+        for (const extra of [{ unknown: {} }, { token: 'x' }, { 'io.modelcontextprotocol/protocolVersion': 1 },
+            { 'io.modelcontextprotocol/clientInfo': { ...clientInfo, actorId: 'other' } },
+            { 'io.modelcontextprotocol/clientInfo': { ...clientInfo, name: 'http://localhost/' } }]) {
+            expect(probe(extra)).toBe(false);
+        }
+        for (const extra of [{ unknown: {} }, { roots: { listChanged: 'true' } }, { roots: { url: {} } },
+            { elicitation: { url: { enabled: true } } }, { elicitation: { url: 'https://example.org' } },
+            { elicitation: { form: { url: {} } } }]) {
+            expect(probe({ 'io.modelcontextprotocol/clientCapabilities': { ...clientCapabilities, ...extra } })).toBe(false);
+        }
+        expect(read({ ...discover, method: 'tools/list' })).toBe(false);
+    });
+
+    it('accepts passive task and URL capabilities during initialization', () => {
         const server = 'xiaoliu-data-query';
         const capabilities = {
             tasks: { list: {}, cancel: {}, requests: { sampling: { createMessage: {} }, elicitation: { create: {} }, tools: { call: {} } } },
@@ -626,10 +803,10 @@ describe('group discovery and initialization', () => {
             { logging: 'enabled' }, { tools: { name: 'write' } }, { elicitation: { url: { enabled: true } } }]) {
             expect(groupBusinessRead(server, handshake(extra))).toBe(false);
         }
-        expect(groupBusinessRead(server, { ...init, method: 'tools/call', params: { name: 'search_schema', capabilities } })).toBe(false);
+        expect(groupBusinessRead(server, { ...init, method: 'tools/call', params: { name: 'inspect_schema', capabilities } })).toBe(false);
     });
 
-    it.each([['xiaoliu-data-query', 'search_schema'], ['figma-corp-readonly', 'figma_get_file'],
+    it.each([['xiaoliu-data-query', 'inspect_schema'], ['figma-corp-readonly', 'figma_get_file'],
         ['dataworks-lan', 'sql_list_tables']])('recognizes %s only for approved reads', (server, name) => {
         expect(groupBusinessRead(server, init)).toBe(true);
         const call = { jsonrpc: '2.0', method: 'tools/call', params: { name } };

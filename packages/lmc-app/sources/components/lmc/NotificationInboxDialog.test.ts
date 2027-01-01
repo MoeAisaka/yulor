@@ -56,7 +56,7 @@ vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pre
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/modal', () => ({ Modal: { show: mocks.modalShow, hide: mocks.modalHide } }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'zh-Hans', isChineseLanguage: () => true, t: (key: string) => key === 'lmc.specialists.reviewReturned' ? '评审退回' : key }));
 vi.mock('@/utils/lmc/sessionStatusLine', () => ({ formatRelativeShort: () => '2m' }));
 vi.mock('@/components/ui/tokens', () => {
     const tone = { fg: 'fg', bg: 'bg', border: 'border' };
@@ -197,12 +197,13 @@ describe('NotificationInboxDialog & NotificationInboxButton', () => {
             { ...base, id: 'p1', kind: 'specialist_approval', title: 'p1', statusBadge: '待审批' },
             { ...base, id: 'p2', kind: 'specialist_completed', title: 'p2', statusBadge: '已结单' },
             { ...base, id: 'p3', kind: 'specialist_failed', title: 'p3', statusBadge: '执行异常' },
+            { ...base, id: 'p5', kind: 'specialist_completed', title: 'p5', statusBadge: '评审退回' },
             { ...base, id: 'p4', kind: 'specialist_failed', title: 'p4', statusBadge: '已中止' },
         ] };
         let tree: any;
         await act(async () => { tree = create(React.createElement(NotificationInboxDialog, { onClose: vi.fn() })); });
         await flush();
-        expect(['p1', 'p2', 'p3', 'p4'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['专员待审批 p1', '专员已结单 p2', '专员异常 p3', '专员已中止 p4']);
+        expect(['p1', 'p2', 'p3', 'p4', 'p5'].map((id) => byTestId(tree, `inbox-open-${id}`)[0].props.accessibilityLabel)).toEqual(['专员待审批 p1', '专员已结单 p2', '专员异常 p3', '专员已中止 p4', '评审退回 p5']);
         await act(async () => { byTestId(tree, 'inbox-open-p1')[0].props.onPress(); });
         await vi.waitFor(() => expect(mocks.openSpecialistsHub).toHaveBeenCalledWith('sr_1234567890'));
     });

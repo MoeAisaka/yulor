@@ -5232,6 +5232,7 @@ describe('AgyBackend persistent ACP mode', () => {
       rawInput: { ServerName: 'nowledge-mem', ToolName, Arguments: { query: 'x' } },
     });
     const requests = [memory('memory_search'), memory('memory_add'), memory('sync_thread')];
+    if (mode === 'group') Object.assign(requests[0].rawInput.Arguments, { space_id: 'shared-all' });
     let outcomes: string[] = [];
     let promptId: unknown = null;
     let routeIsOurs = true;
@@ -5272,7 +5273,7 @@ describe('AgyBackend persistent ACP mode', () => {
       cwd: '/work',
       permissionMode: mode === 'group' ? 'default' : mode,
       autonomousPollMs: 0,
-      ...(mode === 'group' ? { groupSafeReadOnlyNmem: true }
+      ...(mode === 'group' ? { groupSafeOnly: true, groupSafeReadOnlyNmem: true, sharedReadOnlySpaceIds: ['shared-all'] }
         : { specialistReadOnlyNmem: true, specialistPermissionMode: mode }),
       confirmReadOnlyNmemRoute: () => routeIsOurs,
       spawnFn,
@@ -5292,8 +5293,11 @@ describe('AgyBackend persistent ACP mode', () => {
     if (mode === 'group') backend.setGroupSafeMcpServers(['team-data-query']);
     else backend.setSpecialistAccess(mode, [], [], false);
     expect(await turn()).toEqual(['deny', 'deny', 'deny']);
-    if (mode === 'group') backend.setGroupSafeMcpServers([], [], true);
-    else backend.setSpecialistAccess(mode, [], [], true);
+    if (mode === 'group') {
+      backend.setGroupSafeMcpServers([], [], true, true, ['dept-42']);
+      expect(await turn()).toEqual(['deny', 'deny', 'deny']);
+      backend.setGroupSafeMcpServers([], [], true, true, ['shared-all']);
+    } else backend.setSpecialistAccess(mode, [], [], true);
     expect(await turn()).toEqual(['allow', 'deny', 'deny']);
     await backend.dispose();
   });

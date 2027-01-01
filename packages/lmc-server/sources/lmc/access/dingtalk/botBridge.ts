@@ -126,7 +126,7 @@ export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没�
  * Group framing. Everything personal stays off limits; the one memory source a group turn may read
  * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
  */
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题；如管理员已为本群绑定部门受众，只可检索该部门的只读知识空间。不得查询或引用任何个人空间，也不得新增或改动任何记忆；可以用 resource_hub_sync(search/read) 查阅公开已审报告。群聊可用 team_specialist(list/dispatch) 唤起公开业务专员，派单成功后只需简短回复「已派给某某，完成后自动发回本群」，请填入实际专员名。仅可派发适合在本群公开的任务。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。可直接调用本会话已挂载的群只读业务 MCP。若已挂载 nowledge-mem，系统已自动锁定本群共享只读空间，无需指定空间。默认可检索公司共享的只读知识空间（shared-all），若绑定了部门受众则只可检索该部门的只读知识空间。不得查询或引用任何个人空间，也不得新增或改动任何记忆；可以用 resource_hub_sync(search/read) 查阅公开已审报告。群聊可用 team_specialist(list/dispatch) 唤起公开业务专员，派单成功后只需简短回复「已派给某某，完成后自动发回本群」，请填入实际专员名。仅可派发适合在本群公开的任务。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -502,6 +502,7 @@ export function botPermissionMode(isGroup: boolean, engine: DingtalkBotEngine): 
 }
 
 type BotRecordMeta = {
+    intent?: 'queue';
     sentFrom: string;
     displayText: string;
     permissionMode?: 'yolo' | 'bypassPermissions';
@@ -527,6 +528,7 @@ export function buildBotUserRecord(input: {
     const speaker = input.isGroup ? botSpeakerTag(input.speakerName) : '';
     const permissionMode = botPermissionMode(input.isGroup, input.routing.engine);
     const meta: BotRecordMeta = {
+        ...(input.isGroup ? { intent: 'queue' as const } : {}),
         sentFrom: input.isGroup ? BOT_SENT_FROM_GROUP : BOT_SENT_FROM_DM,
         displayText: input.displayText ?? speaker + input.text,
         ...(permissionMode ? { permissionMode } : {}),
@@ -2078,6 +2080,10 @@ export function createDingtalkBotBridge(deps: {
         let sawTool = false;
         let textAfterTool = false;
         let postedSeq: number | null = null;
+        // A drain can finish its own prompt *after* our insert. All three runners
+        // echo the consumed user localId in queue-released before producing output.
+        let expectedLocalId = slot.turnId;
+        let releasedSeq: number | null = null;
         const early: SessionObserverEvent[] = [];
         let receiving = true;
         let providerTurn: string | null = null;
@@ -2085,9 +2091,11 @@ export function createDingtalkBotBridge(deps: {
         let stopByUser = false;
         let submitted = false;
         let settled = false;
+        const rememberTurn = (id: string) => {
+            setBounded(previousTurns, sessionId, [...(previousTurns.get(sessionId) ?? []).slice(-31), id]);
+        };
         const retireProviderTurn = () => {
-            if (!providerTurn) return;
-            setBounded(previousTurns, sessionId, [...(previousTurns.get(sessionId) ?? []).slice(-31), providerTurn]);
+            if (providerTurn) rememberTurn(providerTurn);
             providerTurn = null;
         };
         const isolate = () => {
@@ -2158,13 +2166,13 @@ export function createDingtalkBotBridge(deps: {
                 return;
             }
             if (event.type === 'activity') {
-                if (inbound.isGroup && event.activeAt < turnStartedAt) return;
+                if (inbound.isGroup && (releasedSeq === null || event.activeAt < turnStartedAt)) return;
                 if (event.thinking) {
                     if (!wasThinking && !sawAgent) reply.update('', '正在思考…');
                     wasThinking = true;
                     armWatchdog();
                     cancelGrace();
-                } else if (wasThinking || sawAgent) {
+                } else if (sawAgent || (!inbound.isGroup && wasThinking)) {
                     // The engine stopped working: give trailing messages a moment, then answer.
                     armGrace();
                 }
@@ -2173,7 +2181,7 @@ export function createDingtalkBotBridge(deps: {
             const seq = event.message.seq;
             const ciphertext = event.message.content?.c;
             if (typeof seq === 'number' && seq <= postedSeq) return;
-            if (!Number.isSafeInteger(seq) || typeof ciphertext !== 'string' || !reader) {
+            if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || typeof ciphertext !== 'string' || !reader) {
                 replaySafe = false;
                 return;
             }
@@ -2184,13 +2192,40 @@ export function createDingtalkBotBridge(deps: {
                 const content = record(message?.content);
                 const envelope = content?.type === 'session' ? record(content.data) : content;
                 const ev = record(envelope?.ev);
-                if (inbound.isGroup && !envelope?.subagent && envelope?.role !== 'user') {
-                    const id = envelope?.turn ?? envelope?.turnId ?? ev?.turnId ?? record(content?.data)?.turnId
-                        ?? record(message?.meta)?.turnId ?? message?.turnId;
-                    if (typeof id === 'string' && id && (message?.role === 'session' || message?.role === 'agent')) {
-                        if (previousTurns.get(sessionId)?.includes(id) || (providerTurn && providerTurn !== id)) return;
-                        providerTurn = id;
+                if (inbound.isGroup) {
+                    if (releasedSeq !== null && seq <= releasedSeq) return;
+                    const receipt = message?.role === 'agent' && content?.type === 'event' ? record(content.data) : null;
+                    if (receipt?.type === 'queue-released') {
+                        // In-turn steering and inline acknowledgements retire queue keys too.
+                        // Only a confirmed dequeue starts a new turn, including after a handoff.
+                        if (receipt.dequeued !== true || !Array.isArray(receipt.keys) || !receipt.keys.length
+                            || !receipt.keys.every(key => typeof key === 'string' && key.length > 0)) return;
+                        if (receipt.keys.includes(expectedLocalId)) {
+                            releasedSeq = seq;
+                        } else if (releasedSeq !== null) {
+                            // A different prompt (including an internal handoff) took the runner.
+                            // Close this subscription now. A delayed duplicate receipt must
+                            // never reattach the previous speaker to the new prompt.
+                            cancelGrace();
+                            releasedSeq = null;
+                            groupTargets.delete(sessionId);
+                            markBotTurnAttributionEnded(sessionId);
+                            clearActiveBotTurnChannel(sessionId);
+                            settle('done');
+                        }
+                        return;
                     }
+                    if (message?.role === 'user') return;
+                    if (!envelope?.subagent && envelope?.role !== 'user') {
+                        const id = envelope?.turn ?? envelope?.turnId ?? ev?.turnId ?? record(content?.data)?.turnId
+                            ?? record(message?.meta)?.turnId ?? message?.turnId;
+                        if (typeof id === 'string' && id && (message?.role === 'session' || message?.role === 'agent')) {
+                            if (previousTurns.get(sessionId)?.includes(id) || (providerTurn && providerTurn !== id)) return;
+                            if (releasedSeq === null) return rememberTurn(id);
+                            providerTurn = id;
+                        }
+                    }
+                    if (releasedSeq === null) return;
                 }
                 if ((message?.role === 'session' || (message?.role === 'agent' && content?.type === 'session'))
                     && envelope?.role === 'agent' && !envelope.subagent && ev?.t === 'file'
@@ -2393,7 +2428,8 @@ export function createDingtalkBotBridge(deps: {
             let silentNote = '';
             // Tools ran and the turn ended without a word after the last one: keep the card open and
             // ask once, on the same session, for the answer. Never more than once per turn.
-            if ((outcome === 'done' || outcome === 'idle') && sawTool && !textAfterTool && !publications.size && !images.length) {
+            if ((outcome === 'done' || outcome === 'idle') && (!inbound.isGroup || releasedSeq !== null)
+                && sawTool && !textAfterTool && !publications.size && !images.length) {
                 const answeredFrom = texts.length;
                 const firstTurnSeq = postedSeq;
                 cancelGrace();
@@ -2403,6 +2439,8 @@ export function createDingtalkBotBridge(deps: {
                 finishedTurn = nextOutcome();
                 // Buffer until the nudge has a sequence number: what is left of the first turn is dropped.
                 postedSeq = null;
+                expectedLocalId = randomUUID();
+                releasedSeq = null;
                 submitted = false;
                 reply.update(`${body ? `${body}\n\n` : ''}> 正在整理最终回复…`);
                 let nudgeSeq: number | null = null;
@@ -2410,7 +2448,7 @@ export function createDingtalkBotBridge(deps: {
                     nudgeSeq = (await deps.backend.postUserMessage({
                         accountId: sender.accountId,
                         sessionId,
-                        record: buildBotUserRecord({ isGroup: inbound.isGroup, text: BOT_CONTINUATION_NUDGE, routing, localKey: randomUUID(), displayText: BOT_CONTINUATION_NUDGE_DISPLAY }),
+                        record: buildBotUserRecord({ isGroup: inbound.isGroup, text: BOT_CONTINUATION_NUDGE, routing, localKey: expectedLocalId, displayText: BOT_CONTINUATION_NUDGE_DISPLAY }),
                     })).seq;
                 } catch (error) {
                     if (caughtBotSessionFailure(error)) throw error;
@@ -2445,9 +2483,11 @@ export function createDingtalkBotBridge(deps: {
                 markBotTurnAttributionEnded(sessionId);
                 groupTargets.delete(sessionId);
             }
-            const timeoutText = speaker
-                ? '（本轮等待超时，任务可能还在处理中。请重新 @ 我提问。）'
-                : '（这一轮还在处理中，完整进展请到 Yulor 网页端查看。）';
+            const timeoutText = inbound.isGroup && releasedSeq === null
+                ? '（等待超时，未收到本轮消息的接收确认。请先核对任务状态，如使用旧版 Agent，请升级后再试。）'
+                : speaker
+                    ? '（本轮等待超时，任务可能还在处理中。请重新 @ 我提问。）'
+                    : '（这一轮还在处理中，完整进展请到 Yulor 网页端查看。）';
             const finalText = (outcome === 'timeout'
                 ? `${body ? `${body}\n\n` : ''}${timeoutText}`
                 : silentNote
@@ -2782,7 +2822,8 @@ export function createDingtalkBotBridge(deps: {
             default:
                 return {
                     title: 'Yulor 控制台',
-                    body: `${said && run.inbound.typed !== '/help' ? `${said}\n\n` : ''}当前会话：${current ? `[在 Yulor 中查看](${origin}/session/${current.sessionId})` : '尚未开始'}\n\n${summary}`,
+                    body: inbound.typed.toLowerCase() === '/status' && said ? said
+                        : `${said && inbound.typed !== '/help' ? `${said}\n\n` : ''}当前会话：${current ? `[在 Yulor 中查看](${origin}/session/${current.sessionId})` : '尚未开始'}\n\n${summary}`,
                     buttons: [
                         { label: '切换会话', command: '/sessions' },
                         { label: '切换模型', command: '/model' },

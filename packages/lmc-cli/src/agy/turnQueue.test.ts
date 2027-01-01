@@ -34,7 +34,7 @@ describe('Antigravity queue', () => {
             expect(argv.includes('--dangerously-skip-permissions')).toBe(expected.mode.permissionMode === 'yolo');
         }
         expect(f.state().queue).toBeUndefined();
-        expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['b'] });
+        expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['b'], dequeued: true });
     });
     it('upgrades a running session to yolo from the next message, and keeps it without a new pick', () => {
         const restricted: AgyTurnMode = { ...initial, permissionMode: 'default' };
@@ -60,7 +60,7 @@ describe('Antigravity queue', () => {
         expect(await f.handlers.steer({ key: 'a' })).toEqual({ steered: false, reason: 'unsupported' });
         expect(f.queue.size()).toBe(2);
         expect((await f.queue.waitForMessagesAndGetAsString())?.message).toBe('a\nb');
-        expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['a','b'] });
+        expect(f.session.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['a','b'], dequeued: true });
     });
     it('tracks appendSystemPrompt once per distinct value, stays cache-safe, and emits a disable notice when turned off mid-session', () => {
         const predPrompt = composerPredictionPrompt(true);

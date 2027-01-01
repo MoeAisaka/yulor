@@ -4,9 +4,8 @@ const ROSTER_HEADING = '### Active Team Digital Specialists';
 export const EMPTY_SPECIALIST_ROSTER = 'Active Team Digital Specialists roster cleared.';
 
 export const SPECIALIST_FIRST_RULE = [
-    'Specialist-First: For Hub work matching an on-duty specialist, the first action must be `team_specialist(action="dispatch", specialist_id="<id>", title="...", prompt="...")`.',
-    'After dispatch, yield the turn back to the user immediately. Do not perform the work yourself or substitute a same-duty generic Worker.',
-    'Before substituting a Worker, confirm an uncertain match with `team_specialist(action="list")`. Fall back only for no match, a disabled/offline match, or required parallel worktrees. Keep existing tool permissions and the HR list-first workflow for specialist creation or customization.',
+    'Digital Specialists (`team_specialist`) fill gaps: call `team_specialist(action="dispatch", specialist_id="<id>", title="...", prompt="...")` and yield the turn back to the user immediately on explicit summons, missing Hub permissions/tools/host access, governed SOPs/HR intake, specialist-bound context, or scheduled/group workflows.',
+    'When the Hub already holds full permissions and context, dispatch long work directly to bound Workers (`spawn_worker` + `assign_task`) instead of relaying through a specialist. Keep existing permissions and HR list-first intake.',
 ].join(' ');
 
 export interface MarketplaceActiveSpecialistDigestItem {

@@ -612,7 +612,7 @@ describe('marketplaceRuntime 3-engine injection & proxy isolation', () => {
         // Member global rules enforce product-layer voice, cloud workspace hygiene, Hub/Workers, red lines, and agent-assisted setup
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-PRODUCT-VOICE v1 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('do NOT install OS-level packages');
-        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v7 BEGIN');
+        expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('YULOR-HUB-AUTO-DISPATCH v8 BEGIN');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('data-tone=');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('Cross-Model Review');
         expect(ALL_MEMBER_GLOBAL_RULES_MD).toContain('workerDispatchCapabilities');

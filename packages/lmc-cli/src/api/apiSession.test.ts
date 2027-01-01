@@ -413,7 +413,7 @@ describe('ApiSessionClient v3 messages API migration', () => {
             emitSocketEvent('update', createNewMessageUpdate(1, stored.content));
             expect(queue.snapshot().map(item => item.key)).toEqual([stored.localId]);
             await queue.waitForMessagesAndGetAsString();
-            expect(receipts).toHaveBeenCalledWith({ type: 'queue-released', keys: [stored.localId] });
+            expect(receipts).toHaveBeenCalledWith({ type: 'queue-released', keys: [stored.localId], dequeued: true });
         } finally { await client.close(); }
     });
 

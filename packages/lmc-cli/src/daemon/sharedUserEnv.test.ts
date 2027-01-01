@@ -537,11 +537,12 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         expect(agentsText).toContain('migrating prior AI context/Skills');
         expect(agentsText).toContain('manage_extensions');
         for (const rules of [agentsText, claudeText]) {
-            const dispatch = rules.split('YULOR-HUB-AUTO-DISPATCH v7 BEGIN')[1]?.split('YULOR-HUB-AUTO-DISPATCH END')[0];
-            expect(dispatch).toContain('CR/质检专员优先');
-            expect(dispatch).toContain('交付小严');
-            expect(dispatch).toContain('优先派给该专员统筹独立跨模型 CR');
-            expect(dispatch).toContain('禁止绕开该专员另派通用 CR Worker');
+            const dispatch = rules.split('YULOR-HUB-AUTO-DISPATCH v8 BEGIN')[1]?.split('YULOR-HUB-AUTO-DISPATCH END')[0];
+            expect(dispatch).toContain('fill gaps');
+            expect(dispatch).toContain('dispatch long work directly to bound Workers');
+            expect(dispatch).toContain('Never self-review');
+            expect(dispatch).not.toContain('CR/质检专员优先');
+            expect(dispatch).not.toContain('禁止绕开该专员另派通用 CR Worker');
         }
         expect(agentsText).toContain('Dual-Delivery File Card Rule');
         expect(agentsText).toContain('publish_file');

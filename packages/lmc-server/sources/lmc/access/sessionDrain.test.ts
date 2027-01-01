@@ -225,6 +225,7 @@ describe('sessionDrain pure helpers', () => {
             from: 'Antigravity',
             fromFlavor: 'agy',
             source: 'compiled',
+            internalDrain: true,
             priorThread: { engine: 'Antigravity', id: 'agy-conv-abc' },
         });
     });
@@ -267,6 +268,19 @@ describe('sessionDrain pure helpers', () => {
         expect(existingHandoffPatch.pendingHandoff).toBeUndefined();
     });
 
+    it('retains completed group answers without reissuing bot instructions or internal text', () => {
+        expect(extractReadableTurnText({
+            role: 'user', meta: { sentFrom: 'dingtalk-group', displayText: 'original question' },
+            content: { type: 'text', text: 'dispatch instructions and original question' },
+        })).toEqual({ role: 'user', text: 'original question' });
+        const content = { role: 'agent', turn: 'old', ev: { t: 'text', text: 'completed' } };
+        expect(extractReadableTurnText({ role: 'session', content })).toEqual({ role: 'assistant', text: 'completed' });
+        expect(extractReadableTurnText({ role: 'agent', content: { type: 'session', data: content } }))
+            .toEqual({ role: 'assistant', text: 'completed' });
+        expect(extractReadableTurnText({ role: 'session', content: { ...content, subagent: 'internal' } })).toBeNull();
+        expect(extractReadableTurnText({ role: 'session', content: { ...content, ev: { ...content.ev, thinking: true } } })).toBeNull();
+    });
+
     it('extracts readable user and agent turns while skipping internal handoff messages', () => {
         expect(extractReadableTurnText({ role: 'user', content: { type: 'text', text: 'Fix login bug' } }))
             .toEqual({ role: 'user', text: 'Fix login bug' });
@@ -294,6 +308,8 @@ describe('sessionDrain pure helpers', () => {
         });
         expect(briefing).toContain('[handoff from Claude Code]');
         expect(briefing).toContain('read_session_transcript');
+        expect(briefing).toContain('[internal session drain]');
+        expect(briefing).toContain('Do not reply to the handoff, repeat completed work, or dispatch prior tasks again');
         expect(briefing).toContain('User: Fix login bug');
         expect(briefing).toContain('Assistant: Patched auth.');
     });

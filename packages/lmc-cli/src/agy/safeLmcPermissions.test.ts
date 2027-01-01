@@ -332,6 +332,27 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         }
     });
 
+    it('only accepts redundant group selectors for the currently attested space', () => {
+        const read = (rawInput: Record<string, unknown>, spaces: string[] = ['shared-all'], tool = 'memory_search') =>
+            isGroupSafeMcpPermissionRequest({ toolCall: { name: 'mcp__nowledge-mem__' + tool, rawInput } },
+                new Set(), new Set(), true, { groupSafeOnly: true, sharedReadOnlySpaceIds: spaces });
+        for (const value of [null, '', 'shared-all']) {
+            expect(read({ space_id: value })).toBe(true);
+            expect(read({ spaceId: value })).toBe(true);
+        }
+        expect(read({ space_id: 'dept-42' }, ['dept-42'])).toBe(true);
+        expect(read({ spaceId: 'shared-all', op: 'read', path: '/records' }, ['shared-all'], 'mem_fs')).toBe(true);
+        expect(read({ spaceId: 'shared-all', op: 'write' }, ['shared-all'], 'mem_fs')).toBe(false);
+        expect(read({ space_id: 'shared-all' }, [])).toBe(false);
+        expect(read({ space_id: 'shared-all' }, ['dept-42'])).toBe(false);
+        for (const value of ['default', 'all', 'member-123', 'ALL', ' shared-all']) {
+            expect(read({ space_id: value }, [value])).toBe(false);
+        }
+        for (const input of [{ space_id: ['shared-all'] }, { space_id: 'shared-all', spaceId: 'default' },
+            { spaceID: 'shared-all' }, { nested: { space_id: 'shared-all' } }, { space_id: 'shared-all', token: 'x' },
+            { spaceId: 'shared-all', query: 'https://example.invalid' }]) expect(read(input)).toBe(false);
+    });
+
     it('is wired into runAgy at startup and before anything else on a Marketplace update', () => {
         const src = readFileSync(new URL('./runAgy.ts', import.meta.url), 'utf8');
         expect(src).toContain('groupSafeOnly: marketplaceBundle?.groupSafeOnly === true');

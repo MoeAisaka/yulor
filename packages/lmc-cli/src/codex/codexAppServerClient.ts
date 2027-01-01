@@ -65,6 +65,7 @@ import { initializeSandbox, wrapForMcpTransport } from '@/sandbox/manager';
 import packageJson from '../../package.json';
 
 class CodexDeliveryRejectedError extends Error {}
+class CodexRequestTimeoutError extends Error {}
 
 type PendingRequest = {
     resolve: (result: unknown) => void;
@@ -351,12 +352,26 @@ export class CodexAppServerClient {
         this.rateLimitsHandler = handler;
     }
 
+    // Only repeat idempotent catalog reads. A lost turn/start reply must never replay a turn.
+    private async readCatalog(method: 'account/read' | 'model/list', params: unknown): Promise<unknown> {
+        const epoch = this.processEpoch;
+        const read = () => this.request(method, params, 30_000);
+        try {
+            return await read();
+        } catch (error) {
+            if (!(error instanceof CodexRequestTimeoutError)) throw error;
+            await new Promise(resolve => setTimeout(resolve, 2_000));
+            if (epoch !== this.processEpoch) throw error;
+            return read();
+        }
+    }
+
     async validateModelSelection(model: string | null | undefined, effort?: string | null): Promise<void> {
         assertCodexModelEffort(model, effort);
         try {
             await assertAccountModel(model, effort, {
                 standardChatGptRoute: engineLoginContext('codex', this.threadDefaults?.cwd ?? process.cwd()).supported,
-                readAccount: () => this.request('account/read', { refreshToken: false }, 10_000),
+                readAccount: () => this.readCatalog('account/read', { refreshToken: false }),
                 listModels: () => this.listModels(),
             });
         } catch (error) {
@@ -372,7 +387,7 @@ export class CodexAppServerClient {
         let pages = 0;
         do {
             if (++pages > 10) throw new Error('Too many model catalog pages');
-            const page = await this.request('model/list', { cursor, limit: 100, includeHidden: true }, 10_000) as any;
+            const page = await this.readCatalog('model/list', { cursor, limit: 100, includeHidden: true }) as any;
             if (!Array.isArray(page?.data)) throw new Error('Invalid model catalog');
             models.push(...page.data);
             cursor = page.nextCursor ?? undefined;
@@ -1656,7 +1671,7 @@ export class CodexAppServerClient {
 
             const timer = setTimeout(() => {
                 this.pending.delete(id);
-                reject(new Error(`${method} timed out after ${timeout}ms (id=${id})`));
+                reject(new CodexRequestTimeoutError(`${method} timed out after ${timeout}ms (id=${id})`));
             }, timeout);
 
             this.pending.set(id, {

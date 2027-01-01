@@ -1959,8 +1959,20 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             let target: ReturnType<typeof marketplaceStore.resolveTeamMcpRelayTarget> = null;
             if (fromGroup) {
                 const serverName = marketplaceStore.groupBusinessServers().find(server => server.itemId === id)?.serverName;
-                if (!group || !serverName || req.method !== 'POST' || !(await allowsGroupBusinessRead(serverName, req.body))) {
+                if (!group || !serverName) {
                     throw new AccessError(403, 'group_session_forbidden', '群会话仅可执行已授权的只读业务查询');
+                }
+                // Group relays are stateless. Handle transport negotiation locally, without
+                // refreshing credentials or letting a cancellation reach another speaker's request.
+                if (req.method === 'GET') return reply.code(405).header('Allow', 'POST').send();
+                if (req.method !== 'POST' || !(await allowsGroupBusinessRead(serverName, req.body))) {
+                    throw new AccessError(403, 'group_session_forbidden', '群会话仅可执行已授权的只读业务查询');
+                }
+                if (rpc?.method === 'notifications/roots/list_changed' || rpc?.method === 'notifications/cancelled') {
+                    return reply.code(202).send();
+                }
+                if (rpc?.method === 'server/discover') {
+                    return reply.code(200).send({ jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not found' } });
                 }
                 for (const accountId of marketplaceStore.groupBusinessAccounts(id, group.speakerId, group.hostId)) {
                     const loaded = await deps.loadAccountIdentity?.(accountId);

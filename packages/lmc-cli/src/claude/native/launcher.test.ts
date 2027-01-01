@@ -165,7 +165,7 @@ describe('native LMC lifecycle', () => {
         fixture.scanner.onQueuedMessage({ text: 'ordinary', timestamp: Date.now() });
         expect(f.state().engineDiagnostics.delivery).toBeUndefined();
         f.hook('UserPromptSubmit');
-        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['ordinary'] }]]);
+        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['ordinary'], dequeued: true }]]);
     });
     it('does not restore ordinary input after a possibly partial PTY write throws', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
@@ -306,7 +306,7 @@ describe('native LMC lifecycle', () => {
             '\x1b[200~first screenshot' + note('first.png') + '\n\nrelated instruction\n\nsecond screenshot' + note('second.png') + '\x1b[201~', '\x1b[13;1u',
         ]);
         f.hook('UserPromptSubmit');
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['first', 'text', 'second'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['first', 'text', 'second'], dequeued: true });
         expect(f.queue.size()).toBe(0);
     });
     it('includes attachment notes in the paste limit and reuses saved files on the next batch', async () => {
@@ -563,7 +563,7 @@ describe('native LMC lifecycle', () => {
         f.hook('UserPromptSubmit'); f.hook('Stop'); f.screen(true);
         await vi.advanceTimersByTimeAsync(500);
         expect(f.write).toHaveBeenCalledTimes(2);
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['app-prompt'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['app-prompt'], dequeued: true });
     });
     it('keeps custom append instructions queued even when they start with the built-in prompt', async () => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
@@ -635,7 +635,7 @@ describe('native LMC lifecycle', () => {
         f.hook('UserPromptSubmit'); f.hook('Stop'); f.screen(true);
         await vi.advanceTimersByTimeAsync(500);
         expect(f.write).toHaveBeenCalledTimes(2);
-        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['deferred'] }]]);
+        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['deferred'], dequeued: true }]]);
         fixture.scanner.onTaskNotification({ taskId: 'task-1' });
         await vi.advanceTimersByTimeAsync(500);
         expect(f.write.mock.calls.slice(2).map(c => c[0])).toEqual(['\x1b[200~/exit\x1b[201~', '\x1b[13;1u']);
@@ -687,7 +687,7 @@ describe('native LMC lifecycle', () => {
         expect(f.write.mock.calls.map(c => c[0])).toEqual(['\x1b[200~one\x1b[201~', '\x1b[13;1u']);
         expect(f.client.sendSessionEvent).not.toHaveBeenCalled();
         f.hook('UserPromptSubmit'); f.screen(false);
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['queue_one'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['queue_one'], dequeued: true });
         f.queue.push('two', mode); f.hook('Stop');
         await vi.advanceTimersByTimeAsync(1000); expect(f.write).toHaveBeenCalledTimes(2);
         f.screen(true); await vi.advanceTimersByTimeAsync(400);
@@ -815,7 +815,7 @@ describe('native LMC lifecycle', () => {
         fixture.scanner.onMessage({ type: 'user', message: { content: '<command-name>/goal</command-name><command-message>goal</command-message><command-args>clear</command-args>' } });
         await vi.advanceTimersByTimeAsync(6000);
         expect(f.write).toHaveBeenCalledTimes(2);
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['goal_clear'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['goal_clear'], dequeued: true });
         expect(await f.rpc({ action: 'screen' })).toMatchObject({ phase: 'idle' });
     });
     it.each([false, true])('acknowledges a Bash input receipt and waits for the real turn boundary (late=%s)', async late => {
@@ -829,7 +829,7 @@ describe('native LMC lifecycle', () => {
         fixture.scanner.onMessage({ type: 'user', timestamp: new Date().toISOString(), message: { content: '<bash-input> printf receipt</bash-input>' } });
         await vi.advanceTimersByTimeAsync(6000);
         expect(f.state().engineDiagnostics?.delivery).toBeUndefined();
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['bash'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['bash'], dequeued: true });
         expect(f.client.sendClaudeSessionMessageFromLocalTranscript).not.toHaveBeenCalled();
         expect(f.session).toMatchObject({ nativeUnwritten: false });
         expect(await f.rpc({ action: 'screen' })).toMatchObject({ phase: 'busy' });
@@ -862,7 +862,7 @@ describe('native LMC lifecycle', () => {
         await vi.advanceTimersByTimeAsync(500);
         expect(await f.rpc({ action: 'screen' })).toMatchObject({ phase: 'idle' });
         expect(f.state().engineDiagnostics?.delivery).toBeUndefined();
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['bash'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['bash'], dequeued: true });
     });
     it.each([['! printf receipt', 'normal text'], ['normal text', '! printf receipt']])('keeps Bash commands separate from adjacent chat (%s)', async (first, second) => {
         const f = await setup(); f.hook('SessionStart'); f.screen(true);
@@ -898,7 +898,7 @@ describe('native LMC lifecycle', () => {
         f.setLines(undefined); f.screen(true); await vi.advanceTimersByTimeAsync(600);
         expect(f.write.mock.calls[3][0]).toBe('\x1b[200~worker report\x1b[201~');
         f.hook('UserPromptSubmit');
-        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['report'] }]]);
+        expect(f.client.sendSessionEvent.mock.calls.filter(c => c[0].type === 'queue-released')).toEqual([[{ type: 'queue-released', keys: ['report'], dequeued: true }]]);
         expect(f.state().engineDiagnostics?.nativeExit).toBeUndefined();
     });
     it('keeps version-checked manual cancel usable after an exit timeout, without replaying mail', async () => {

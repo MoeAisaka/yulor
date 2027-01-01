@@ -3,6 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { codexMessageRouting, enqueueCodexUserText } from './codexClearCommand';
 
 describe('enqueueCodexUserText', () => {
+    it('queues group prompts even during an active handoff or with a legacy sender', () => {
+        for (const intent of [undefined, 'steer', 'interrupt', 'queue']) {
+            expect(codexMessageRouting(false, 'report', { sentFrom: 'dingtalk-group', intent }).intent).toBe('queue');
+        }
+        expect(codexMessageRouting(false, 'report', { sentFrom: 'dingtalk-dm' }).intent).toBeUndefined();
+    });
+
     it('isolates a new assignment even when a busy worker would normally steer', () => {
         const text = '<happy-system>header</happy-system>\n[from your hub · team]\norigin\n\n[task next · attempt 1]\ndispatch  b\ngoal  test\nacceptance  ok';
         const route = codexMessageRouting(true, text, { intent: 'steer' });

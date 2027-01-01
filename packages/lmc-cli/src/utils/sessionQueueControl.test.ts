@@ -26,7 +26,7 @@ describe('attachQueuePublisher', () => {
         expect(f.state().queue).toEqual([expect.objectContaining({ key: 'k1', preview: 'hello' })]);
         await queue.waitForMessagesAndGetAsString();
         expect(f.state().queue).toBeUndefined();
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['k1'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['k1'], dequeued: true });
     });
 
     it('receipts each consumed batch and discarded key, never a temporary steer removal', async () => {
@@ -39,12 +39,12 @@ describe('attachQueuePublisher', () => {
         expect(f.client.sendSessionEvent).not.toHaveBeenCalled();
         queue.restore(taken);
         await queue.waitForMessagesAndGetAsString();
-        expect(f.client.sendSessionEvent).toHaveBeenCalledExactlyOnceWith({ type: 'queue-released', keys: ['a', 'b'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledExactlyOnceWith({ type: 'queue-released', keys: ['a', 'b'], dequeued: true });
         queue.push('old', 'm', undefined, { key: 'old' });
         queue.pushIsolateAndClear('/clear', 'm', undefined, { key: 'clear' });
         expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-withdrawn', key: 'old' });
         await queue.waitForMessagesAndGetAsString();
-        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['clear'] });
+        expect(f.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'queue-released', keys: ['clear'], dequeued: true });
     });
 
     it('does not consume a prompt if its durable receipt cannot be queued', async () => {

@@ -21,8 +21,20 @@ const memFs = z.object({
 }).strict().refine(input => [input.op, input.action, input.operation, input.command].filter(Boolean).length === 1);
 
 const actions = new Set<string>([...verb.options, 'get', 'query', 'status', 'info', 'preview', 'describe']);
-export function allowsGroupMemoryRead(name: string, args: Record<string, unknown>): boolean {
-    if (!GROUP_MEMORY_READS.has(name) || (name === 'mem_fs' && !memFs.safeParse(args).success)) return false;
+export function allowsGroupMemoryRead(
+    name: string, args: Record<string, unknown>, sharedReadOnlySpaceIds: readonly string[] = [],
+): boolean {
+    if (!GROUP_MEMORY_READS.has(name)) return false;
+    // Only an exact top-level selector is redundant with the attested route.
+    // The proxy still strips it and pins the upstream request independently.
+    const { space_id, spaceId, ...inputs } = args;
+    if (Object.hasOwn(args, 'space_id') && Object.hasOwn(args, 'spaceId')) return false;
+    const selector = Object.hasOwn(args, 'space_id') ? space_id : spaceId;
+    if (selector !== undefined && selector !== null && selector !== '' && (
+        typeof selector !== 'string' || selector.trim() !== selector
+        || /^(?:default$|all$|member-)/i.test(selector) || !sharedReadOnlySpaceIds.includes(selector)
+    )) return false;
+    if (name === 'mem_fs' && !memFs.safeParse(inputs).success) return false;
     // Memory reads have no network inputs. Reject links even under arbitrary aliases.
     let remaining = 1024;
     const safe = (value: unknown, depth: number): boolean => {
@@ -42,5 +54,5 @@ export function allowsGroupMemoryRead(name: string, args: Record<string, unknown
             return safe(nested, depth + 1);
         });
     };
-    return safe(args, 0);
+    return safe(inputs, 0);
 }

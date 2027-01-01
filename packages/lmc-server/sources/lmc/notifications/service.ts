@@ -1460,6 +1460,9 @@ export async function notifySpecialistRunFinished(
     deps: UnifiedNotifierDeps,
     input: {
         runId: string;
+        triggerKind?: 'manual' | 'schedule' | 'webhook';
+        sourceSessionId?: string | null;
+        reviewReturned?: boolean;
         specialistName: string;
         inputTitle: string;
         status: 'completed' | 'failed' | 'cancelled';
@@ -1468,7 +1471,9 @@ export async function notifySpecialistRunFinished(
         recipientAccountIds: string[];
     },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
-    if (!deps.loadRecipient || input.recipientAccountIds.length === 0) {
+    const internal = input.triggerKind === 'manual' && Boolean(input.sourceSessionId);
+    const reviewReturned = input.status === 'failed' && input.reviewReturned === true;
+    if ((internal && (input.status !== 'failed' || reviewReturned)) || !deps.loadRecipient || input.recipientAccountIds.length === 0) {
         return { webPushAttempted: 0, dingtalkAttempted: 0 };
     }
     const loaded = await Promise.all(
@@ -1480,8 +1485,8 @@ export async function notifySpecialistRunFinished(
     const name = sanitizeNotificationLine(input.specialistName, 40) || '数字专员';
     const taskTitle = sanitizeNotificationLine(input.inputTitle, 80) || '专员任务';
     const detail = sanitizeNotificationLine(input.status === 'completed' ? input.summary : (input.error || input.summary), 180);
-    const isOk = input.status === 'completed';
-    const badge = isOk ? '已结单' : input.status === 'cancelled' ? '已中止' : '执行异常';
+    const isOk = input.status === 'completed' || reviewReturned;
+    const badge = reviewReturned ? '评审退回' : isOk ? '已结单' : input.status === 'cancelled' ? '已中止' : '执行异常';
     const inboxKind: InboxNotificationKind = isOk ? 'specialist_completed' : 'specialist_failed';
 
     return fanOutToRecipients(deps, recipients, {

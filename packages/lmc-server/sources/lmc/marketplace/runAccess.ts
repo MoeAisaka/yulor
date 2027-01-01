@@ -96,6 +96,24 @@ const runSql = z.object({
     ...sqlOptions, sql: sqlInput, question: z.string().optional(), preview_rows: positive.optional(),
     artifact_format: z.enum(['jsonl', 'json', 'csv']).optional(), project: z.string().optional(),
 }).strict();
+// Xiaoliu and DataWorks share wire names but have different argument contracts.
+const region = z.enum(['cn', 'overseas']).optional();
+const route = z.enum(['auto', 'mechanical', 'engine']).optional();
+const wait_seconds = z.number().int().min(0).max(90).optional();
+const resultOptions = { wait_seconds, include_upstream_answer: z.boolean().optional() };
+const queryText = z.string().trim().min(1).max(65536);
+const xiaoliuSql = z.object({
+    sql: sqlInput, schema: database, region, database, max_rows: positive.max(10000).optional(),
+    route, purpose: queryText.optional(), ...resultOptions,
+}).strict();
+const xiaoliuInputs = new Map<string, z.ZodTypeAny>([
+    ['inspect_schema', z.object({
+        schema: database, table: database, region, keyword: queryText.optional(), limit: positive.max(1000).optional(),
+        target: queryText.optional(), database, route, include_sample_values: z.boolean().optional(), wait_seconds,
+    }).strict()],
+    ['run_readonly_sql', xiaoliuSql],
+    ['ask_data', z.object({ question: queryText, context: queryText.optional(), raw_only: z.boolean().optional(), wait_seconds }).strict()],
+]);
 const memFs = z.object({
     op: fsVerb.optional(), action: fsVerb.optional(), operation: fsVerb.optional(), command: fsVerb.optional(),
     path: z.string().max(4096).refine(path => path.startsWith('/') && !/[\\%\0]/.test(path)
@@ -123,23 +141,40 @@ const resultFields = new Set([
 ]);
 
 const metadata = z.record(z.string(), z.unknown());
+const emptyCapability = z.object({}).strict();
+const protocolVersion = z.string().min(1).max(64);
+const clientInfo = z.object({ name: z.string().min(1), version: z.string() });
 // The existing bounded walk below validates every nested flag on the original input.
 const capability = z.union([z.boolean(), metadata]).optional();
 const initialize = z.object({
-    protocolVersion: z.string().min(1).max(64),
+    protocolVersion,
     capabilities: z.object({
         roots: capability, sampling: capability, experimental: capability, extensions: capability,
         tasks: capability, logging: capability, completions: capability,
         resources: capability, prompts: capability, tools: capability,
-        elicitation: z.union([z.boolean(), z.object({ form: capability, url: z.object({}).strict().optional() }).strict()]).optional(),
+        elicitation: z.union([z.boolean(), z.object({ form: capability, url: emptyCapability.optional() }).strict()]).optional(),
     }).strict(),
-    clientInfo: z.object({ name: z.string().min(1), version: z.string() }).passthrough(),
+    clientInfo: clientInfo.passthrough(),
     extensions: metadata.optional(), _meta: metadata.optional(),
 }).strict();
+const serverDiscover = z.object({
+    _meta: z.object({
+        'io.modelcontextprotocol/clientCapabilities': z.object({
+            elicitation: z.object({ form: emptyCapability.optional(), url: emptyCapability.optional() }).strict().optional(),
+            roots: z.object({ listChanged: z.boolean().optional() }).strict().optional(),
+        }).strict(),
+        'io.modelcontextprotocol/clientInfo': clientInfo.strict(),
+        'io.modelcontextprotocol/protocolVersion': protocolVersion,
+    }).strict(),
+}).strict();
+const requestId = z.union([z.string().max(128), z.number()]);
+const rootsChanged = z.object({ _meta: metadata.optional() }).strict();
+const cancelled = rootsChanged.extend({ requestId, reason: z.string().max(4096).optional() });
 const discovery = z.object({ cursor: z.string().optional(), _meta: metadata.optional() }).strict();
 const rpc = z.object({
-    jsonrpc: z.literal('2.0'), id: z.union([z.string().max(128), z.number()]).optional(),
+    jsonrpc: z.literal('2.0'), id: requestId.optional(),
     method: z.enum(['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping',
+        'notifications/roots/list_changed', 'notifications/cancelled', 'server/discover',
         'resources/list', 'resources/templates/list', 'prompts/list']),
     params: z.record(z.string(), z.unknown()).optional(),
 }).strict();
@@ -152,21 +187,35 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
     if (!parsed.success) return false;
     // Only the exact, empty capability marker is exempt from URL validation.
     // Inspect raw fields below as well, including fields discarded by schema parsing.
-    const params = (body as { params?: z.infer<typeof initialize> }).params;
+    const { method, id } = parsed.data;
+    const params = (body as { params?: Record<string, unknown> }).params;
+    const xiaoliu = serverName === 'xiaoliu-data-query';
     let capabilities: object | undefined;
     let urlMarker: object | undefined;
-    if (parsed.data.method === 'initialize') {
+    if (method === 'initialize') {
         if (!initialize.safeParse(params).success) return false;
-        capabilities = params?.capabilities;
-        const elicitation = params?.capabilities.elicitation;
+        const init = params as z.infer<typeof initialize>;
+        capabilities = init.capabilities;
+        const elicitation = init.capabilities.elicitation;
         if (typeof elicitation === 'object') urlMarker = elicitation.url;
-    } else if (parsed.data.method !== 'tools/call' && !discovery.safeParse(params ?? {}).success) return false;
+    } else if (method === 'server/discover') {
+        if (id === undefined || !serverDiscover.safeParse(params).success) return false;
+        const meta = (params as z.infer<typeof serverDiscover>)._meta;
+        const client = meta['io.modelcontextprotocol/clientCapabilities'];
+        capabilities = client;
+        urlMarker = client.elicitation?.url;
+    } else if (method === 'notifications/roots/list_changed') {
+        if (id !== undefined || !rootsChanged.safeParse(params ?? {}).success) return false;
+    } else if (method === 'notifications/cancelled') {
+        if (id !== undefined || !cancelled.safeParse(params).success) return false;
+    } else if (method !== 'tools/call' && !discovery.safeParse(params ?? {}).success) return false;
     let sqlQueries = false;
-    if (parsed.data.method === 'tools/call') {
+    if (method === 'tools/call') {
         const tool = call.safeParse(parsed.data.params);
         if (!tool.success || !isGroupReadTool(serverName, tool.data.name)) return false;
-        const schema = sensitiveInputs.get(tool.data.name);
+        const schema = (xiaoliu ? xiaoliuInputs : sensitiveInputs).get(tool.data.name);
         const args = tool.data.arguments ?? {};
+        if (xiaoliu && !schema) return false;
         if (schema && !schema.safeParse(args).success) return false;
         const renderer = acceptsSqlQuery.has(tool.data.name);
         if (renderer) {
@@ -174,7 +223,7 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
             if (args.file_name !== undefined && (typeof args.file_name !== 'string'
                 || tool.data.name !== 'export_excel' || !/^[^\\/\x00-\x1f]+\.xlsx$/i.test(args.file_name))) return false;
         }
-        sqlQueries = schema === query || schema === runSql || renderer;
+        sqlQueries = schema === query || schema === runSql || schema === xiaoliuSql || renderer;
     }
 
     let remaining = 1024;
@@ -184,6 +233,7 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
         if (depth > 12 || --remaining < 0 || key.length > 1024) return false;
         const field = normalizeField(key);
         if (inCapabilities && typeof value !== 'boolean' && (!value || typeof value !== 'object' || Array.isArray(value))) return false;
+        if (xiaoliu && (field === 'unmask' || field === 'unmaskpa')) return false;
         if (credentialField.test(field)) return false;
         if (operationKey(key, field)) return typeof value === 'string' && readActions.has(value);
         if (field.endsWith('urls') && (!Array.isArray(value) || value.length > 8)) return false;
@@ -212,7 +262,7 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
             safe((value as Record<string, unknown>)[key], depth + 1, key, inCapabilities || value === capabilities));
     };
     // Inspect the actual forwarded object, including metadata on non-call RPCs.
-    return safe(parsed.data.id, 0) && safe((body as { params?: unknown }).params, 0);
+    return safe(id, 0) && safe(params, 0);
 }
 
 // Validate every answer before relay. The external MCP remains responsible

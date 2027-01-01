@@ -6,7 +6,7 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
-import { getCurrentLanguage, isChineseLanguage } from '@/text';
+import { getCurrentLanguage, isChineseLanguage, t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { touchTarget, uiDangerSolid, uiDialog, uiFont, uiRadius, uiTones, type UiTone } from '@/components/ui/tokens';
 import {
@@ -31,6 +31,7 @@ type InboxFilter = 'all' | 'unread';
 
 /** The word the server stamps on a run that was stopped or rejected, which is no fault of the run. */
 const RUN_STOPPED = '已中止';
+const REVIEW_RETURNED = '评审退回';
 
 function inboxCopy(zh: boolean) {
     return zh
@@ -159,7 +160,7 @@ function badgeToneFor(item: InboxNotificationItem): UiTone {
         if (item.statusBadge === '已退回' || item.statusBadge === 'reject') return 'danger';
         return 'warning';
     }
-    if (item.kind === 'specialist_completed') return 'success';
+    if (item.kind === 'specialist_completed') return item.statusBadge === REVIEW_RETURNED ? 'neutral' : 'success';
     if (item.kind === 'specialist_failed') return item.statusBadge === RUN_STOPPED ? 'neutral' : 'danger';
     if (item.kind === 'liaison_reply') return 'accent';
     const b = item.statusBadge ?? '';
@@ -419,7 +420,9 @@ export const NotificationInboxDialog = React.memo(function NotificationInboxDial
                         {visibleItems.map((item) => {
                             const unread = item.readAt === null;
                             const tone = tones[badgeToneFor(item)];
-                            const badgeText = (item.statusBadge && copy.badges[item.statusBadge]) || copy.kindFallback[item.kind] || item.statusBadge || (zh ? '通知' : 'Notice');
+                            const badgeText = item.kind === 'specialist_completed' && item.statusBadge === REVIEW_RETURNED
+                                ? t('lmc.specialists.reviewReturned')
+                                : (item.statusBadge && copy.badges[item.statusBadge]) || copy.kindFallback[item.kind] || item.statusBadge || (zh ? '通知' : 'Notice');
                             const age = formatRelativeShort(item.createdAt, Date.now());
                             return (
                                 <View

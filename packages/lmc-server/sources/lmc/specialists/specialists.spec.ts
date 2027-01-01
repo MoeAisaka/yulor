@@ -34,7 +34,7 @@ describe('Digital Specialists (v2.10.160)', () => {
     const sendGroupMarkdown = vi.fn(async () => true);
     const registerDingtalkGroupReceipt = vi.fn(() => true);
     const attachOrResumeSession = vi.fn();
-    let finishAlerts: Array<{ runId: string; status: string; recipients: string[] }>;
+    let finishAlerts: Array<{ reviewReturned?: boolean; runId: string; status: string; recipients: string[] }>;
     let pendingChild = false;
     let failResume: false | 'safe' | 'uncertain' = false;
     let childWorking = false;
@@ -201,8 +201,8 @@ describe('Digital Specialists (v2.10.160)', () => {
             onApprovalRequired: async ({ run, recipientAccountIds }) => {
                 approvalAlerts.push({ runId: run.id, recipients: recipientAccountIds });
             },
-            onRunFinished: async ({ run, recipientAccountIds }) => {
-                finishAlerts.push({ runId: run.id, status: run.status, recipients: recipientAccountIds });
+            onRunFinished: async ({ run, recipientAccountIds, reviewReturned }) => {
+                finishAlerts.push({ reviewReturned, runId: run.id, status: run.status, recipients: recipientAccountIds });
                 if (run.dingtalkGroupReplyTarget) await deliverSpecialistReceipt({
                     group: { origin: 'https://example.com', isPublicReport: id => id === 'public01', sendGroupMarkdown },
                     postUserMessage: vi.fn(), attachOrResumeSession, ownsSession: vi.fn(), alreadyDelivered: vi.fn(),
@@ -1153,6 +1153,65 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(complete.statusCode).toBe(200);
             expect(cleanupChildWorkers).toHaveBeenCalledWith(run.sessionId);
         } finally { delete TOKENS['lead-session']; }
+    });
+
+    it.each([
+        ['CR 退回：请补齐回归用例', true],
+        ['发布门禁未通过，需要修复', true],
+        ['Code review verdict: changes requested', true],
+        ['CR 评审结论：REJECT', true],
+        ['CR 退回：执行超时', false],
+        ['发布门禁退回：启动失败', false],
+        ['CR 退回：ETIMEDOUT', false],
+        ['发布门禁未通过：进程崩溃', false],
+        ['CR review timed out', false],
+        ['运行失败', false],
+    ] as const)('separates review returns from incidents without changing the ledger: %s', async (error, expected) => {
+        const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive })).json().specialist;
+        const dispatched = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+            headers: adminHeaders, payload: { title: 'CR 退回复核', prompt: '核验结果' } });
+        const { run } = dispatched.json();
+        const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+            headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId: run.sessionId, action: 'fail', error } });
+        expect(response.statusCode).toBe(200);
+        expect(finishAlerts).toEqual([expect.objectContaining({ status: 'failed', reviewReturned: expected })]);
+        expect(specialistStore.getRun(run.id)?.error).toBe(error);
+    });
+
+    it.each([
+        ['manual', 'complete'], ['manual', 'fail'], ['schedule', 'complete'],
+        ['schedule', 'fail'], ['webhook', 'complete'], ['webhook', 'fail'],
+    ] as const)('keeps owner inbox delivery for independent %s / %s with completion alerts off', async (triggerKind, action) => {
+        nowMs -= 120_000;
+        const { specialist, webhookSecret } = (await createSampleSpecialist({
+            name: 'Review ' + action, delivery: { showInReadingRoom: true, notifyOwnerOnComplete: false },
+        })).json();
+        nowMs += 120_000;
+        if (triggerKind === 'manual') {
+            const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + specialist.id + '/dispatch',
+                headers: { authorization: 'Bearer eng-web' }, payload: { title: 'Review', prompt: 'Check' } });
+            expect(res.statusCode).toBe(201);
+        } else if (triggerKind === 'schedule') {
+            expect((await scheduler.tick()).triggered).toBe(1);
+            // The scheduler dispatches asynchronously after claiming the slot.
+            await vi.waitFor(() => expect(specialistStore.listRuns()[0]?.sessionId).toBe('sess_spec_1'));
+        } else {
+            const payload = JSON.stringify({ action: 'opened', issue: { title: 'Review' } });
+            const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/hooks/' + specialist.id,
+                headers: { 'content-type': 'application/json', 'x-github-event': 'issues', 'x-github-delivery': action,
+                    'x-hub-signature-256': 'sha256=' + createHmac('sha256', webhookSecret).update(payload).digest('hex') },
+                payload });
+            expect(res.statusCode).toBe(202);
+        }
+        const run = specialistStore.getRun(dispatchedPayloads.at(-1)!.runId)!;
+        expect(run.triggerKind).toBe(triggerKind);
+        expect(run.sourceSessionId).toBeFalsy();
+        const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+            headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId: run.sessionId, action,
+                ...(action === 'fail' ? { error: 'CR 退回：请补齐回归用例' } : { summary: '完成核验' }) } });
+        expect(res.statusCode).toBe(200);
+        expect(finishAlerts).toEqual([expect.objectContaining({ runId: run.id, reviewReturned: action === 'fail',
+            recipients: triggerKind === 'manual' ? ['acct_eng', 'acct_owner'] : ['acct_owner'] })]);
     });
 
     it('lets a fatal parent failure retire children but still checks the reporting session', async () => {

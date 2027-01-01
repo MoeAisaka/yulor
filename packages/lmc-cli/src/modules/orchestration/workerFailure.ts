@@ -36,14 +36,14 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
                 observedNonTaskTurn = true;
             }
         },
-        async onFailure(detail: string, fatal = false): Promise<boolean> {
+        async onFailure(detail: string, fatal: boolean | 'pre-turn' = false): Promise<boolean> {
             const orchestration = port.metadata()?.orchestration;
             if (orchestration?.role !== 'worker') return false;
             const hubId = orchestration.hub.sessionId;
             const category = isQuotaFailure(detail) ? 'quota'
                 : /model.*(?:not supported|not found|unavailable|does not exist)|unsupported.*model|模型|模型目录/i.test(detail) ? 'configuration'
                 : /authentication|unauthorized|not logged in|\b401\b/i.test(detail) ? 'authentication' : 'runtime';
-            const crashed = category === 'runtime' && (fatal || /\b(?:SIGKILL|SIGSEGV|SIGABRT|crashed|fatal error|exited unexpectedly)\b/i.test(detail));
+            const failed = fatal === 'pre-turn' || category === 'runtime' && (fatal || /\b(?:SIGKILL|SIGSEGV|SIGABRT|crashed|fatal error|exited unexpectedly)\b/i.test(detail));
             const brief = detail.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').trim().slice(0, 600);
             const board = boardOf(orchestration);
             const target = selectActiveDispatchedTask(board, {
@@ -63,11 +63,12 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
             }
             const delivery = (async () => {
                 const text = entry ? formatReportEnvelope({
-                    id: entry.id, attempt: entry.attempt, status: crashed ? 'failed' : 'blocked',
+                    id: entry.id, attempt: entry.attempt, status: failed ? 'failed' : 'blocked',
                     fields: { dispatch: entry.dispatchId,
-                        summary: crashed ? 'The worker process exited unexpectedly before completing the task. Verify saved work before reassigning.'
+                        summary: fatal === 'pre-turn' ? 'The engine could not start the assigned turn. Check the session before reassigning.'
+                            : failed ? 'The worker process exited unexpectedly before completing the task. Verify saved work before reassigning.'
                             : 'The engine failed before completing this task. Configuration delivery was not proof of execution. No automatic retry or budget reset.',
-                        ...(!crashed ? { blocked: `${category} — ${brief}` } : {}) },
+                        ...(!failed ? { blocked: `${category} — ${brief}` } : {}) },
                 }) : `[notice] worker ${port.selfId} stopped after an engine failure (${category}): ${brief}`;
                 const sent = await port.sendMail(hubId, text);
                 if (!sent.ok) return;

@@ -199,6 +199,7 @@ export interface SpecialistRouteDeps {
         actorDisplayName: string;
     }) => void;
     onRunFinished?: (input: {
+        reviewReturned?: boolean;
         specialist: DigitalSpecialist | null;
         run: SpecialistRun;
         recipientAccountIds: string[];
@@ -246,6 +247,18 @@ function createRateLimiter() {
         cur.count += 1;
         return true;
     };
+}
+
+// Only classify explicit review reports. Dispatch, watchdog and transport failures
+// must remain incidents even if the task title mentions a release gate.
+function isReviewReturn(error: string, summary?: string): boolean {
+    const runtimeFault = /超时|崩溃|宕机|异常|挂死|中断|失联|断开|失败退出|启动失败|无法启动|进程退出|执行失败|连接失败|timed?\s*out|crash|exception|fatal|disconnect|\b(?:SIGKILL|SIGSEGV|OOM|ETIMEDOUT|ECONNRESET)\b/i;
+    if (runtimeFault.test(error + ' ' + (summary ?? ''))) return false;
+    const text = error.replace(/[\s:：·*【】\[\]_-]+/g, ' ');
+    const review = /(?:\bCR\b|代码审查|代码评审|发布门禁|发版门禁|上线门禁|code review|release gate) *(?:评审|审查|检查|门禁)? *(?:结论|结果|verdict)? */i.exec(text);
+    if (!review) return false;
+    const verdict = text.slice(review.index + review[0].length);
+    return /^(?:不通过|未通过|退回|驳回|要求修改|拒绝发布|禁止发布|不放行|未放行|reject(?:ed)?\b|changes requested\b|no go\b)/i.test(verdict);
 }
 
 export function buildSpecialistDispatchPrompt(
@@ -2234,15 +2247,18 @@ export function registerSpecialistRoutes(
             } else if (body.action === 'complete' || body.action === 'fail') {
                 // Allow a brief flush window for the specialist CLI to emit its final turn-end message before revoking tokens.
                 revokeSessionTokensBestEffort(specialist?.serviceAccountId, run.sessionId, 10_000, run.id);
+                // Keep the original negative verdict in the ledger and source receipt.
+                const reviewReturned = body.action === 'fail' && isReviewReturn(run.error ?? '', run.summary ?? undefined);
                 const finishRecipients = new Set<string>();
                 if (run.triggeredByAccountId) finishRecipients.add(run.triggeredByAccountId);
-                if (specialist && (body.action === 'fail' || specialist.delivery.notifyOwnerOnComplete)) {
-                    finishRecipients.add(specialist.ownerAccountId);
-                }
+                // Independent runs may have no requester or source receipt. Always include the
+                // owner in inbox delivery. The notifier suppresses routine hub receipts only.
+                if (specialist) finishRecipients.add(specialist.ownerAccountId);
                 // Recovery and source-session handoff are independent of inbox preferences.
                 void deps.onRunFinished?.({
                     specialist,
                     run,
+                    reviewReturned,
                     recipientAccountIds: [...finishRecipients],
                 }).catch(() => {});
             }

@@ -251,6 +251,7 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         // Symlinked auth.json is mounted RW (never RO!) so single-use refresh tokens persist safely
         expect(joined).toContain(`--bind ${hostHome}/.codex/auth.json ${hostHome}/.codex/auth.json`);
         expect(joined).not.toContain(`--ro-bind ${hostHome}/.codex/auth.json`);
+        expect(joined).not.toContain(`${hostHome}/.codex/installation_id`);
         // Host codex config.toml and sessions remain completely masked
         expect(joined).not.toContain(`${hostHome}/.codex/config.toml`);
     });
@@ -361,6 +362,36 @@ describe('linuxSandbox (shared-member bwrap isolation)', () => {
         expect(args).not.toBeNull();
         expect(args).not.toContain('--new-session');
         expect(args).toContain('--unshare-pid');
+    });
+
+    it('maps only generated Claude settings into the verified member /tmp bind', () => {
+        const memberRoot = '/data/shared-users/alice';
+        const tmp = `${memberRoot}/tmp`;
+        const hook = `${tmp}/lmc-hooks/session-hook-123.json`;
+        const args = ['--settings', hook, `--settings=${hook}`, '--settings', `${tmp}/custom.json`, '--', hook];
+        const opts = {
+            platform: 'linux' as const, hostHomeDir: '/home/host', engine: 'claude' as const,
+            runtimeReleaseDirs: [],
+            env: { LMC_SHARED_WORKSPACE_ROOT: memberRoot, LMC_SHARED_USER_ROOT: memberRoot, TMPDIR: tmp },
+            fsProbe: createVirtualFs(['/home/host', '/data/shared-users', memberRoot, tmp, '/var/tmp/other']),
+        };
+        const wrapped = buildSharedLinuxSandboxArgs('/usr/bin/claude', args, opts)!;
+        expect(wrapped.slice(-args.length)).toEqual([
+            '--settings', '/tmp/lmc-hooks/session-hook-123.json', '--settings=/tmp/lmc-hooks/session-hook-123.json',
+            '--settings', `${tmp}/custom.json`, '--', hook,
+        ]);
+        expect(args[1]).toBe(hook);
+        const codex = buildSharedLinuxSandboxArgs('/usr/bin/codex', args, { ...opts, engine: 'codex' })!;
+        expect(codex.slice(-args.length)).toEqual(args);
+        const outside = '/var/tmp/other';
+        const outsideArgs = ['--settings', `${outside}/lmc-hooks/session-hook-123.json`];
+        const rejected = buildSharedLinuxSandboxArgs('/usr/bin/claude', outsideArgs, {
+            ...opts, env: { ...opts.env, TMPDIR: outside },
+        })!;
+        expect(rejected.slice(-2)).toEqual(outsideArgs);
+        expect(wrapCommandForSharedLinuxSandbox('/usr/bin/claude', args, {
+            ...opts, env: { ...opts.env, LMC_SHARED_LINUX_SANDBOX: 'off' },
+        }).args).toEqual(args);
     });
 
     it('isolates /tmp via member TMPDIR inside userRoot and falls back to --tmpfs /tmp if TMPDIR is missing, outside userRoot, or a symlink', () => {

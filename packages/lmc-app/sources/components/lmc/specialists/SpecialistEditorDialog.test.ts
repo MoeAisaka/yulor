@@ -75,6 +75,8 @@ describe('a member at the editor', () => {
     it('creates within the shared host’s limits, through self-service, without what only administrators set', async () => {
         await open();
         expect(host.textContent).toContain('specSharing');
+        expect($('specialist-notify')).toBeNull();
+        expect($('specialist-delivery-hint')?.textContent).toBe('notifyOwnerHint');
         for (const id of ['specialist-owner', 'specialist-webhook', 'specialist-reading-room', 'specialist-child-workers', 'specialist-hr', 'specialist-worktree', 'specialist-members']) expect($(id)).toBeNull();
         expect([$('specialist-directory')!.disabled, $('specialist-tier-department')!.disabled]).toEqual([true, false]);
         expect($('specialist-permission')!.dataset.value).toBe('yolo');

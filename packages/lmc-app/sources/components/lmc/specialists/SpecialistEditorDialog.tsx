@@ -410,7 +410,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
 
                         <Section title={t('lmc.specialists.sectionDelivery')}>
                             {member ? null : <Toggle testID="specialist-reading-room" title={t('lmc.specialists.showInReadingRoom')} hint={t('lmc.specialists.showInReadingRoomHint')} value={form.showInReadingRoom} onChange={(showInReadingRoom) => set({ showInReadingRoom })} />}
-                            <Toggle testID="specialist-notify" title={t('lmc.specialists.notifyOwner')} hint={t('lmc.specialists.notifyOwnerHint')} value={form.notifyOwner} onChange={(notifyOwner) => set({ notifyOwner })} />
+                            <MissionNotice testID="specialist-delivery-hint" icon="notifications-outline">{t('lmc.specialists.notifyOwnerHint')}</MissionNotice>
                         </Section>
                     </>
                 )}

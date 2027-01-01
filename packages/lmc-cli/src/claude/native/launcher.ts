@@ -467,7 +467,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         if (pending.length) {
             clearDelivery();
             echoes.push(pendingText.trim()); if (echoes.length > 32) echoes.shift();
-            session.client.sendSessionEvent({ type: 'queue-released', keys: pending.map(item => item.key) });
+            session.client.sendSessionEvent({ type: 'queue-released', keys: pending.map(item => item.key), dequeued: true });
             for (const item of pending) attachmentNotes.delete(item.key);
             pending = []; pendingText = '';
         }

@@ -227,8 +227,22 @@ export function extractReadableTurnText(decrypted: unknown): ReadableTranscriptT
         if (content.type === 'text' && typeof content.text === 'string') {
             const text = content.text.trim();
             if (!text || text.startsWith('[handoff from ')) return null;
-            return { role: 'user', text };
+            // Keep the speaker and question, without replaying the bot's live dispatch instructions.
+            return { role: 'user', text: meta?.sentFrom === 'dingtalk-group' && displayText ? displayText : text };
         }
+        return null;
+    }
+
+    // Current runners store the envelope directly. Losing these answers makes
+    // a completed assignment look like an unanswered request after a drain.
+    if (msg.role === 'session' || (msg.role === 'agent' && content.type === 'session')) {
+        const data = content.type === 'session' ? rec(content.data) : content;
+        const ev = rec(data?.ev);
+        if (data?.subagent || ev?.t !== 'text' || ev.thinking === true || typeof ev.text !== 'string') return null;
+        const text = ev.text.trim();
+        if (!text || text.startsWith('[handoff from ')) return null;
+        if (data?.role === 'user') return { role: 'user', text };
+        if (data?.role === 'agent') return { role: 'assistant', text };
         return null;
     }
 
@@ -259,17 +273,6 @@ export function extractReadableTurnText(decrypted: unknown): ReadableTranscriptT
         return null;
     }
 
-    if (msg.role === 'session' && content.type === 'session') {
-        const data = rec(content.data);
-        const ev = rec(data?.ev);
-        if (ev?.t === 'text' && typeof ev.text === 'string' && ev.text.trim()) {
-            const text = ev.text.trim();
-            if (text.startsWith('[handoff from ')) return null;
-            if (data?.role === 'user') return { role: 'user', text };
-            if (data?.role === 'agent') return { role: 'assistant', text };
-        }
-    }
-
     return null;
 }
 
@@ -291,6 +294,7 @@ export function compileDrainHandoffBriefing(input: {
             : `a revoked host${fromHost} onto a newly authorized host`;
     const header = [
         `[handoff from ${label}]`,
+        '[internal session drain] This is background context only. Do not reply to the handoff, repeat completed work, or dispatch prior tasks again. Act only on a new user request outside this summary.',
         `This session was gracefully drained from ${sourceDesc}. Call read_session_transcript if you need full prior conversation history.`,
     ].join('\n\n');
 
@@ -406,6 +410,7 @@ export function buildSessionDrainMetadataPatch(
                 from: label,
                 fromFlavor: input.engine,
                 source: 'compiled',
+                internalDrain: true,
                 briefing,
                 ...(priorId ? { priorThread: { engine: label, id: priorId } } : {}),
             };

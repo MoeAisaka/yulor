@@ -176,6 +176,7 @@ export interface AgyBackendOptions {
   groupSafeDirectSqlServers?: Iterable<string>;
   /** Approve the read-only `nowledge-mem` tools on the shared company Space (group-chat sessions only). */
   groupSafeReadOnlyNmem?: boolean;
+  sharedReadOnlySpaceIds?: readonly string[];
   /** Checked on every such approval: does `nowledge-mem` still lead to this session's read-only route? */
   confirmReadOnlyNmemRoute?: () => boolean;
   /** Digital Specialist permission mode when running a bound specialist session. */
@@ -392,6 +393,7 @@ export class AgyBackend implements AgentBackend {
             groupSafeMcpServers: opts.groupSafeMcpServers,
             groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,
             groupSafeReadOnlyNmem: opts.groupSafeReadOnlyNmem,
+            sharedReadOnlySpaceIds: opts.sharedReadOnlySpaceIds,
             confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
             missionGated: opts.missionGated,
             isMissionGated: opts.isMissionGated,
@@ -418,8 +420,9 @@ export class AgyBackend implements AgentBackend {
     directSqlServers: Iterable<string> = [],
     readOnlyNmem = false,
     groupSafeOnly?: boolean,
+    sharedReadOnlySpaceIds: readonly string[] = [],
   ): void {
-    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem, groupSafeOnly);
+    this.acpSession?.setGroupSafeMcpServers(servers, directSqlServers, readOnlyNmem, groupSafeOnly, sharedReadOnlySpaceIds);
   }
 
   setSpecialistAccess(

@@ -745,6 +745,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       access.directSqlServers,
       access.groupSafeReadOnlyNmem,
       bundle?.groupSafeOnly === true,
+      sharedPolicyRuntime?.sharedReadOnlySpaceIds,
     );
     if (specialistBirth) {
       const specAccess = specialistAccess(bundle);
@@ -1010,6 +1011,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     groupSafeMcpServers: initialGroupSafeAccess.mcpServers,
     groupSafeDirectSqlServers: initialGroupSafeAccess.directSqlServers,
     groupSafeReadOnlyNmem: initialGroupSafeAccess.groupSafeReadOnlyNmem,
+    sharedReadOnlySpaceIds: sharedPolicyRuntime?.sharedReadOnlySpaceIds,
     // A private chat of the same account shares this profile; its memory route must never be approved here.
     confirmReadOnlyNmemRoute: () => agyIsolation?.isManagedMcpServerCurrent('nowledge-mem') === true,
     specialistPermissionMode: initialSpecialistAccess.mode,
@@ -1597,7 +1599,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (intent === 'interrupt') {
       messageQueue.unshift(parts.text, mode, files, queueOpts);
       if (turnActive || autonomousTurnActive) await handleAbort();
-    } else if (isMissionMsg || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(parts.text))) {
+    } else if (isMissionMsg || message.meta?.sentFrom === 'dingtalk-group' || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(parts.text))) {
       messageQueue.pushIsolated(parts.text, mode, files, queueOpts);
     } else {
       messageQueue.push(parts.text, mode, files, queueOpts);

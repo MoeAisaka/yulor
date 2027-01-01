@@ -1101,6 +1101,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         && !isQuickAskSession && !isConfidentialSession && !isSpecialistServiceSession
         ? marketplaceFreshness?.readSpecialistRoster : undefined;
     let localRosterNotice = readOwnerSpecialistRoster && createSpecialistRosterNotice(readOwnerSpecialistRoster);
+    const failHookSetup = async (error: unknown): Promise<never> => {
+        if (!ownershipLost && !refreshHandoff) await failures?.onFailure('Claude hook setup failed', true);
+        throw error;
+    };
     const hookServer = await startHookServer({
         onOwnerRosterPrompt: readOwnerSpecialistRoster ? async () => {
             if (currentRunMode !== 'local' || !currentSession || currentSession.nativeComputer) return null;
@@ -1135,11 +1139,17 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 }
             }
         }
-    });
+    }).catch(failHookSetup);
     logger.debug(`[START] Hook server started on port ${hookServer.port}`);
 
     // Generate hook settings file for Claude
-    const hookSettingsPath = generateHookSettingsFile(hookServer.port, { isolatedSharedAccount: effectiveIsolatedSharedAccount });
+    let hookSettingsPath: string;
+    try {
+        hookSettingsPath = generateHookSettingsFile(hookServer.port, { isolatedSharedAccount: effectiveIsolatedSharedAccount });
+    } catch (error) {
+        hookServer.stop();
+        return failHookSetup(error);
+    }
     logger.debug(`[START] Generated hook settings file: ${hookSettingsPath}`);
 
     // Print log file path
@@ -1604,7 +1614,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
         const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, message.content.text);
         const queueOpts = { key: queueKey, ...(routineCoalesceKey ? { coalesceKey: routineCoalesceKey } : {}) };
-        if (isMissionMsg || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(message.content.text))) {
+        if (isMissionMsg || message.meta?.sentFrom === 'dingtalk-group' || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(message.content.text))) {
             messageQueue.pushIsolated(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
         } else {
             messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
@@ -1851,10 +1861,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 agentMail.observeTurnPrompt(promptText);
                 unreportedTurnGuard?.observeTurnPrompt(promptText);
             };
-            sessionInstance.onTurnFailure = (detail) => {
-                void failures?.onFailure(detail);
+            sessionInstance.onTurnFailure = async (detail, fatal) => {
+                if (ownershipLost || refreshHandoff) return;
                 void liveMissionRuntime?.onTurnError(detail);
                 void dynamicMission?.onTurnError(detail);
+                await failures?.onFailure(detail, fatal);
             };
             sessionInstance.onTurnCompleted = (lastAssistantText) => {
                 void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);

@@ -29,6 +29,7 @@ import { clusterStore } from './access/clusterStore';
 import { clusterPoolLoadOpts, poolAllowsFallbackToDefault, resolveAccountClusterPoolAccess } from './access/clusterPools';
 import { createClusterRun } from './access/clusterDispatch';
 import { aggregateClusterPoolLoadBreakdown, loadClusterNodes, resolveClusterAllowedEngines } from './access/clusterRuntime';
+import { createClusterHealthAlerts } from './access/clusterHealthAlerts';
 import { registerClusterRoutes } from './access/clusterRoutes';
 import { registerBrowserCookieRoutes } from './access/browserCookieRoutes';
 import { multiAccountEnabled, resourcesService } from './access/resources';
@@ -1276,13 +1277,39 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     registerResourceRoutes(app, { ...accessDeps, resources: resourcesService });
     registerCommandRoutes(app, accessDeps);
     registerDeviceRunRoutes(app, accessDeps);
-    registerClusterRoutes(app, { ...accessDeps, onHealth(key, recovered) {
-        if (!allowIncident('cluster:' + key, recovered)) return;
-        const deps = createUnifiedNotifierDeps();
-        void deps.listAdmins?.().then(accounts => Promise.all(accounts.filter(a => a.role === 'admin').map(a =>
-            notifyConsoleDm(deps, a.accountId, '运行环境提醒', recovered ? '运行环境已恢复。' : '运行环境异常，请查看集群健康状态。')
-        ))).catch(() => {});
-    } });
+    const decryptMachineLabel = async (ownerId: string, keyBytes: Uint8Array | null, rawMeta: string) => {
+        if (!keyBytes) return { displayName: '', host: '' };
+        try {
+            const meta = await db.$transaction((tx) =>
+                lmcAuth.withResourceKey(
+                    tx,
+                    { accountId: ownerId, ownerKey: keyBytes, keyMode: 'sealed' },
+                    (key) => decryptResourceJson(key, rawMeta),
+                ),
+            ) as Record<string, unknown> | null;
+            return {
+                displayName: typeof meta?.displayName === 'string' ? meta.displayName.trim() : '',
+                host: typeof meta?.host === 'string' ? meta.host.trim() : '',
+            };
+        } catch {
+            return { displayName: '', host: '' };
+        }
+    };
+    registerClusterRoutes(app, {
+        ...accessDeps,
+        onHealth: createClusterHealthAlerts(
+            async () => (await createUnifiedNotifierDeps().listAdmins?.() ?? []).filter(a => a.role === 'admin').map(a => a.accountId),
+            (id, text) => notifyConsoleDm(createUnifiedNotifierDeps(), id, '运行环境提醒', text),
+            async machineId => {
+                const machine = await db.machine.findUnique({
+                    where: { id: machineId }, select: { accountId: true, metadata: true, dataEncryptionKey: true },
+                });
+                if (!machine) return undefined;
+                const label = await decryptMachineLabel(machine.accountId, machine.dataEncryptionKey, machine.metadata);
+                return label.displayName && label.displayName !== label.host ? label.displayName : undefined;
+            },
+        ),
+    });
     registerBrowserCookieRoutes(app, {
         origin,
         verifyToken: (token: string) => lmcAuth.verifyToken(token),
@@ -3083,24 +3110,6 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         resolveTargetMachine: async (actorId, actorKind, wantedMachine, agent) => {
             const wanted = wantedMachine.trim();
             const wantedLower = wanted.toLowerCase();
-            const decryptMachineLabel = async (ownerId: string, keyBytes: Uint8Array | null, rawMeta: string) => {
-                if (!keyBytes) return { displayName: '', host: '' };
-                try {
-                    const meta = await db.$transaction((tx) =>
-                        lmcAuth.withResourceKey(
-                            tx,
-                            { accountId: ownerId, ownerKey: keyBytes, keyMode: 'sealed' },
-                            (key) => decryptResourceJson(key, rawMeta),
-                        ),
-                    ) as Record<string, unknown> | null;
-                    return {
-                        displayName: typeof meta?.displayName === 'string' ? meta.displayName.trim() : '',
-                        host: typeof meta?.host === 'string' ? meta.host.trim() : '',
-                    };
-                } catch {
-                    return { displayName: '', host: '' };
-                }
-            };
             const pickFromMatches = (matches: ResolvedTargetMachine[], rpcMethod: string): Promise<ResolvedTargetMachine | null> =>
                 pickTargetMachineFromMatches(wanted, matches, (m) => hasOnlineMachineRpc(m.ownerId, m.machineId, rpcMethod));
 
@@ -3387,7 +3396,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const dingtalkBotBackend = createDingtalkBotBackend({
         listStaff: async (accountId, role, group) => {
             if (group) return specialistStore.listSpecialists().filter(s => s.triggers.manualEnabled && isGroupPublicSpecialist(s))
-                .map(s => s.name + ' · ' + s.role + '\n召唤示例：@' + s.name + ' ' + s.duty).join('\n\n');
+                .map(s => s.name + ' · ' + s.role + '\n召唤示例：@Yulor 找' + s.name + ' ' + s.duty).join('\n\n');
             const audienceCtx = role === 'admin' ? null : await loadAccountAudienceContext(accountId).catch(() => null);
             return specialistStore.listLiveReadingRoomSpecialists(Date.now(), { accountId, role, audienceCtx }, true)
                 .filter(s => s.triggers.manual).map(s => [
@@ -5648,15 +5657,18 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 actorId,
             ).catch(() => {});
         },
-        onRunFinished: async ({ specialist, run, recipientAccountIds }) => {
+        onRunFinished: async ({ specialist, run, recipientAccountIds, reviewReturned }) => {
             if (run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') return;
             void cleanupMemberRunWorkspace(run).catch(() => console.warn('[specialists] workspace cleanup failed'));
             sendReceipt(run, specialist);
-            if (specialist && run.status !== 'cancelled' && allowIncident('specialist:' + specialist.id, run.status === 'completed')) {
+            if (specialist && !reviewReturned && run.status !== 'cancelled' && allowIncident('specialist:' + specialist.id, run.status === 'completed')) {
                 void notifyConsoleDm(createUnifiedNotifierDeps(), specialist.ownerAccountId, '数字员工运行提醒',
                     specialist.name + (run.status === 'completed' ? ' 已恢复运行。' : ' 运行失败，请查看运行记录。')).catch(() => {});
             }
             await notifySpecialistRunFinished(createUnifiedNotifierDeps(), {
+                triggerKind: run.triggerKind,
+                sourceSessionId: run.sourceSessionId,
+                reviewReturned,
                 runId: run.id,
                 specialistName: specialist?.name || run.specialistName,
                 inputTitle: run.inputTitle,

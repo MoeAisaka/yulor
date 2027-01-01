@@ -371,7 +371,7 @@ export async function allowsRuntimeHttp(
     if (scope.specialistService === true) return allowsSpecialistServiceRuntimeHttp(scope, method, pathname, body, searchParams, accountId);
     if (scope.specialistChildWorker || scope.allowChildWorkers) return false;
     if (scope.botMode === 'group' && hasLiveGroupSpeaker(scope.sessionId)) {
-        if (method === 'POST' && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
+        if ((method === 'GET' || method === 'POST') && /^\/v1\/lmc\/marketplace\/mcp-relay\/[A-Za-z0-9._-]{1,64}$/.test(pathname)) return true;
         // Publish into this session only. No listing, re-sharing, existing private files or remote devices.
         if (method === 'GET' && pathname === '/v1/files/capabilities') return true;
         const asset = pathname.match(/^\/v1\/files\/([\w-]{1,128})(?:\/(parts\/\d+|complete|abort))?$/);
