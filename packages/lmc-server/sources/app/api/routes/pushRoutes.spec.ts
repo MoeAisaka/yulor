@@ -79,7 +79,8 @@ function stubIo() {
 }
 
 const USER = "user-1";
-const SESSION = "session-1";
+let sessionSequence = 0;
+let currentSessionId: string;
 
 async function buildApp(): Promise<Fastify> {
     const app = fastify();
@@ -92,7 +93,7 @@ async function buildApp(): Promise<Fastify> {
     return typed;
 }
 
-async function postPushEvent(app: Fastify, sessionId = SESSION, kind: 'done' | 'permission' | 'question' = 'done') {
+async function postPushEvent(app: Fastify, sessionId = currentSessionId, kind: 'done' | 'permission' | 'question' = 'done') {
     return app.inject({
         method: 'POST',
         url: `/v1/sessions/${sessionId}/push-event`,
@@ -106,7 +107,9 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
 
     beforeEach(async () => {
         resetState();
-        state.sessions.push({ id: SESSION, accountId: USER });
+        // The push cooldown outlives an individual Fastify test instance.
+        currentSessionId = `session-${++sessionSequence}`;
+        state.sessions.push({ id: currentSessionId, accountId: USER });
         state.tokens.push({ id: 'tok-1', token: 'ExponentPushToken[aaa]' });
         eventRouter.init(stubIo());
         app = await buildApp();
@@ -122,6 +125,16 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
         expect(res.statusCode).toBe(200);
         expect(res.json()).toMatchObject({ success: true, result: 'sent', tokens: 1 });
         expect(state.sent).toHaveLength(1);
+    });
+
+    it('suppresses a duplicate completion only for the same session', async () => {
+        const other = currentSessionId + '-other';
+        state.sessions.push({ id: other, accountId: USER });
+
+        expect((await postPushEvent(app)).json()).toMatchObject({ result: 'sent' });
+        expect((await postPushEvent(app)).json()).toMatchObject({ result: 'suppressed', reason: 'cooldown' });
+        expect((await postPushEvent(app, other)).json()).toMatchObject({ result: 'sent' });
+        expect(state.sent).toHaveLength(2);
     });
 
     it('sends when the phone is backgrounded while a coding session is live', async () => {
@@ -190,13 +203,13 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
                 board: [{ id: 'cr-1', state: 'dispatched', updatedAt: Date.now() - 10_000 }],
             },
         });
-        const doneRes = await postPushEvent(app, SESSION, 'done');
+        const doneRes = await postPushEvent(app, currentSessionId, 'done');
         expect(doneRes.statusCode).toBe(200);
         expect(doneRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
         expect(state.sent).toHaveLength(0);
         expect(state.ephemerals).toHaveLength(0);
 
-        const qRes = await postPushEvent(app, SESSION, 'question');
+        const qRes = await postPushEvent(app, currentSessionId, 'question');
         expect(qRes.statusCode).toBe(200);
         expect(qRes.json()).toMatchObject({ success: true, result: 'sent' });
         expect(state.sent).toHaveLength(1);
@@ -209,7 +222,7 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
                 board: [{ id: 'cr-old', state: 'dispatched', updatedAt: Date.now() - 25 * 3600_000 }],
             },
         });
-        const staleRes = await postPushEvent(app, SESSION, 'done');
+        const staleRes = await postPushEvent(app, currentSessionId, 'done');
         expect(staleRes.statusCode).toBe(200);
         expect(staleRes.json()).toMatchObject({ success: true, result: 'sent' });
         expect(state.sent).toHaveLength(1);
@@ -219,7 +232,7 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
         state.sessions[0].agentState = JSON.stringify({
             sleepState: { kind: 'timer', startedAt: Date.now() - 1000, wakeAt: Date.now() + 60_000 },
         });
-        const activeTimerRes = await postPushEvent(app, SESSION, 'done');
+        const activeTimerRes = await postPushEvent(app, currentSessionId, 'done');
         expect(activeTimerRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
         expect(state.sent).toHaveLength(0);
 
@@ -227,7 +240,7 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
         state.sessions[0].agentState = JSON.stringify({
             sleepState: { kind: 'cron', startedAt: Date.now() - 1000, wakeAt: null, cronExpression: '*/5 * * * *' },
         });
-        const cronRes = await postPushEvent(app, SESSION, 'done');
+        const cronRes = await postPushEvent(app, currentSessionId, 'done');
         expect(cronRes.json()).toMatchObject({ success: true, result: 'suppressed', reason: 'session_still_working' });
         expect(state.sent).toHaveLength(0);
 
@@ -235,7 +248,7 @@ describe('POST /v1/sessions/:sessionId/push-event', () => {
         state.sessions[0].agentState = JSON.stringify({
             sleepState: { kind: 'timer', startedAt: Date.now() - 60_000, wakeAt: Date.now() - 20_000 },
         });
-        const expiredRes = await postPushEvent(app, SESSION, 'done');
+        const expiredRes = await postPushEvent(app, currentSessionId, 'done');
         expect(expiredRes.json()).toMatchObject({ success: true, result: 'sent' });
         expect(state.sent).toHaveLength(1);
     });
