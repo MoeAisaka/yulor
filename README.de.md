@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.244` · `Agent 1.2.383`** — Spezialisten können vor einem erneuten Versuch gespeicherte Schritte und Aktionsschlüssel prüfen. Das Dashboard zeigt Abschlussquoten, Wiederherstellungen und häufige Fehler der letzten sieben Tage.
+> **`v2.10.245` · `Agent 1.2.383`** — Mit /runs in DingTalk finden Sie Aufgaben nach Spezialist und Titel. Öffnen Sie eine Aufgabe, um die Meilensteine und das Ergebnis ohne vertrauliche Angaben zu sehen.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

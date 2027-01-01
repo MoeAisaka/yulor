@@ -297,8 +297,13 @@ function recordProgress(run: SpecialistRun, note: string) {
     run.progressTrail = trail([...(run.progressTrail ?? []), run.progressNote]);
 }
 
+const UNCONFIRMED_CONTINUATION = '续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑';
+
 function salvage(run: SpecialistRun) {
-    if (!run.progressTrail?.length && run.progressNote) recordProgress(run, run.progressNote);
+    // This warning belongs in the failure receipt, never in the list of completed steps.
+    if (run.progressNote?.startsWith(UNCONFIRMED_CONTINUATION)) {
+        run.error = [run.progressNote, run.error].filter(Boolean).join('。');
+    } else if (!run.progressTrail?.length && run.progressNote) recordProgress(run, run.progressNote);
     if (run.summary && !run.partialResult) recordProgress(run, run.summary);
     const notes = run.progressTrail?.slice(-3) ?? [];
     const files = run.deliverables.filter(d => d.kind === 'file').slice(0, 4).map(d => safeProgress(d.label, 40));
@@ -2116,7 +2121,7 @@ export const specialistStore = {
             salvage(run);
         } else {
             // The instruction may already be executing. Do not requeue it or mark a milestone.
-            run.progressNote = '续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑'
+            run.progressNote = UNCONFIRMED_CONTINUATION
                 + (run.pendingSteer ? '。补充要求是否送达也需一并核验' : '');
         }
         delete run.pendingSteer;

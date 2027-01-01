@@ -1,3 +1,4 @@
+import { progressPanel } from './runCards';
 import type { DeliveryJournal } from './durableQueue';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2691,7 +2692,8 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         w.member('staff001');
         const view: import('../../specialists/dingtalkRuns').RunView = {
             id: 'sr_abcdef123456', status: 'running', name: 'Report', created: w.now(), ended: null, engine: 'codex',
-            note: 'Collecting', milestones: ['agy → codex'], partial: false, children: 2, canSwitch: false, canControl: true,
+            title: '核对本周汇总', outcome: '',
+            note: 'Collecting', milestones: ['已收集材料'], partial: false, children: 2, canSwitch: false, canControl: true,
         };
         const act = vi.fn(async () => ({ id: view.id }));
         const list = vi.fn(async () => [view]);
@@ -2705,6 +2707,7 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
     }
     it('delivers a single live card on a DM turn, coalesces progress, and updates terminal actions immediately', async () => {
         const { w, view, update, act } = runWorld();
+        view.engine = 'agy → codex';
         view.stages = ['early', 'inspect', 'verify', 'deliver'];
         await w.turn(dm('请派发任务'), async sid => {
             await update(sid);
@@ -2716,7 +2719,7 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(lastParams(w).body).toContain('在途子节点 2');
         expect(lastParams(w).body).toContain('✓ inspect  ·  ✓ verify  ·  ✓ deliver');
         expect(lastParams(w).body).not.toContain('early');
-        expect(lastParams(w).body).toContain('agy → codex');
+        expect(lastParams(w).body).toContain('引擎 Antigravity → Codex');
         expect(lastParams(w).b1).toBe('补充要求');
         view.note = 'Almost done';
         await Promise.all([update(), update()]);
@@ -2754,7 +2757,7 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         }
         await update();
         expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(Math.min(failures + 1, 4)).fill(outTrackId));
-        expect(lastParams(w)).toMatchObject({ b2: '', title: '已完成 · Report' });
+        expect(lastParams(w)).toMatchObject({ b2: '', title: '✅ Report · 已完成' });
         expect(w.live()).toHaveLength(0);
         expect(w.proactive()).toHaveLength(0);
     });
@@ -2779,20 +2782,102 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         await settle();
         await update();
         expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(6).fill(outTrackId));
-        expect(lastParams(w)).toMatchObject({ title: '已完成 · Report', b0: '', b2: '' });
+        expect(lastParams(w)).toMatchObject({ title: '✅ Report · 已完成', b0: '', b2: '' });
         expect(w.live()).toHaveLength(0);
     });
-    it('shows scoped seven-day counts above the visible runs', async () => {
+    it.each([0, 2])('shows scoped seven-day counts with %i recoveries', async selfHealedCount => {
         const { w, view, act, list } = runWorld();
         w.backend.runControl = () => ({ list, act, view: async () => view, canDisplay: () => true,
             board: async () => ({ rows: [view], visible: () => true, overview: {
                 totalRuns7d: 12, completed7d: 11, overallCompletionRate: 11/12, firstPassSuccessRate: 9/12,
-                selfHealedCount: 2, salvagedCount: 1, avgDurationMs: 123, topFailureCategories: [],
+                selfHealedCount, salvagedCount: 1, avgDurationMs: 123, topFailureCategories: [],
             } }) });
         await w.turn(dm('/runs'));
-        expect(lastParams(w).body).toMatch(/^近 7 日：12 单 · 完成率 92% · 自愈 2 次/);
+        const params = lastParams(w);
+        expect(params.body.split('\n')[0]).toBe('近 7 日共 12 单 · 完成率 92%' + (selfHealedCount ? ' · 自动自愈 2 次' : ''));
+        expect(params.b0).toBe('1. Report · 核对本周汇总');
+        expect(params.body).toContain('1. 🚀 Report · 核对本周汇总');
+        expect(params.body).toContain('执行中 · 用时 0秒 · 刚刚');
+        expect(JSON.stringify(params)).not.toContain('sr_');
         expect(list).not.toHaveBeenCalled();
     });
+    it('keeps task IDs out of display fields while routing compact board labels to the right run', async () => {
+        const { w, view, list, act } = runWorld();
+        view.name = '设计专员';
+        view.title = '极简暖金色星芒徽章测试图及深色版本';
+        view.status = 'completed';
+        view.ended = w.now() - 3 * 3600_000;
+        view.created = view.ended - 60_000;
+        view.outcome = '已生成两种配色';
+        const read = vi.fn(async () => view);
+        w.backend.runControl = () => ({ list, act, view: read, canDisplay: () => true });
+        await w.turn(dm('/runs'));
+        const board = lastParams(w);
+        expect(board.body).toContain('1. ✅ 设计专员 · ' + view.title);
+        expect(board.body).toMatch(/\n +已完成 · 用时 1分0秒 · 3小时前/);
+        expect(board.b0).toMatch(/^1\. 设计专员 · 极简暖金色.*…$/);
+        expect(board.b0.length).toBeLessThanOrEqual(20);
+        expect(JSON.stringify(board)).not.toContain('sr_');
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId: cards(w)[0].body.outTrackId }));
+        expect(read).toHaveBeenCalledWith(expect.anything(), view.id);
+        const detail = lastParams(w);
+        expect(detail.title).toBe('✅ 设计专员 · 已完成');
+        expect(detail.body).toContain('任务：' + view.title);
+        expect(detail.body).toContain('用时 1分0秒 · 3小时前');
+        expect(detail.body).toContain('结论：已生成两种配色');
+        expect(JSON.stringify(detail)).not.toMatch(/sr_|当前|在途子节点|引擎|codex|Collecting/);
+    });
+
+    it('shows only active worker counts and real engine transitions, with plain short durations', () => {
+        const { w, view } = runWorld();
+        const base = w.now();
+        view.created = base - 45_000;
+        view.children = 0;
+        let panel = progressPanel(view, base);
+        expect(panel.title).toBe('🚀 Report · 执行中');
+        expect(panel.body).toContain('用时 45秒 · 刚刚');
+        expect(panel.body).toContain('当前：Collecting');
+        expect(panel.body).toContain('已收集材料');
+        expect(panel.body).not.toMatch(/sr_|在途子节点|codex|引擎|0分/);
+        view.engine = 'codex → agy → claude';
+        view.milestones.push('codex 暂不可用，转至 agy');
+        view.children = 3;
+        panel = progressPanel(view, base + 22_000);
+        expect(panel.body).toContain('用时 1分7秒 · 1分钟前 · 在途子节点 3 · 引擎 Codex → Antigravity → Claude');
+        expect(panel.body).not.toContain('暂不可用');
+        view.status = 'needs_approval';
+        expect(progressPanel(view, base).title).toBe('⏳ Report · 等待审批');
+        expect(progressPanel(view, base).body).not.toContain('在途子节点');
+        view.status = 'queued';
+        view.retryAt = base + 15_000;
+        expect(progressPanel(view, base).title).toBe('🔄 Report · 排队重试中');
+        view.ended = base;
+        view.status = 'failed';
+        view.outcome = '请核验执行结果';
+        expect(progressPanel(view, base).title).toBe('❌ Report · 执行失败');
+        view.partial = true;
+        panel = progressPanel(view, base + 2 * 86400_000);
+        expect(panel.title).toBe('⚠️ Report · 部分完成已抢救');
+        expect(panel.body).toContain('结论：请核验执行结果');
+        expect(panel.body).toContain('2天前');
+        view.status = 'cancelled';
+        expect(progressPanel(view, base).title).toBe('🛑 Report · 已中止');
+    });
+
+    it('identifies the task by name instead of ID in steering and closed-task hints', async () => {
+        const { w, view, act } = runWorld();
+        await w.turn(dm('/run-steer ' + view.id));
+        view.status = 'completed';
+        await w.turn(dm('请补充说明'));
+        expect(w.proactive()).toHaveLength(2);
+        for (const message of w.proactive()) {
+            expect(message.msgParam).toContain('Report · 核对本周汇总');
+            expect(message.msgParam).not.toContain('sr_');
+        }
+        expect(w.proactive()[1].msgParam).toContain('/runs');
+        expect(act).not.toHaveBeenCalled();
+    });
+
     it.each(['running', 'failed'] as const)('removes %s controls and content once when a group specialist is no longer public', async status => {
         const { w, update, act, view } = runWorld();
         const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', turnId: 'turn' };
@@ -3283,6 +3368,32 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         await g.turn(group('/help'));
         expect(g.replies().pop()).not.toContain('dtmd://');
         expect(cards(g)).toHaveLength(0);
+    });
+
+    it('shows just the specialist name and a single privacy notice for a filtered group task', async () => {
+        const { w, view } = runWorld();
+        view.status = 'completed';
+        view.title = '';
+        view.outcome = '结论请到网页查看';
+        await w.turn(group('/runs'));
+        expect(lastParams(w).b0).toBe('1. Report');
+        await w.turn(group('/run ' + view.id));
+        expect(lastParams(w).body).toMatch(/\n\n结论请到网页查看$/);
+        expect(lastParams(w).body).not.toContain('任务：');
+    });
+
+    it('guides single and group chats to the task card for supplements without requiring a run ID', async () => {
+        const w = world({ runtime: { botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 } });
+        w.member('staff001');
+        for (const message of [group('/help'), dm('/help')]) {
+            await w.turn(message);
+            const help = w.replies().at(-1);
+            expect(help).toMatch(/发送 \/runs.*卡片.*点击「补充要求」/);
+            expect(help).not.toMatch(/run-steer|运行单号/);
+        }
+        const { w: cardBot } = runWorld();
+        await cardBot.turn(dm('/help'));
+        expect(lastParams(cardBot).body).toMatch(/发送 \/runs.*卡片.*点击「补充要求」/);
     });
 
     it('shows the quick-action bar on single-chat AI Cards only', async () => {

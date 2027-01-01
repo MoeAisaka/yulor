@@ -18,6 +18,14 @@ describe('changelog/formatEntry', () => {
         expect(JSON.stringify(enChangelog)).not.toMatch(/\p{Script=Han}/u);
     });
 
+    it('documents the server-only DingTalk update with the unchanged Agent version', () => {
+        for (const log of [zhChangelog, enChangelog]) {
+            const entry = log.entries.find(row => row.title.includes('2.10.245'))!;
+            expect(entry.summary).toContain('/runs');
+            expect(entry.markdown).toMatch(/(?:仅更新服务端|Server changes only).*Web.*Agent.*1\.2\.383/);
+        }
+    });
+
     it('extracts version, clean headline, date, lead summary, and structured items for Yulor entries', () => {
         const entry2049 = zhChangelog.entries.find((e) => e.title.includes('2.0.49'));
         expect(entry2049).toBeDefined();

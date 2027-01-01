@@ -328,7 +328,7 @@ export interface SpecialistRun {
 
 // References are opaque labels or local saved-file IDs. Never accept a URL, path or credential.
 export const EffectKeySchema = z.string().trim().regex(/^[a-zA-Z0-9._:/-]{1,80}$/)
-    .refine(value => !/^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(value))
+    .refine(value => !/^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/.test(value))
     .refine(value => !/(?:\/\/|\.\.|^(?:[a-z]:\/|\/)|\b(?:sk-|ghp_)|(?:token|secret|authorization|password|api[-_]?key):)/i.test(value));
 export const CheckpointSchema = z.object({
     id: EffectKeySchema,

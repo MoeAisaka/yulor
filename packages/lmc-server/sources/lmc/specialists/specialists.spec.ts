@@ -17,7 +17,7 @@ import { dispatchEngines, filterDispatchGrant, canUseChildMachine } from './lead
 import { canMintLead, requireLeadRun } from './leadWorkers';
 import { specialistToolchainGrant, specialistWorkspacePolicy } from './workspace';
 import { computeReliabilityOverview, computeSpecialistStats, specialistToolApprover, specialistStore } from './store';
-import { isSafeDeliverableUrl, MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS, type DigitalSpecialist } from './types';
+import { EffectKeySchema, isSafeDeliverableUrl, MAX_MEMBER_OWNED_SPECIALISTS, MAX_SPECIALISTS, type DigitalSpecialist } from './types';
 
 describe('Digital Specialists (v2.10.160)', () => {
     let tempDir: string;
@@ -321,6 +321,71 @@ describe('Digital Specialists (v2.10.160)', () => {
                 payload: { title: 'Verify', prompt: 'Inspect rules' } })).json().run;
         };
         const owner = { accountId: 'acct_owner', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        it('accepts dotted business keys but rejects JWT-shaped tokens', () => {
+            expect(EffectKeySchema.safeParse('relebook-daily.2027-01-01.report-main').success).toBe(true);
+            expect(EffectKeySchema.safeParse('eyJabcdefgh.0123456789.0123456789').success).toBe(false);
+        });
+        it('keeps embedded run IDs out of captions, progress and terminal error previews', async () => {
+            const run = await launch();
+            const source = { sessionId: run.sessionId, runId: run.id };
+            specialistStore.reportFromSession({ ...source, action: 'progress', note: '正在复核 ' + run.id }, nowMs);
+            const view = await control.view(owner, run.id);
+            expect(view?.note).toBe('正在复核');
+            expect(view?.milestones.join(' ')).not.toContain('sr_');
+            specialistStore.reportFromSession({ ...source, action: 'fail', error: '未找到记录。原运行单号：' + run.id }, nowMs);
+            expect((await control.view(owner, run.id))?.outcome).toBe('未找到记录。');
+        });
+        it('uses the first prompt line for a missing title and limits results to the first two lines', async () => {
+            const { specialist } = (await createSampleSpecialist()).json();
+            const { run } = specialistStore.createRun({
+                specialistId: specialist.id, triggerKind: 'manual', triggeredByAccountId: owner.accountId,
+                triggeredByName: 'Owner', inputTitle: '', inputPrompt: '  帮我让核验专员：汇总进度\n不要出现在标题里',
+            }, nowMs);
+            const sessionId = 'sess_spec_A';
+            specialistStore.markRunDispatched(run.id, sessionId, nowMs);
+            expect(await control.view(owner, run.id)).toMatchObject({ title: '汇总进度', outcome: '' });
+            specialistStore.reportFromSession({ runId: run.id, sessionId, action: 'complete',
+                summary: '已完成核验\n结果一致 token=filtered\n不展示第三行' }, nowMs);
+            const view = await control.view(owner, run.id);
+            expect(view?.outcome).toContain('已完成核验 结果一致');
+            expect(view?.outcome).not.toMatch(/filtered|第三行/);
+        });
+        it.each([
+            ['请派单给核验专员：汇总周报', '已核对，结果一致', '汇总周报', '已核对，结果一致'],
+            ['请派单给核验专员整理报表', '无需调整', '请派单给核验专员整理报表', '无需调整'],
+            ['', '已核对', '', '已核对'],
+            ['专员任务', '已核对', '', '已核对'],
+            ['数据核验专员 任务', '已核对', '', '已核对'],
+            ['A/B 测试方案', '已整理前端/后端接口', 'A/B 测试方案', '已整理前端/后端接口'],
+            ['整理前端/后端接口', '完成 A/B 测试', '整理前端/后端接口', '完成 A/B 测试'],
+            ['私聊指令', '其他群的私有记忆', '', '结论请到网页查看'],
+            ['查阅 https://example.org/report', '产物 /srv/data/report', '', '结论请到网页查看'],
+            ['/etc/config', '目录：/Users/example', '', '结论请到网页查看'],
+            ['打开 ~/docs', 'C:\\work\\report', '', '结论请到网页查看'],
+            ['查看 /saved-files/example', 'docs/reports/周报.pdf', '', '结论请到网页查看'],
+            ['查看工作台', 'stderr: diagnostic', '查看工作台', '结论请到网页查看'],
+            ['查看工作台', '任务结束\nTypeError: diagnostic', '查看工作台', '任务结束'],
+            ['核验进度', '产物位于 /文档/草稿', '核验进度', '结论请到网页查看'],
+            ['联系 test@local', '文件：/123', '', '结论请到网页查看'],
+            ['凭据 token=filtered', 'Authorization: Basic filtered', '', '结论请到网页查看'],
+            ['执行任务', '第一行\n私密结论', '执行任务', '结论请到网页查看'],
+        ])('projects safe public titles and outcomes for %s', async (inputTitle, summary, title, outcome) => {
+            const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+            const actor = { ...owner, groupId: 'cidA', hostId: 'acct_admin' };
+            const { run } = specialistStore.createRun({
+                specialistId: specialist.id, triggerKind: 'manual', triggeredByAccountId: owner.accountId,
+                triggeredByName: 'Owner', inputTitle, inputPrompt: 'Never fall back to this prompt',
+                dingtalkGroupReplyTarget: { conversationId: 'cidA', senderStaffId: owner.staffId, turnId: '54e043c0-9249-4cda-b3bf-4101d23e39d4' },
+            }, nowMs);
+            const sessionId = 'sess_spec_A';
+            specialistStore.markRunDispatched(run.id, sessionId, nowMs);
+            specialistStore.reportFromSession({ runId: run.id, sessionId, action: 'complete', summary }, nowMs);
+            const detail = await control.view(actor, run.id);
+            expect(detail).toMatchObject({ title, outcome });
+            expect(JSON.stringify(detail)).not.toContain('Never fall back to this prompt');
+            expect(await control.list(actor)).toMatchObject([{ title, outcome }]);
+            expect(await control.view({ ...actor, groupId: 'other' }, run.id)).toBeNull();
+        });
         it('persists bounded, sanitized checkpoints and denies unauthorized or duplicate effects', async () => {
             const run = await launch();
             const post = (body: object, token = 'spec-session-1') => app.inject({
@@ -331,7 +396,7 @@ describe('Digital Specialists (v2.10.160)', () => {
             const payload = { checkpoint, effectKey: ' send:report/1 ' };
             expect((await post(payload, 'eng-web')).statusCode).toBeGreaterThanOrEqual(400);
             expect((await post({ ...payload, sessionId: 'foreign' })).statusCode).toBeGreaterThanOrEqual(400);
-            const jwtLike = ['a'.repeat(12), 'b'.repeat(14), 'c'.repeat(10)].join('.');
+            const jwtLike = ['eyJ' + 'a'.repeat(8), 'b'.repeat(14), 'c'.repeat(10)].join('.');
             expect((await post({ effectKey: jwtLike })).statusCode).toBe(400);
             expect((await post({ checkpoint: { ...checkpoint, id: 'published-files', artifactRefs: ['a', 'b', 'c', 'd', 'e'] } })).statusCode).toBe(400);
             expect((await post({ effectKey: 'path with spaces' })).statusCode).toBe(400);
@@ -831,6 +896,28 @@ describe('Digital Specialists (v2.10.160)', () => {
             const { run } = specialistStore.reportFromSession({ runId, sessionId, action: 'fail', automatic: true, error: 'exit 2' }, nowMs);
             expect(run.summary).toContain('exit 2');
             expect(JSON.stringify(run)).not.toContain('hidden');
+        });
+
+        it('retains an unconfirmed approval warning on offline closure without counting it as progress', async () => {
+            const { runId, sessionId } = await startRun();
+            specialistStore.reportFromSession({ runId, sessionId, action: 'progress', note: '已完成检查' }, nowMs);
+            specialistStore.reportFromSession({ runId, sessionId, action: 'escalate', reason: 'Review', proposedAction: 'Continue' }, nowMs);
+            failResume = 'timeout';
+            const decision = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + runId + '/decision',
+                headers: adminHeaders, payload: { approvalId: specialistStore.getRun(runId)!.pendingApproval!.id, decision: 'approve' } });
+            expect(decision.json().run.status).toBe('running');
+            specialistStore.resetCacheForTests();
+            nowMs += grace;
+            expect((await scheduler.tick()).reaped).toBe(1);
+            specialistStore.resetCacheForTests();
+            const failed = specialistStore.getRun(runId)!;
+            expect(failed.status).toBe('failed');
+            expect(failed.error).toContain('离线');
+            for (const field of [failed.error, failed.summary]) expect(field).toMatch(/结果未确认.*核验是否已执行.*切勿盲目重跑/);
+            expect(failed.summary?.split('\n')[0]).toContain('已完成检查');
+            expect(failed.progressTrail).not.toContain(decision.json().deliveryWarning);
+            const actor = { accountId: 'acct_owner', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+            expect((await control.view(actor, runId))?.outcome).toContain('核验是否已执行');
         });
 
         it('fails once at five minutes and uses the existing cleanup and notification path', async () => {

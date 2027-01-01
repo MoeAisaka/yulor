@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.244` · `Agent 1.2.383`** — Specialists can check saved stages and action keys before repeating work. The dashboard shows completion rates, recoveries and common failures over the past seven days.
+> **`v2.10.245` · `Agent 1.2.383`** — Use `/runs` in DingTalk to find tasks by specialist and title. Open a task to see its milestones and redacted result.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -25,6 +25,7 @@ export type RunAction = 'steer' | 'cancel' | 'resume' | 'restart' | 'switch';
 export type RunView = {
     id: string; name: string; status: SpecialistRun['status']; partial: boolean;
     created: number; ended: number | null; engine: string; children: number | null; retryAt?: number;
+    title: string; outcome: string;
     milestones: string[]; note: string; canControl: boolean; canSwitch: boolean;
     stages?: string[];
     /** Internal routing only, never included in board rows or rendered card fields. */
@@ -48,9 +49,42 @@ export function steerPrompt(text: string) {
 }
 
 function safeLine(value: string, group: boolean) {
-    if (group && /私有|私密|内部|记忆|私聊|其他群|他群|审批人|负责人|private|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\bcid[\w-]{5,}|\/saved-files\/|\[链接或路径\]/i.test(value)) return '';
-    const clean = safeProgress(value, 160);
-    return (group ? cleanGroupSummary(clean) : clean).replace(/[\[\]()<>*#\x60\\@|]/g, ' ').trim();
+    const raw = scrubSpecialistText(value, 2000, true);
+    if (group && /私有|私密|隐私|机密|保密|内部|记忆|私聊|单聊|其他群|他群|审批人|负责人|private|hidden|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\bcid[\w-]{5,}|\/saved-files\/|\[链接或路径\]/i.test(raw)) return '';
+    // A slash between words is ordinary text. Reject rooted paths and relative filenames.
+    if (group && /(?::\/\/|www\.|[\w.+-]+[@＠][\w.-]+|[\w-]+\.[a-z]{2,}\b|1[3-9]\d{9})/i.test(raw)) return '';
+    if (group && /(?:^|[^\p{L}\p{N}_-]|[a-z]:|~)[\\/][^\s]|[\\/][^\s\\/]+\.[a-z0-9]{1,12}\b/iu.test(raw)) return '';
+    // Group log filters depend on line boundaries. Apply them before safeProgress flattens text.
+    const clean = safeProgress(group ? cleanGroupSummary(raw) : raw, 2000);
+    if (/\[已省略内部日志\]|eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(clean)) return '';
+    if (group && /\[已脱敏\]|\[链接或路径\]/.test(clean)) return '';
+    const line = clean
+        .replace(/(?:原?运行单号[：:]?\s*)?\bsr_[a-z0-9_-]+/gi, '')
+        .replace(/[\[\]()<>*#\x60\\@|]/g, ' ');
+    return scrubSpecialistText(line, 160);
+}
+
+function taskTitle(run: SpecialistRun, group: boolean) {
+    const title = run.inputTitle?.trim();
+    const missing = !title || title === '专员任务' || title === run.specialistName + ' 任务';
+    // Group cards may only use the explicit title, never the dispatch prompt.
+    if (missing && group) return '';
+    const source = missing ? run.inputPrompt?.split(/\r?\n/).find(line => line.trim()) ?? '' : title;
+    const clean = safeLine(source, group);
+    const short = clean.replace(/^(?:请(?:帮我)?派(?:单|发)给|派单给|(?:请)?帮我让)\s*[^：:，。！？!?]{1,20}[：:]\s*/u, '');
+    return scrubSpecialistText(short || clean, 42);
+}
+
+function taskOutcome(run: SpecialistRun, group: boolean) {
+    if (activeRun(run)) return '';
+    // A long salvage summary must not push the safety warning beyond the card preview.
+    const text = run.partialResult && run.error?.startsWith('续跑指令结果未确认')
+        ? run.error : run.summary?.trim() || run.error?.trim();
+    if (!text) return '';
+    // A cancellation can contain the approver's private comments.
+    const lines = text.split(/\r?\n/).filter(line => line.trim()).slice(0, 2);
+    const outcome = group && run.status === 'cancelled' ? '' : safeLine(lines.join('\n'), group);
+    return !outcome && group ? '结论请到网页查看' : outcome;
 }
 
 export function createRunControl(deps: SpecialistRouteDeps, hooks: {
@@ -100,6 +134,7 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
             path.push(spec.execution.agent);
         }
         return { id: run.id, name: line(spec.name) || '数字专员', status: run.status, partial: !!run.partialResult,
+            title: taskTitle(run, group), outcome: taskOutcome(run, group),
             created: run.createdAt, ended: run.completedAt, retryAt: run.retryAt, engine: [...path, current].join(' → '),
             stages: run.checkpoints?.map(cp => line(cp.stage)).filter(Boolean).slice(-3),
             children: 0, milestones: (run.progressTrail ?? []).map(line).filter(Boolean).slice(-4),

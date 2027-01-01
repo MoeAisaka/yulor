@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.244 — Specialist checkpoints and seven-day reliability",
+  "latestTitle": "Yulor 2.10.245 — Clearer DingTalk task lists and progress cards",
   "entries": [
+    {
+      "title": "Yulor 2.10.245 — Clearer DingTalk task lists and progress cards",
+      "summary": "2027-01-01 · Send /runs in DingTalk to find a task by specialist and title, then open its progress or result.",
+      "markdown": "- **Task list** See status, duration and how recently a task finished. The seven-day overview shows automatic recoveries only when they occurred.\n- **Progress cards** Follow milestones and read a redacted result. If delivery after approval is uncertain, the offline closure notice still asks you to verify execution first.\n- **Version** Server changes only, with a matching Web version bump. Agent remains at 1.2.383."
+    },
     {
       "title": "Yulor 2.10.244 — Specialist checkpoints and seven-day reliability",
       "summary": "2027-01-01 · Resumed tasks can check recorded stages and actions before repeating work.",

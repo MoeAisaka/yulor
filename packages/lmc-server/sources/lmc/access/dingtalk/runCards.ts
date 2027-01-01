@@ -14,21 +14,69 @@ type Live = {
 };
 const retryDelays = [3000, 10_000, 30_000];
 const key = (t: RunTarget) => JSON.stringify([t.appKey, t.corpId, t.isGroup, t.conversationId, t.department, t.staffId, t.accountId]);
-const badge = (r: RunView) => ({
-    queued: r.retryAt ? '排队重试中' : '排队中', running: '执行中', needs_approval: '等待审批', completed: '已完成',
-    failed: r.partial ? '部分完成已抢救' : '执行失败', cancelled: '已中止',
-})[r.status];
+function badge(r: RunView) {
+    switch (r.status) {
+        case 'queued': return { icon: '🔄', label: r.retryAt ? '排队重试中' : '排队中' };
+        case 'running': return { icon: '🚀', label: '执行中' };
+        case 'needs_approval': return { icon: '⏳', label: '等待审批' };
+        case 'completed': return { icon: '✅', label: '已完成' };
+        case 'failed': return r.partial ? { icon: '⚠️', label: '部分完成已抢救' } : { icon: '❌', label: '执行失败' };
+        case 'cancelled': return { icon: '🛑', label: '已中止' };
+    }
+}
+
+function timing(r: RunView, now: number) {
+    const seconds = Math.max(0, Math.floor(((r.ended ?? now) - r.created) / 1000));
+    const duration = (seconds >= 60 ? Math.floor(seconds / 60) + '分' : '') + seconds % 60 + '秒';
+    const minutes = Math.floor((now - (r.ended ?? r.created)) / 60_000);
+    const age = minutes < 1 ? '刚刚' : minutes < 60 ? minutes + '分钟前'
+        : minutes < 1440 ? Math.floor(minutes / 60) + '小时前' : Math.floor(minutes / 1440) + '天前';
+    return '用时 ' + duration + ' · ' + age;
+}
+
+const taskName = (r: RunView) => [r.name, r.title].filter(Boolean).join(' · ');
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+function clip(text: string, limit: number) {
+    if (text.length <= limit) return text;
+    let result = '';
+    for (const { segment } of graphemes.segment(text)) {
+        if (result.length + segment.length >= limit) break;
+        result += segment;
+    }
+    return result.trimEnd() + '…';
+}
+
+function boardLabel(r: RunView, number: number) {
+    const name = clip(r.name, r.title ? 8 : 16);
+    return clip(number + '. ' + name + (r.title ? ' · ' + r.title : ''), 20);
+}
+
+const engineNames = new Map([['agy', 'Antigravity'], ['codex', 'Codex'], ['claude', 'Claude']]);
+function engineChange(path: string) {
+    const engines = path.split('→').map(code => engineNames.get(code.trim()));
+    return engines.every(Boolean) && new Set(engines).size > 1 ? '引擎 ' + engines.join(' → ') : '';
+}
 
 export function progressPanel(r: RunView, now: number): BotPanel {
-    const seconds = Math.max(0, Math.floor(((r.ended ?? now) - r.created) / 1000));
     const button = (label: string, action: string) => ({ label, command: '/' + action + ' ' + r.id });
+    const { icon, label } = badge(r);
+    const details = [
+        timing(r, now),
+        r.status === 'running' && (r.children ?? 0) > 0 && '在途子节点 ' + r.children,
+        engineChange(r.engine),
+    ].filter(Boolean).join(' · ');
+    const switchNote = /^(?:agy|claude|codex) 暂不可用，转至 (?:agy|claude|codex)$/;
+    const updates = activeRun(r) ? [
+        r.note && !switchNote.test(r.note) && '当前：' + r.note,
+        ...r.milestones.filter(m => m !== r.note && !switchNote.test(m) && !r.stages?.includes(m)).map(m => '- ' + m),
+    ] : [r.outcome && '结论：' + r.outcome];
     return {
-        title: badge(r) + ' · ' + r.name,
+        title: icon + ' ' + r.name + ' · ' + label,
         body: [
-            r.id + ' · ' + r.engine + ' · ' + Math.floor(seconds / 60) + '分' + seconds % 60 + '秒 · 在途子节点 ' + (r.children ?? '未知'),
+            r.title && '任务：' + r.title,
+            details,
             r.stages?.slice(-3).map(stage => '✓ ' + stage).join('  ·  '),
-            r.note && '当前 · ' + r.note,
-            ...r.milestones.filter(m => m !== r.note).map(m => '- ' + m),
+            ...updates,
         ].filter(Boolean).join('\n\n'),
         buttons: activeRun(r) && r.canControl ? [button('刷新进度', 'run'), button('补充要求', 'run-steer'), button('中止任务', 'run-cancel')] : [],
         footer: r.status === 'failed' && r.canControl
@@ -44,7 +92,7 @@ export function createRunCards(deps: {
     paint: (t: RunTarget, panel: BotPanel, visible: () => boolean, track?: string, fallback?: boolean) => Promise<string | undefined>;
     groupOwner: (caller: RunTarget, owner: RunTarget) => Promise<RunTarget>;
     retire: (t: RunTarget, track: string, visible: () => boolean) => Promise<void>;
-    hint: (t: RunTarget, text: string) => Promise<void>;
+    hint: (t: RunTarget, text: string, visible?: () => boolean) => Promise<void>;
 }) {
     const live = new Map<string, Live>();
     const pending = new Map<string, { id: string; until: number }>();
@@ -155,15 +203,21 @@ export function createRunCards(deps: {
                     const snapshot = await ctrl.board?.(actor);
                     const rows = snapshot?.rows ?? await ctrl.list(actor);
                     const stats = snapshot?.overview;
-                    const summary = stats ? '近 7 日：' + stats.totalRuns7d + ' 单 · 完成率 '
+                    const summary = stats ? '近 7 日共 ' + stats.totalRuns7d + ' 单 · 完成率 '
                         + (stats.totalRuns7d ? Math.round(stats.overallCompletionRate * 100) + '%' : '—')
-                        + ' · 自愈 ' + stats.selfHealedCount + ' 次' : '';
+                        + (stats.selfHealedCount > 0 ? ' · 自动自愈 ' + stats.selfHealedCount + ' 次' : '') : '';
                     const page = Math.max(1, Math.min(Number(board[1] || 1), Math.ceil(rows.length / 12)));
-                    const items = rows.slice((page - 1) * 12, page * 12);
+                    const offset = (page - 1) * 12;
+                    const items = rows.slice(offset, page * 12);
+                    const now = deps.now();
+                    const entries = items.map((r, i) => {
+                        const { icon, label } = badge(r);
+                        return (offset + i + 1) + '. ' + icon + ' ' + taskName(r) + '  \n   ' + label + ' · ' + timing(r, now);
+                    });
                     await deps.paint(t, {
                         title: t.isGroup ? '本群公开任务' : '我的专员任务',
-                        body: [summary, items.map((r, i) => (i + 1) + '. ' + badge(r) + ' · ' + r.name + ' · ' + r.id).join('\n\n') || '暂无任务'].filter(Boolean).join('\n\n'),
-                        buttons: items.map((r, i) => ({ label: (i + 1) + ' · ' + badge(r), command: '/run ' + r.id })),
+                        body: [summary, entries.join('\n\n') || '暂无任务'].filter(Boolean).join('\n\n'),
+                        buttons: items.map((r, i) => ({ label: boardLabel(r, offset + i + 1), command: '/run ' + r.id })),
                         footer: [page - 1, page + 1].filter(p => p > 0 && p <= Math.ceil(rows.length / 12))
                             .map(p => ({ label: p < page ? '上一页' : '下一页', command: '/runs ' + p })),
                     }, () => (!snapshot || snapshot.visible()) && items.every(r => ctrl.canDisplay(actor, r.id)), boardTrack, true);
@@ -217,12 +271,14 @@ export function createRunCards(deps: {
                         await deps.retire(target, previous.track, () => ctrl.canDisplay(actor, id)).catch(() => {});
                     } else await refresh(id, track(id, target, !inPlace), !activeRun(view), true);
                 } else if (action === 'steer' && !activeRun(view)) {
-                    await hint('任务已结束，内容未提交。请用 /run ' + id + ' 查看结果或续跑。');
+                    await deps.hint(t, '「' + taskName(view) + '」已结束，内容未提交。请发送 /runs 查看结果或续跑。',
+                        () => ctrl.canDisplay(actor, id));
                 } else if (action === 'steer' && !text) {
                     for (const [who, item] of pending) if (item.until <= deps.now()) pending.delete(who);
                     if (pending.size >= 500) pending.delete(pending.keys().next().value!);
                     pending.set(k, { id, until: deps.now() + 180_000 });
-                    await hint('请在 3 分钟内发送补充要求（最多 1000 字），回复「取消」退出。任务 ' + id);
+                    await deps.hint(t, '「' + taskName(view) + '」请在 3 分钟内发送补充要求（最多 1000 字），回复「取消」退出。',
+                        () => ctrl.canDisplay(actor, id));
                 } else {
                     pending.delete(k);
                     actor.onRetry = newId => { track(newId, target); };

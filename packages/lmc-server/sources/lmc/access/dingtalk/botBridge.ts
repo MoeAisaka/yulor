@@ -2823,6 +2823,8 @@ export function createDingtalkBotBridge(deps: {
         },
         async paint(t, panel, visible, track, fallback) {
             if (!currentSpace(t)) return undefined;
+            // The group privacy notice already names the conclusion. Render it once in both transports.
+            if (t.isGroup) panel = { ...panel, body: panel.body.replace(/\n\n结论：结论请到网页查看$/, '\n\n结论请到网页查看') };
             const template = deps.runtime().botControlCardTemplateId;
             if (track || template) {
                 const cardParamMap = botPanelParams(panel);
@@ -2952,7 +2954,7 @@ export function createDingtalkBotBridge(deps: {
                 return {
                     title: 'Yulor 控制台',
                     body: inbound.typed.toLowerCase() === '/status' && said ? said
-                        : `${said && inbound.typed !== '/help' ? `${said}\n\n` : ''}当前会话：${current ? `[在 Yulor 中查看](${origin}/session/${current.sessionId})` : '尚未开始'}\n\n${summary}`,
+                        : `${inbound.typed.toLowerCase() === '/help' ? runHelp + '\n\n' : said ? `${said}\n\n` : ''}当前会话：${current ? `[在 Yulor 中查看](${origin}/session/${current.sessionId})` : '尚未开始'}\n\n${summary}`,
                     buttons: [
                         { label: '切换会话', command: '/sessions' },
                         { label: '切换模型', command: '/model' },
@@ -3154,10 +3156,12 @@ export function createDingtalkBotBridge(deps: {
         }, { outTrackId: click.outTrackId, fromControl, expired });
     }
 
+    const runHelp = '发送 /runs 查看专员任务，点开任务卡片后点击「补充要求」即可追加说明，也可刷新进度、中止或续跑。';
+
     function helpText(isGroup: boolean): string {
         return [
             '**Yulor 机器人**',
-            '- /runs 查看专员任务、刷新进度、中止或续跑。/run-steer 运行单号 补充内容 可追加要求。',
+            '- ' + runHelp,
             '- 直接发送文字即可提问，回复会同步保存在你的 Yulor 会话中。',
             isGroup ? '- `/new` 开启新的会话上下文' : '- `/new` 另开一个全新的默认承接会话',
             ...(isGroup ? ['- 可发送截图、PDF、Office 文档和文本，单个最多 20MB，合计最多 30MB。请只发送群内可公开的内容。'] : [

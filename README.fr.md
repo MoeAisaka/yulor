@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.244` · `Agent 1.2.383`** — Les spécialistes peuvent vérifier les étapes et les clés d’action enregistrées avant de reprendre une tâche. Le tableau de bord affiche les taux de réussite, les reprises et les erreurs fréquentes des sept derniers jours.
+> **`v2.10.245` · `Agent 1.2.383`** — Dans DingTalk, utilisez /runs pour retrouver une tâche par spécialiste et par titre. Ouvrez-la pour consulter ses étapes et son résultat sans les données sensibles.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
