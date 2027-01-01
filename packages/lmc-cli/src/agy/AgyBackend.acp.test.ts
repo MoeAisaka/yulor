@@ -5152,14 +5152,17 @@ describe('AgyBackend persistent ACP mode', () => {
         }
       }) as any) as unknown as SpawnFn;
 
+    const denied = vi.fn(async () => false);
     const backend = new AgyBackend({
       cwd: '/work',
       permissionMode: 'default',
       autonomousPollMs: 0,
+      onWorkerPermissionDenied: denied,
       spawnFn,
     });
     await backend.startSession();
     await backend.sendPrompt('/work', '帮我排查登录超时问题');
+    expect(denied.mock.calls).toEqual([['tc-spoof', 'call_mcp_tool'], ['tc-extra', 'run_command']]);
     expect(outcomes.safe).toEqual({ outcome: 'selected', optionId: 'allow' });
     expect(outcomes.spoofTool).toEqual({ outcome: 'selected', optionId: 'deny' });
     expect(outcomes.spoofExtra).toEqual({ outcome: 'selected', optionId: 'deny' });

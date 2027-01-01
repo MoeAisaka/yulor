@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Prisma } from '@/generated/client';
 import { isPendingApprovalBlocked, parseBearerAuthorization, PENDING_APPROVAL_CODE, PENDING_APPROVAL_MESSAGE } from '@/lmc/access/pendingApproval';
 import { canUseChildMachine } from '../specialists/leadPolicy';
+import { sharedLeadAudience } from '../specialists/leadPolicy';
 import { requireLeadRun } from '../specialists/leadWorkers';
 import { specialistStore } from '../specialists/store';
 import { assertBotScopeNotMutated, assertOrchestrationRoleNotForged } from '@/app/api/socket/sessionUpdateHandler';
@@ -1329,6 +1330,7 @@ export async function createAndDispatchSharedWorkerRun(input: {
     });
     if (created.fresh) {
         try {
+            if (botContext?.mode === 'group') input.botContext?.beforeGroupDispatch?.(created.id);
             await dispatchSharedDeviceRun(created.id);
         } catch (error) {
             const cleaned = await cleanupFailedFreshSharedSession(created.id);
@@ -1772,7 +1774,8 @@ export function registerDeviceRunRoutes(app: FastifyInstance, deps: { enabled: (
             if (lead) {
                 const hosts = await db.machine.findMany({
                     where: { account: { enabled: true, role: 'admin' },
-                        OR: [{ accountId: lead.spec.ownerAccountId }, { id: lead.run.executionSnapshot!.machineId }] },
+                        OR: [...(sharedLeadAudience(lead.spec.audience) ? [] : [{ accountId: lead.spec.ownerAccountId }]),
+                            { id: lead.run.executionSnapshot!.machineId }] },
                     select: { id: true, accountId: true },
                 });
                 for (const host of hosts) entries.push({ machineId: host.id, ownerAccountId: host.accountId,

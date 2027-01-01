@@ -10,6 +10,7 @@
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
 import { isSpecialistSessionEnv } from '@/modules/yulor/specialistRuntime';
+import { isBackgroundWorker } from './roles';
 import { resolveWorkerPermissionMode } from './workerPermission';
 import { isRemoteCodexPermissionMode } from '@/codex/executionPolicy';
 import { isPermissionMode } from '@/claude/utils/permissionMode';
@@ -57,11 +58,12 @@ export function watchSessionConfiguration(
         const entries: Array<[typeof keys[number], Metadata[typeof keys[number]]]> = keys
             .filter(key => metadata[key] !== previous?.[key]).map(key => [key, metadata[key]]);
         const worker = metadata.orchestration?.role === 'worker' ? metadata.orchestration.hub : undefined;
-        const binding = JSON.stringify([worker?.sessionId, worker?.boundAt, worker?.autonomy, metadata.permissionModeSource]);
-        if (previousBinding !== binding && (previousWorker || worker?.autonomy === true) && !entries.some(([key]) => key === 'permissionMode')) {
+        const background = isBackgroundWorker(metadata.orchestration);
+        const binding = JSON.stringify([worker?.sessionId, worker?.boundAt, worker?.by, worker?.autonomy, metadata.permissionModeSource]);
+        if (previousBinding !== binding && (previousWorker || background) && !entries.some(([key]) => key === 'permissionMode')) {
             entries.push(['permissionMode', metadata.permissionMode ?? (engine === 'codex' ? 'auto' : 'default')]);
         }
-        previousWorker = worker?.autonomy === true;
+        previousWorker = background;
         previousBinding = binding;
         const before = { ...previous };
         previous = Object.fromEntries(keys.map(key => [key, metadata[key]])) as Pick<Metadata, typeof keys[number]>;

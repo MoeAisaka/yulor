@@ -13,11 +13,19 @@ const ACKED_RECEIPTS_KEPT = 32;
 type InboxSession = Pick<ApiSessionClient, 'sessionId' | 'getMetadata' | 'updateMetadata' | 'sendUserTextMessage' | 'sendSessionEvent'>;
 type InboxMail = Pick<AgentMailClient, 'acknowledge' | 'send'>;
 
-export function inboxOf(metadata: Metadata | null): AgentMailInbox {
-    const inbox = metadata?.agentMailInbox ?? {};
-    if (typeof inbox !== 'object' || Array.isArray(inbox) || Object.keys(inbox).length > AGENT_MAIL_INBOX_LIMIT
-        || Object.values(inbox).some(value => !AgentMailReceiptSchema.safeParse(value).success)) {
-        throw new Error('Mail receipt storage is invalid; do not discard its duplicate protection');
+export class InvalidReceiptError extends Error {}
+
+function validReceipt(value: unknown): value is AgentMailReceipt {
+    return AgentMailReceiptSchema.safeParse(value).success;
+}
+
+/** Preserve malformed rows in place. Never replay or acknowledge a damaged
+ * identity, and never let it block delivery for unrelated ids. */
+export function inboxOf(metadata: Metadata | null, id?: string): AgentMailInbox {
+    const inbox = metadata?.agentMailInbox === undefined ? {} : metadata.agentMailInbox;
+    if (!inbox || typeof inbox !== 'object' || Array.isArray(inbox) || Object.keys(inbox).length > AGENT_MAIL_INBOX_LIMIT
+        || (id !== undefined && (!id.trim() || id in Object.prototype || (Object.prototype.hasOwnProperty.call(inbox, id) && !validReceipt(inbox[id]))))) {
+        throw new InvalidReceiptError('Mail receipt storage is invalid; do not discard its duplicate protection');
     }
     return inbox;
 }
@@ -26,9 +34,9 @@ export function inboxOf(metadata: Metadata | null): AgentMailInbox {
 function roomFor(inbox: AgentMailInbox, id: string): AgentMailInbox {
     if (inbox[id]) return inbox;
     const next = { ...inbox };
-    const removable = Object.entries(next).filter(([, value]) => value.phase === 'acked').sort((a, b) => a[1].at - b[1].at);
+    const removable = Object.entries(next).filter(([, value]) => validReceipt(value) && value.phase === 'acked').sort((a, b) => a[1].at - b[1].at);
     while (Object.keys(next).length >= AGENT_MAIL_INBOX_LIMIT && removable.length) delete next[removable.shift()![0]];
-    if (Object.keys(next).length >= AGENT_MAIL_INBOX_LIMIT) throw new Error('Mail receipt storage is full of unconfirmed work; acknowledge it before collecting more');
+    if (Object.keys(next).length >= AGENT_MAIL_INBOX_LIMIT) throw new InvalidReceiptError('Mail receipt storage is full of unconfirmed work; acknowledge it before collecting more');
     return next;
 }
 
@@ -63,7 +71,7 @@ export async function processReliableMail(
     active: () => boolean = () => true,
     onLifecycleEvent?: (event: ReliableMailLifecycleEvent, meta?: ReliableMailLifecycleMeta) => void,
 ): Promise<void> {
-    let receipt = inboxOf(session.getMetadata())[message.id];
+    let receipt = inboxOf(session.getMetadata(), message.id)[message.id];
     if (receipt?.phase === 'processed' || receipt?.phase === 'acked' || !active()) return;
     if (!receipt) {
         const metadata = session.getMetadata();
@@ -82,7 +90,7 @@ export async function processReliableMail(
         if (!active()) return;
         const at = Date.now();
         await session.updateMetadata(current => {
-            const inbox = inboxOf(current);
+            const inbox = inboxOf(current, message.id);
             if (inbox[message.id]) return current; // Also protects a concurrent receiving process.
             const room = roomFor(inbox, message.id);
             const currentRelation = isRoutineMail ? null : relationTo(current.orchestration, message.fromSessionId);
@@ -101,10 +109,12 @@ export async function processReliableMail(
             };
             return { ...next, agentMailInbox: { ...room, [message.id]: plan } };
         }, { strict: true });
-        receipt = inboxOf(session.getMetadata())[message.id];
+        receipt = inboxOf(session.getMetadata(), message.id)[message.id];
         if (!receipt) throw new Error('Mail projection was not confirmed');
     }
     if (receipt.phase !== 'projected' || !active()) return;
+    const relation = message.kind === 'routine' ? null : relationTo(session.getMetadata()?.orchestration, message.fromSessionId);
+    if (relation !== receipt.relation) throw new InvalidReceiptError('Mail binding changed after projection');
     const localId = mailDeliveryId(message.id);
     const envelope = message.invalid ? null : parseEnvelope(message.text);
     if (receipt.kind === 'event') {
@@ -141,7 +151,7 @@ export async function processReliableMail(
         if (!sent.ok) throw new Error('Configuration rejection report is not confirmed');
     }
     await session.updateMetadata(metadata => {
-        const inbox = inboxOf(metadata);
+        const inbox = inboxOf(metadata, message.id);
         const current = inbox[message.id];
         if (!current) throw new Error('Mail receipt disappeared before processing completed');
         return current.phase !== 'projected' ? metadata : { ...metadata, agentMailInbox: { ...inbox, [message.id]: { ...current, phase: 'processed' } } };
@@ -149,18 +159,25 @@ export async function processReliableMail(
 }
 
 /** Retry even if an ACK succeeded remotely but its response was lost. */
-export async function acknowledgeProcessedMail(session: InboxSession, mail: InboxMail, active: () => boolean = () => true): Promise<void> {
-    const ids = Object.entries(inboxOf(session.getMetadata())).filter(([, receipt]) => receipt.phase === 'processed').map(([id]) => id);
+export async function acknowledgeProcessedMail(
+    session: InboxSession, mail: InboxMail, active: () => boolean = () => true, invalid?: () => void,
+): Promise<void> {
+    const ids: string[] = [];
+    for (const [id, receipt] of Object.entries(inboxOf(session.getMetadata()))) {
+        if (!id.trim() || id in Object.prototype || !validReceipt(receipt)) invalid?.();
+        else if (receipt.phase === 'processed') ids.push(id);
+    }
     for (let start = 0; start < ids.length && active(); start += 20) {
         const batch = ids.slice(start, start + 20);
-        if (!await mail.acknowledge(batch)) return;
+        if (!await mail.acknowledge(batch)) continue;
+        if (!active()) return;
         await session.updateMetadata(metadata => {
             const inbox = { ...inboxOf(metadata) };
-            for (const id of batch) if (inbox[id]?.phase === 'processed') inbox[id] = { ...inbox[id], phase: 'acked' };
+            for (const id of batch) if (validReceipt(inbox[id]) && inbox[id].phase === 'processed') inbox[id] = { ...inbox[id], phase: 'acked' };
             // The center never hands an acknowledged letter out again, so its
             // receipt is only a short tail for diagnosis. Session metadata is
             // synced to every device; do not let it grow with history.
-            const acked = Object.entries(inbox).filter(([, receipt]) => receipt.phase === 'acked').sort((a, b) => b[1].at - a[1].at);
+            const acked = Object.entries(inbox).filter(([, receipt]) => validReceipt(receipt) && receipt.phase === 'acked').sort((a, b) => b[1].at - a[1].at);
             for (const [id] of acked.slice(ACKED_RECEIPTS_KEPT)) delete inbox[id];
             return { ...metadata, agentMailInbox: inbox };
         }, { strict: true });

@@ -22,6 +22,17 @@ describe('LMC local authentication',()=> {
   await lmcAuth.invalidateUserTokens(id);
   expect(await lmcAuth.verifyToken(second!.token)).toBeNull();
  });
+ it('revokes the finished order without invalidating the new order on the same specialist session', async () => {
+  const id = await lmcAuth.createServiceAccount({ username: '__specialist__sp_' + randomBytes(8).toString('hex'), firstName: 'Test' });
+  users.push(id);
+  const mint = (run: string) => db.$transaction(tx => lmcAuth.createSessionToken(tx, id, 'session', 'machine',
+   { specialistService: true, specialistRunId: run }));
+  const old = await mint('sr_1234567890');
+  const current = await mint('sr_1234567891');
+  expect(await lmcAuth.revokeSpecialistSessionTokens(id, 'session', 'sr_1234567890')).toBe(1);
+  expect(await lmcAuth.verifyToken(old)).toBeNull();
+  expect(await lmcAuth.verifyToken(current)).toMatchObject({ userId: id, kind: 'session' });
+ });
  it('rejects expired web tokens even while a prior lookup succeeded',async()=> {
   const id=await lmcAuth.createAccount('test-'+randomBytes(8).toString('hex'),randomBytes(24).toString('hex'));users.push(id);
   const token=await lmcAuth.createToken(id,undefined,'web');

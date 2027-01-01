@@ -6,19 +6,20 @@ function object(value: unknown): Record<string, unknown> {
 
 type ConsoleEventKind = 'permission' | 'question' | 'done';
 
-export function consoleTurnEligible(metadata: unknown, kind: ConsoleEventKind) {
+export function consoleTurnEligible(metadata: unknown, kind: ConsoleEventKind, specialist = false) {
     if (!metadata || typeof metadata !== 'object') return false;
     const meta = object(metadata);
     const orchestration = object(meta.orchestration);
     if (orchestration.role === 'worker' || object(meta.dingtalkBot).mode === 'group'
         || meta.routineId || meta.missionId || meta.missionGated === true) return false;
-    return kind !== 'done' || !Array.isArray(orchestration.board)
+    return specialist || kind !== 'done' || !Array.isArray(orchestration.board)
         || !orchestration.board.some(entry => object(entry).state === 'dispatched');
 }
 
 export function consoleNotificationRoute(tag: string, metadata: unknown, kind: ConsoleEventKind, dmOrigin: boolean) {
     if (/^(?:specialist-worker|closed-worker|worker|routine|mission|group|dingtalk_group)(?:[:_-]|$)/.test(tag)
-        || !consoleTurnEligible(metadata, kind)) return 'silent';
+        // Specialist leads have a transactional child guard and retry queue.
+        || !consoleTurnEligible(metadata, kind, tag.startsWith('specialist:'))) return 'silent';
     if (tag.startsWith('specialist:')) return kind === 'done' ? 'settle' : 'approvers';
     if (kind === 'done' && dmOrigin) return 'console-dm';
     return 'session-event';

@@ -7,6 +7,8 @@ interface SessionCacheEntry {
     lastUpdateSent: number;
     pendingUpdate: number | null;
     userId: string;
+    active: boolean;
+    activating?: boolean;
 }
 
 interface MachineCacheEntry {
@@ -88,11 +90,17 @@ class ActivityCache {
                     return false;
                 }
 
-                // Cache the result
+                // Concurrent first heartbeats can both miss. Keep the entry that
+                // already owns the activation write or a newer pending heartbeat.
+                const current = this.sessionCache.get(sessionId);
+                if (current && current !== cached && current.userId === userId && current.validUntil > Date.now()) {
+                    return true;
+                }
                 this.sessionCache.set(sessionId, {
                     validUntil: now + this.CACHE_TTL,
                     lastUpdateSent: session.lastActiveAt.getTime(),
                     pendingUpdate: null,
+                    active: session.active,
                     userId
                 });
                 return true;
@@ -159,15 +167,43 @@ class ActivityCache {
             return false; // Should validate first
         }
         
-        // Only queue if time difference is significant
-        const timeDiff = Math.abs(timestamp - cached.lastUpdateSent);
-        if (timeDiff > this.UPDATE_THRESHOLD) {
+        // A quick resume can be seconds after archive. The directory must see
+        // this transition immediately, before the next 5s batch or 30s threshold.
+        if (!cached.active) {
+            if (cached.activating) return false;
+            cached.activating = true;
+            void this.activateSession(sessionId, cached, Math.max(timestamp, cached.lastUpdateSent));
+            return true;
+        }
+        if (timestamp - cached.lastUpdateSent > this.UPDATE_THRESHOLD) {
             cached.pendingUpdate = timestamp;
             return true;
         }
         
         databaseUpdatesSkippedCounter.inc({ type: 'session' });
         return false; // No update needed
+    }
+
+    private async activateSession(id: string, entry: SessionCacheEntry, timestamp: number): Promise<void> {
+        try {
+            // A concurrent archive changes lastActiveAt. Never overwrite it
+            // with an activation based on an older inactive row.
+            const result = await db.session.updateMany({
+                where: { id, accountId: entry.userId, active: false, lastActiveAt: new Date(entry.lastUpdateSent) },
+                data: { active: true, lastActiveAt: new Date(timestamp) },
+            });
+            if (this.sessionCache.get(id) !== entry) return;
+            if (!result.count) {
+                this.sessionCache.delete(id);
+                return;
+            }
+            entry.active = true;
+            entry.lastUpdateSent = timestamp;
+        } catch (error) {
+            log({ module: 'session-cache', level: 'error' }, `Error activating session: ${error}`);
+        } finally {
+            entry.activating = false;
+        }
     }
 
     /**
@@ -189,6 +225,8 @@ class ActivityCache {
      */
     resumeSessionUpdates(sessionId: string): void {
         this.stoppedSessions.delete(sessionId);
+        // An archive may have been handled by a different server replica.
+        this.sessionCache.delete(sessionId);
     }
 
     private isSessionStopped(sessionId: string, now: number): boolean {
@@ -253,9 +291,9 @@ class ActivityCache {
         if (sessionUpdates.length > 0) {
             try {
                 await Promise.all(sessionUpdates.map(update =>
-                    db.session.update({
-                        where: { id: update.id },
-                        data: { lastActiveAt: new Date(update.timestamp), active: true }
+                    db.session.updateMany({
+                        where: { id: update.id, active: true, lastActiveAt: { lt: new Date(update.timestamp) } },
+                        data: { lastActiveAt: new Date(update.timestamp) }
                     })
                 ));
                 

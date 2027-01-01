@@ -499,6 +499,7 @@ export interface AgyAcpSessionOptions {
   /** Optional dynamic per-turn mission gate predicate (used for In-Chat Autopilot on normal Hub sessions). */
   isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true (fail-closed if omitted). */
+  onWorkerPermissionDenied?: (id: string, tool: string) => Promise<unknown>;
   onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   /** Digital Specialist permission mode when running a bound specialist session. */
@@ -1454,6 +1455,7 @@ export class AgyAcpSession {
   private specialistWritableNmem = false;
   private readonly missionGated: boolean;
   private readonly isMissionGatedFn?: () => boolean;
+  private readonly onWorkerPermissionDenied?: AgyAcpSessionOptions['onWorkerPermissionDenied'];
   private readonly onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   private readonly onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
 
@@ -1523,6 +1525,7 @@ export class AgyAcpSession {
     this.confirmReadOnlyNmemRoute = opts.confirmReadOnlyNmemRoute;
     this.missionGated = opts.missionGated === true;
     this.isMissionGatedFn = opts.isMissionGated;
+    this.onWorkerPermissionDenied = opts.onWorkerPermissionDenied;
     this.onSpecialistPermissionRequest = opts.onSpecialistPermissionRequest;
     this.onMissionPermissionRequest = opts.onMissionPermissionRequest;
     this.setGroupSafeMcpServers(
@@ -3499,11 +3502,14 @@ export class AgyAcpSession {
         permDecision ? !permDecision.granted : !allow,
       );
 
-      this.writeJsonRpc(proc, {
-        jsonrpc: '2.0',
-        id: requestId,
-        result: { outcome },
-      });
+      const respond = () => {
+        if (this.proc !== proc || this.disposed) return;
+        this.writeJsonRpc(proc, { jsonrpc: '2.0', id: requestId, result: { outcome } });
+      };
+      if ((permDecision ? !permDecision.granted : !allow) && this.onWorkerPermissionDenied) {
+        const tool = typeof permToolCall.name === 'string' && /^[\w.-]{1,128}$/.test(permToolCall.name) ? permToolCall.name : 'tool';
+        void this.onWorkerPermissionDenied(String(permToolCall.toolCallId ?? requestId), tool).then(respond, respond);
+      } else respond();
       return;
     }
 

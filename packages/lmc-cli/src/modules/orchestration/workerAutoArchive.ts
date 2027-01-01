@@ -3,7 +3,7 @@ import { sanitizeSleepLabel, type AgentSleepState } from 'lmc-wire';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
 import { createHttpKvClient, findNextCronRunMs, readRoutinesFromKv } from '@/modules/yulor/routines';
-import { boardOf } from './board';
+import { boardOf, hasUnreviewedChildren } from './board';
 import { logger } from '@/ui/logger';
 
 /** Default grace window (15s) after a hub accepts a worker report before auto-archiving. */
@@ -520,6 +520,8 @@ export interface WorkerAutoArchiveOptions {
     session: Pick<ApiSessionClient, 'sessionId' | 'getMetadata' | 'updateMetadata'> & { emit?: (event: string) => boolean };
     token: string;
     serverUrl: string;
+    /** A direct specialist child cannot be woken independently for rework. */
+    specialistChild?: boolean;
     /** Optional check returning true if the worker is currently executing a turn. */
     isBusy?: () => boolean;
     /** Optional check returning true if the worker has an active scheduled task (native timer/cron or custom). */
@@ -532,7 +534,7 @@ export interface WorkerAutoArchiveOptions {
     archiveRemote?: (sessionId: string) => Promise<void>;
     acceptedGraceMs?: number;
     reportIdleMs?: number;
-    /** General idle timeout (default 3m) to reclaim unused workers with no dispatched task. Set 0 to disable. */
+    /** General idle timeout (default 5m) to reclaim unused workers with no dispatched task. Set 0 to disable. */
     idleSweepMs?: number;
     /** Polling interval for the general idle sweeper (default 30s). */
     idlePollMs?: number;
@@ -570,7 +572,7 @@ function hasMetadataActiveSchedule(metadata: Metadata | null): boolean {
  * Automatic worker lifecycle recycler:
  *   - 15s grace window after hub `review_report(accepted)`
  *   - 60s idle fallback after worker `report_task(done|blocked|failed)`
- *   - 3m general idle sweep for unused workers with no in-flight task
+ *   - 5m general idle sweep for unused workers with no in-flight task
  *
  * Workers hosting any active scheduled task (enabled Yulor 24/7 routine in KV
  * targeting this session, active native CLI cron/timer, or metadata schedule flag)
@@ -605,6 +607,10 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
 
     let stopped = false;
     let archiving = false;
+    let activityRevision = 0;
+    const protectedWork = (m: Metadata | null) => hasInFlightBoardTask(m)
+        || (options.specialistChild && boardOf(m?.orchestration).some(row =>
+            row.state !== 'accepted' && !(row.state === 'rejected' && row.attempt >= 2)));
     let timer: ReturnType<typeof setTimeout> | null = null;
     let idleInterval: ReturnType<typeof setInterval> | null = null;
     let currentKind: 'accepted' | 'report-idle' | null = null;
@@ -662,28 +668,41 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
             logger.debug(`[worker-auto-archive] Skipping ${kind} archive for ${options.session.sessionId}: worker is busy`);
             return;
         }
-        if (hasInFlightBoardTask(metadata)) {
+        if (protectedWork(metadata)) {
             lastActivityAt = now();
             logger.debug(`[worker-auto-archive] Skipping ${kind} archive for ${options.session.sessionId}: dispatched task on board`);
             return;
         }
+        const revision = activityRevision;
+        const hub = metadata.orchestration.hub;
+        const eligible = (m: Metadata | null) => !stopped && activityRevision === revision
+            && m?.orchestration?.role === 'worker' && m.orchestration.hub.sessionId === hub.sessionId
+            && m.orchestration.hub.boundAt === hub.boundAt && !options.isBusy?.()
+            && !protectedWork(m) && !hasMetadataActiveSchedule(m);
         if (await hasActiveScheduledTask(metadata)) {
             lastActivityAt = now();
             logger.debug(`[worker-auto-archive] Keeping worker ${options.session.sessionId} online (${kind}): active scheduled task present`);
             return;
         }
-        if (stopped || archiving) return;
+        if (archiving || !eligible(options.session.getMetadata())) return;
+        // Check timers created while the routine lookup was in flight.
+        if (options.hasActiveScheduledTask) {
+            try { if (await options.hasActiveScheduledTask()) return; }
+            catch { return; }
+        }
+        if (archiving || !eligible(options.session.getMetadata())) return;
         archiving = true;
-        clearTimer();
-        clearIdleInterval();
         const reason = kind === 'accepted'
             ? 'Auto-archived after task accepted'
             : kind === 'report-idle'
                 ? 'Auto-archived after post-report idle'
                 : 'Auto-archived after worker idle timeout';
+        let committed = false;
         try {
             await options.session.updateMetadata((m) => {
-                if (m.orchestration?.role !== 'worker') return m;
+                // Strict CAS may replay against a newer binding or task.
+                committed = eligible(m);
+                if (!committed) return m;
                 return {
                     ...m,
                     lifecycleState: 'archived',
@@ -695,13 +714,27 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         } catch (error) {
             logger.debug(`[worker-auto-archive] Metadata archive write failed for ${options.session.sessionId}:`, error);
             archiving = false;
+            if (kind !== 'idle-sweep' && eligible(options.session.getMetadata())) arm(kind, Math.max(1_000, idlePollMs));
             return;
         }
+        if (!committed || !eligible(options.session.getMetadata())) {
+            archiving = false;
+            return;
+        }
+        clearTimer();
         try {
             await archiveRemote(options.session.sessionId);
-        } catch (error) {
-            logger.debug(`[worker-auto-archive] Server archive POST best-effort failed for ${options.session.sessionId}:`, error);
+        } catch {
+            logger.debug('[worker-auto-archive] Server archive failed. Retrying after rechecking eligibility.');
+            archiving = false;
+            if (kind !== 'idle-sweep' && eligible(options.session.getMetadata())) arm(kind, Math.max(1_000, idlePollMs));
+            return;
         }
+        if (!eligible(options.session.getMetadata())) {
+            archiving = false;
+            return;
+        }
+        clearIdleInterval();
         logger.debug(`[worker-auto-archive] Worker ${options.session.sessionId} archived (${kind}); exiting gracefully.`);
         if (options.onArchiveExit) {
             options.onArchiveExit();
@@ -732,7 +765,7 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
             if (stopped || archiving) return;
             const metadata = options.session.getMetadata();
             if (metadata?.orchestration?.role !== 'worker') return;
-            if (options.isBusy?.() || hasInFlightBoardTask(metadata)) {
+            if (options.isBusy?.() || protectedWork(metadata)) {
                 lastActivityAt = now();
                 return;
             }
@@ -747,9 +780,11 @@ export function createWorkerAutoArchive(options: WorkerAutoArchiveOptions): Work
         scheduleAfterAccepted: () => arm('accepted', acceptedGraceMs),
         scheduleAfterReportDone: () => arm('report-idle', reportIdleMs),
         touchActivity: () => {
+            activityRevision++;
             lastActivityAt = now();
         },
         cancel: (reason?: string) => {
+            activityRevision++;
             lastActivityAt = now();
             if (timer) {
                 logger.debug(`[worker-auto-archive] Cancelled pending ${currentKind} archive for ${options.session.sessionId}${reason ? ` (${reason})` : ''}`);
@@ -826,7 +861,7 @@ export function createIdleSessionDetacher(options: IdleSessionDetachOptions): Id
         const metadata = options.session.getMetadata();
         // Worker sessions use the shorter worker auto-archive lifecycle.
         if (metadata?.orchestration?.role === 'worker') return;
-        if ((metadata as Record<string, unknown> | null)?.keepAlive === true) {
+        if (hasUnreviewedChildren(metadata, !!metadata?.specialist) || (metadata as Record<string, unknown> | null)?.keepAlive === true) {
             lastActivityAt = now();
             return;
         }
@@ -868,7 +903,10 @@ export function createIdleSessionDetacher(options: IdleSessionDetachOptions): Id
                         }
                     }
                 }
-                if (stopped || detaching) return;
+                const latest = options.session.getMetadata();
+                if (stopped || detaching || latest?.orchestration?.role === 'worker'
+                    || hasUnreviewedChildren(latest, !!latest?.specialist)
+                    || (latest as Record<string, unknown> | null)?.keepAlive === true || hasMetadataActiveSchedule(latest)) return;
                 if (options.isBusy?.() || options.hasQueuedMessages?.()) {
                     lastActivityAt = now();
                     return;

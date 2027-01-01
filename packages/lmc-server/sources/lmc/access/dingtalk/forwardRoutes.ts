@@ -6,9 +6,8 @@
  *   - Web bearer token only (`kind === 'web'`); authentication runs before probing bot config
  *     so anonymous callers cannot infer whether the company bot is enabled.
  *   - Origin header must match `deps.origin`.
- *   - Forwarding requires an active company robot plus the caller's active DingTalk binding
- *     and `companyBot` access; when `personalBot` is also active, the caller's own
- *     admin-allowlisted personal-bot groups are offered additionally.
+ *   - Each channel requires its own grant and matching live binding. Only the company robot
+ *     can enumerate colleagues or send direct messages.
  *   - `GET /receipts`, `POST /upload`, and `POST /forward` verify `canReadSession` server-side;
  *     `POST /upload` and `POST /forward` both verify `canReadFile` for every `assetId`.
  *   - `POST /upload` runs full auth, ACL, content-type, concurrency, and declared-size checks
@@ -125,6 +124,9 @@ type UploadedMediaRecord = {
     actorId: string;
     sessionId: string;
     channel: DingtalkForwardChannel;
+    robotCode: string;
+    corpId: string | null;
+    staffId: string | null;
     assetId: string | null;
     mediaId: string;
     msgKind: 'image' | 'file';
@@ -393,7 +395,8 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
 
         const requireWebActor = async (req: FastifyRequest): Promise<{
             actor: DingtalkForwardActor;
-            company: DingtalkForwardChannelRuntime;
+            company: DingtalkForwardChannelRuntime | null;
+            personal: DingtalkForwardChannelRuntime | null;
         }> => {
             // Authenticate BEFORE probing company bot availability so anonymous callers cannot enumerate config.
             const verified = await deps.verifyToken(bearerToken(req));
@@ -404,31 +407,55 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 throw new AccessError(404, 'not_enabled', '钉钉转发尚未启用');
             }
             const company = deps.companyChannel();
-            if (!company) {
-                throw new AccessError(409, 'bot_not_enabled', '企业钉钉机器人尚未启用');
-            }
-            const actor = await deps.loadActor(verified.userId, company.corpId);
+            const actor = await deps.loadActor(verified.userId, null);
             if (!actor || !actor.enabled) {
                 throw new AccessError(401, 'account_unavailable', '账号已停用或登录已失效');
             }
             if (actor.role !== 'admin' && actor.approvalPending) {
                 throw new AccessError(403, 'approval_pending', '账号正在等待管理员审核');
             }
-            return { actor, company };
+            const personal = actor.personalBotAllowed && actor.dingtalkUserId
+                ? await deps.personalChannel?.(actor.id).catch(() => null) : null;
+            const matches = (channel?: DingtalkForwardChannelRuntime | null) =>
+                channel && actor.dingtalkCorpId && channel.corpId === actor.dingtalkCorpId ? channel : null;
+            // A personal app without an explicit corp is scoped to the owner's verified binding.
+            const owned = personal && personal.corpId === '' ? { ...personal, corpId: actor.dingtalkCorpId } : personal;
+            return { actor, company: actor.companyBotAllowed ? matches(company) : null, personal: matches(owned) };
         };
 
-        const assertActorForwardPermitted = (actor: DingtalkForwardActor) => {
+        const requireChannel = (actor: DingtalkForwardActor, kind: DingtalkForwardChannel, channel: DingtalkForwardChannelRuntime | null) => {
             if (!actor.dingtalkUserId) {
                 throw new AccessError(403, 'dingtalk_not_bound', '请先在账号设置中绑定钉钉后再使用转发功能');
             }
-            if (!actor.companyBotAllowed) {
+            if (kind === 'personal' && !actor.personalBotAllowed) {
+                throw new AccessError(403, 'personal_bot_not_allowed', '当前账号未开通个人钉钉机器人权限');
+            }
+            if (kind === 'company' && !actor.companyBotAllowed) {
                 throw new AccessError(403, 'company_bot_not_allowed', '当前账号未开通企业钉钉机器人权限，请联系管理员开启');
             }
+            if (!channel) throw new AccessError(409, 'bot_not_enabled', '当前通道未启用或企业绑定不匹配');
+            if (kind === 'personal' && (!channel.allowGroup || !channel.allowedGroups.length))
+                throw new AccessError(403, 'personal_group_not_allowed', '当前个人机器人没有已授权群聊');
+            return channel;
+        };
+
+        // Large uploads and multi-part messages may outlive a policy or binding change. Validate
+        // after token acquisition, immediately before each external request.
+        const guardedFetch = (req: FastifyRequest, actor: DingtalkForwardActor, kind: DingtalkForwardChannel,
+            expected: DingtalkForwardChannelRuntime, groupId?: string): DingtalkMediaFetchLike => async (url, init) => {
+            const live = await requireWebActor(req);
+            const channel = requireChannel(live.actor, kind, kind === 'company' ? live.company : live.personal);
+            if (live.actor.id !== actor.id || live.actor.dingtalkUserId !== actor.dingtalkUserId
+                || channel.corpId !== expected.corpId || channel.robotCode !== expected.robotCode
+                || (groupId && (!channel.allowGroup || !channel.allowedGroups.some(g => g.conversationId === groupId)))) {
+                throw new AccessError(403, 'forward_access_changed', '钉钉绑定或群授权已变更');
+            }
+            return deps.fetch(url, init);
         };
 
         // 1. Target picker directory (self, bound colleagues, allowlisted groups, recent recipients)
         scope.get('/v1/lmc/dingtalk/forward/targets', async (req) => {
-            const { actor, company } = await requireWebActor(req);
+            const { actor, company, personal } = await requireWebActor(req);
             if (!actor.dingtalkUserId) {
                 return {
                     available: false,
@@ -445,7 +472,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     },
                 };
             }
-            if (!actor.companyBotAllowed) {
+            if (!company && (!personal?.allowGroup || !personal.allowedGroups.length)) {
                 return {
                     available: false,
                     unavailableCode: 'company_bot_not_allowed' as const,
@@ -462,10 +489,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 };
             }
 
-            const [rawColleagues, personal] = await Promise.all([
-                company.corpId ? deps.listColleagues(company.corpId) : Promise.resolve([]),
-                deps.personalChannel ? deps.personalChannel(actor.id).catch(() => null) : Promise.resolve(null),
-            ]);
+            const rawColleagues = company?.corpId ? await deps.listColleagues(company.corpId) : [];
 
             const colleagues = rawColleagues.map((c) => ({
                 kind: 'user' as const,
@@ -490,7 +514,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 isPersonalBot?: boolean;
             }> = [];
             const seenGroups = new Set<string>();
-            if (company.allowGroup) {
+            if (company?.allowGroup) {
                 for (const g of company.allowedGroups) {
                     const key = `company:${g.conversationId}`;
                     if (seenGroups.has(key)) continue;
@@ -549,7 +573,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 .filter((item): item is NonNullable<typeof item> => item !== null);
 
             const selfColleague = colleagueById.get(actor.id);
-            const selfTarget = {
+            const selfTarget = !company ? null : {
                 kind: 'user' as const,
                 id: actor.id,
                 channel: 'company' as const,
@@ -604,8 +628,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 if (typeof declared === 'string' && /^\d+$/.test(declared) && Number(declared) > DINGTALK_UPLOAD_MAX_FILE_BYTES) {
                     throw new AccessError(413, 'file_too_large', '单个文件不能超过 20 MB');
                 }
-                const { actor, company } = await requireWebActor(req);
-                assertActorForwardPermitted(actor);
+                const { actor, company, personal } = await requireWebActor(req);
                 if (!allow(`dt-forward-upload:${actor.id}`, 40)) {
                     throw new AccessError(429, 'rate_limit', '文件上传过于频繁，请稍后重试');
                 }
@@ -616,17 +639,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                 if (query.assetId && !(await deps.canReadFile(actor.id, query.assetId))) {
                     throw new AccessError(404, 'not_found', '文件不存在或无权访问');
                 }
-                let channelRuntime: DingtalkForwardChannelRuntime = company;
-                if (query.channel === 'personal') {
-                    if (!actor.personalBotAllowed || !deps.personalChannel) {
-                        throw new AccessError(403, 'personal_bot_not_allowed', '当前账号未开通个人钉钉机器人权限');
-                    }
-                    const personal = await deps.personalChannel(actor.id).catch(() => null);
-                    if (!personal) {
-                        throw new AccessError(409, 'bot_not_enabled', '个人钉钉机器人尚未启用');
-                    }
-                    channelRuntime = personal;
-                }
+                const channelRuntime = requireChannel(actor, query.channel, query.channel === 'company' ? company : personal);
                 const actorActive = activeUploadsByActor.get(actor.id) ?? 0;
                 if (activeUploads >= UPLOAD_MAX_CONCURRENT || actorActive >= UPLOAD_MAX_CONCURRENT_PER_ACTOR) {
                     throw new AccessError(429, 'upload_busy', '当前附件上传并发较高，请稍后重试');
@@ -648,7 +661,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     throw new AccessError(413, 'file_too_large', '打包后的文件超过 20 MB 钉钉限制');
                 }
                 const uploaded = await uploadDingtalkRobotMedia(
-                    { fetch: deps.fetch, getAppToken: ctx.channelRuntime.getAppToken },
+                    { fetch: guardedFetch(req, ctx.actor, ctx.query.channel, ctx.channelRuntime), getAppToken: ctx.channelRuntime.getAppToken },
                     {
                         type: classified.uploadType,
                         fileName: classified.uploadName,
@@ -667,6 +680,9 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     actorId: ctx.actor.id,
                     sessionId: ctx.query.sessionId,
                     channel: ctx.query.channel,
+                    robotCode: ctx.channelRuntime.robotCode,
+                    corpId: ctx.channelRuntime.corpId,
+                    staffId: ctx.actor.dingtalkUserId,
                     assetId: ctx.query.assetId ?? null,
                     mediaId: uploaded.mediaId,
                     msgKind: classified.msgKind,
@@ -695,9 +711,12 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
 
         // 4. Execute forward to selected colleagues & groups
         scope.post('/v1/lmc/dingtalk/forward', { bodyLimit: 262_144 }, async (req) => {
-            const { actor, company } = await requireWebActor(req);
-            assertActorForwardPermitted(actor);
+            const { actor, company, personal } = await requireWebActor(req);
             const body = parseInput(forwardBodySchema, req.body);
+            for (const rec of body.recipients) {
+                if (rec.kind === 'user' && rec.channel === 'personal') throw new AccessError(400, 'invalid_input', '个人通道仅支持已授权群聊');
+                requireChannel(actor, rec.channel ?? 'company', rec.channel === 'personal' ? personal : company);
+            }
 
             // Reserve idempotency slot SYNCHRONOUSLY before any async checks so concurrent
             // retries with the same requestId share one execution and never double-send.
@@ -754,6 +773,10 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     if (!record || record.expiresAt <= currentNow || record.actorId !== actor.id || record.sessionId !== body.sessionId) {
                         throw new AccessError(400, 'upload_token_invalid', '附件上传凭证已过期或无效，请重新发送');
                     }
+                    const channel = record.channel === 'company' ? company : personal;
+                    if (!channel || channel.robotCode !== record.robotCode || channel.corpId !== record.corpId
+                        || actor.dingtalkUserId !== record.staffId)
+                        throw new AccessError(400, 'upload_token_invalid', '机器人或账号绑定已变更，请重新上传');
                     if (record.assetId && !(await deps.canReadFile(actor.id, record.assetId))) {
                         throw new AccessError(404, 'not_found', '附件访问权限已变更，无法发送');
                     }
@@ -800,15 +823,10 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     throw new AccessError(400, 'invalid_input', '转发内容不能为空');
                 }
 
-                const [colleagues, personal] = await Promise.all([
-                    company.corpId ? deps.listColleagues(company.corpId) : Promise.resolve([]),
-                    needsPersonal && deps.personalChannel && actor.personalBotAllowed
-                        ? deps.personalChannel(actor.id).catch(() => null)
-                        : Promise.resolve(null),
-                ]);
+                const colleagues = needsCompany && company?.corpId ? await deps.listColleagues(company.corpId) : [];
                 const colleagueById = new Map(colleagues.map((c) => [c.accountId, c]));
                 const companyGroupById = new Map(
-                    (company.allowGroup ? company.allowedGroups : []).map((g) => [g.conversationId, g]),
+                    (company?.allowGroup ? company.allowedGroups : []).map((g) => [g.conversationId, g]),
                 );
                 const personalGroupById = new Map(
                     (personal && personal.allowGroup ? personal.allowedGroups : []).map((g) => [g.conversationId, g]),
@@ -853,6 +871,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     const formatted = rec.channel === 'personal' ? personalFormatted! : companyFormatted!;
 
                     if (rec.kind === 'user') {
+                        if (!company) throw new AccessError(403, 'company_bot_not_allowed', '企业机器人不可用');
                         const colleague = colleagueById.get(rec.id);
                         const isSelf = rec.id === actor.id;
                         const staffId = colleague?.dingtalkUserId ?? (isSelf ? actor.dingtalkUserId : null);
@@ -877,7 +896,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                         const deliveredChunks: string[] = [];
                         for (const chunk of formatted.chunks) {
                             const res = await sendProactiveDmMessage(
-                                { fetch: deps.fetch, getAppToken: company.getAppToken },
+                                { fetch: guardedFetch(req, actor, 'company', company), getAppToken: company.getAppToken },
                                 {
                                     robotCode: company.robotCode,
                                     userId: staffId,
@@ -920,7 +939,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                                 continue;
                             }
                             const res = await sendProactiveDmMessage(
-                                { fetch: deps.fetch, getAppToken: company.getAppToken },
+                                { fetch: guardedFetch(req, actor, 'company', company), getAppToken: company.getAppToken },
                                 file.msgKind === 'image'
                                     ? {
                                         robotCode: company.robotCode,
@@ -995,7 +1014,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                     const deliveredChunks: string[] = [];
                     for (const chunk of formatted.chunks) {
                         const res = await sendProactiveGroupMessage(
-                            { fetch: deps.fetch, getAppToken: runtime.getAppToken },
+                            { fetch: guardedFetch(req, actor, rec.channel, runtime, rec.id), getAppToken: runtime.getAppToken },
                             {
                                 robotCode: runtime.robotCode,
                                 openConversationId: allowedGroup.conversationId,
@@ -1034,7 +1053,7 @@ export function registerDingtalkForwardRoutes(app: FastifyInstance, deps: Dingta
                             continue;
                         }
                         const res = await sendProactiveGroupMessage(
-                            { fetch: deps.fetch, getAppToken: runtime.getAppToken },
+                            { fetch: guardedFetch(req, actor, rec.channel, runtime, rec.id), getAppToken: runtime.getAppToken },
                             file.msgKind === 'image'
                                 ? {
                                     robotCode: runtime.robotCode,

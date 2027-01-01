@@ -16,8 +16,44 @@ export const BOARD_LIMIT = 40;
 /** States a task does not come back from: the row can fold away. */
 export const CLOSED_STATES: readonly BoardEntry['state'][] = ['done', 'accepted'];
 
+/** Include reservations whose board projection was delayed or aged out. */
+export function hasUnreviewedChildren(metadata: Metadata | null, specialistLead = false): boolean {
+    const hub = metadata?.orchestration;
+    if (hub?.role !== 'hub') return false;
+    const children = new Set(hub.workers.map(worker => worker.sessionId));
+    const open = (state: string) => state !== 'accepted' && state !== 'rejected';
+    const rows = boardOf(hub);
+    const reservations = Object.values(metadata?.delegationLedger ?? {});
+    // A binding alone has no task to review. Detached specialist workers
+    // retain their ledger and verdict obligations until explicitly reviewed.
+    return rows.some(row => row.counterpart && (specialistLead || children.has(row.counterpart)) && open(row.state))
+        || reservations.some(row => (specialistLead || children.has(row.worker)) && open(row.state));
+}
+
 export function boardOf(orchestration: Orchestration | undefined): BoardEntry[] {
     return orchestration?.board ?? [];
+}
+
+/** Mark a confirmed runner loss without inventing a report or changing the budget.
+ * This is also the final strict-write check for a concurrent report, wake or rebind. */
+export function markLostWorker(meta: Metadata, row: BoardEntry, updatedAt: number): Metadata {
+    const id = row.counterpart;
+    const o = meta.orchestration;
+    const latest = boardOf(o).find(item => item.id === row.id);
+    const record = meta.delegationLedger?.[row.id];
+    if (!id || o?.role !== 'hub' || !o.workers.some(worker => worker.sessionId === id)
+        || latest?.state !== 'dispatched' || latest.counterpart !== id
+        || latest.attempt !== row.attempt || latest.dispatchId !== row.dispatchId
+        || o.spawnRequests?.some(r => r.resumeSessionId === id && ['pending', 'claimed'].includes(r.state))
+        || (record && (record.worker !== id || record.attempt !== row.attempt
+            || record.dispatch !== row.dispatchId || record.state !== 'dispatched'))) return meta;
+    const lost: DelegationRecord | undefined = record ? { ...record, state: 'failed' } : undefined;
+    if (lost) delete lost.quotaReport;
+    return { ...meta,
+        ...(lost ? { delegationLedger: { ...meta.delegationLedger, [row.id]: lost } } : {}),
+        orchestration: { ...o, board: boardOf(o).map(item =>
+            item.id === row.id ? { ...item, updatedAt, state: 'failed' as const } : item) },
+    };
 }
 
 /** Applies one envelope that crossed the wire, in either direction. */

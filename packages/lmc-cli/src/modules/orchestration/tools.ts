@@ -8,11 +8,12 @@ import type { TranscriptEntry } from '@/utils/sessionTranscript';
 import type { TaskMeter } from './meter';
 import { renderTranscript } from '@/utils/sessionTranscript';
 import { taskRunLine, ENVELOPE_LIMITS, formatReportEnvelope, formatReviewEnvelope, formatTaskEnvelope, measureTaskEnvelope, parseEnvelope, type ReportStatus, type ReviewStatus, type TaskEnvelope } from './envelope';
-import { boardUpdate, boardOf } from './board';
+import { boardUpdate, boardOf, markLostWorker } from './board';
+import { reportWaitMs } from './toolSchemas';
 import { relationTo } from './roles';
 import { formatConfigMail, hasConfig, type WorkerConfig } from './workerConfig';
 import { DELEGATION_LEDGER_LIMIT, type DelegationRecord } from 'lmc-wire';
-import { createManagedWorktree, createSandboxedSharedGitExec } from '@/modules/workspace/worktreeTools';
+import { createManagedWorktree, createSandboxedSharedGitExec, rollbackManagedWorktree, type CreateWorktreeResult } from '@/modules/workspace/worktreeTools';
 import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
 import { parseConcurrencyLimitError } from '@/daemon/concurrencyLimits';
 import { isInsideRoot } from '@/daemon/sharedAccountWorkspace';
@@ -81,6 +82,9 @@ export interface SpawnRemoteResult {
 export interface OrchestrationPort {
     selfId: string;
     specialistLead?: boolean;
+    /** Shared sessions resume through the center even on their own device. */
+    sharedRuntime?: boolean;
+    workerPresence?: (id: string) => Promise<'online' | 'offline' | 'unknown'>;
     specialistPermissionMode?: 'default' | 'read-only' | 'yolo';
     metadata: () => Metadata | null;
     updateMetadata: (update: (metadata: Metadata) => Metadata) => Promise<void>;
@@ -228,7 +232,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
     const directory = args.directory?.trim() || port.cwd;
     const agent = args.agent ?? 'claude';
     const title = workerTitle(args.duty, args.name, directory);
-    const machine = args.machine?.trim() || (port.specialistLead ? port.machineId : undefined);
+    const machine = args.machine?.trim() || (port.specialistLead || port.sharedRuntime ? port.machineId : undefined);
     const localAliases = (port.localMachineAliases?.() ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean);
     const isLocal = !machine
         || machine === port.machineId
@@ -316,7 +320,9 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
             if (port.listPeers) {
                 try {
                     allLiveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
-                } catch { /* fallback to standing live set */ }
+                } catch {
+                    return fail('Unable to confirm which workers are online. No wake or replacement was requested.');
+                }
             }
             const dormantCandidates = [...metadata.orchestration.workers]
                 .sort((a, b) => b.boundAt - a.boundAt)
@@ -329,7 +335,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                 );
             const dormant = dormantCandidates[0];
             if (dormant) {
-                if (isLocal && port.resumeLocal) {
+                if (isLocal && !port.sharedRuntime && port.resumeLocal) {
                     const woken = await port.resumeLocal({
                         sessionId: dormant.sessionId,
                         model: args.model,
@@ -339,12 +345,15 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                     });
                     if (woken.success) {
                         const sid = woken.sessionId ?? dormant.sessionId;
-                        await port.updateMetadata((m) => {
-                            const hub = becomeHub(m);
-                            const o = hub.orchestration!;
-                            if (o.role !== 'hub') return hub;
+                        if (sid !== dormant.sessionId || !await confirmOnline(port, sid)) {
+                            return fail('Worker resume was not confirmed online. Preserve the existing session and retry after it reconnects.');
+                        }
+                        const updated = await port.updateMetadata((m) => {
+                            const o = m.orchestration;
+                            if (o?.role !== 'hub' || !o.workers.some(worker =>
+                                worker.sessionId === sid && worker.boundAt === dormant.boundAt)) throw new Error('Worker binding changed.');
                             return {
-                                ...hub,
+                                ...m,
                                 orchestration: {
                                     ...o,
                                     workers: o.workers.map((w) => w.sessionId === sid
@@ -352,14 +361,16 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                                         : w),
                                 },
                             };
-                        }).catch(() => undefined);
-                        return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} (${dormant.title ?? title}, ${agent} · ${args.model}) — native context preserved. Give it a moment to reconnect, then dispatch with assign_task.`);
+                        }).then(() => true, () => false);
+                        if (!updated) return fail('The worker resumed but its binding update failed. No configuration was sent.');
+                        return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} (${dormant.title ?? title}, ${agent} · ${args.model}) — confirmed online. Dispatch with assign_task.`);
                     }
                     // Resume failed (e.g. session no longer tracked locally) — fall through seamlessly to fresh spawn.
-                } else if (!isLocal) {
+                } else if (!isLocal || port.sharedRuntime) {
                     if (port.spawnRemote) {
                         const woken = await port.spawnRemote({
-                            machine: machine!,
+                            machine: isLocal ? port.machineId : machine!,
+                            ...(isLocal ? { resumeOnly: true } : {}),
                             directory: dormant.directory ?? directory,
                             agent,
                             model: args.model!,
@@ -372,12 +383,22 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                         });
                         if (woken.success && woken.sessionId) {
                             const sid = woken.sessionId;
+                            const resumedOriginal = sid === dormant.sessionId && (isLocal ? woken.resumed === true : woken.resumed !== false);
+                            const freshReplacement = !isLocal && sid !== dormant.sessionId && woken.resumed === false;
+                            if (!resumedOriginal && !freshReplacement) {
+                                return fail('Worker resume identity was not confirmed. Preserve the existing session and check its binding.');
+                            }
                             const resolvedMachineId = woken.machineId ?? dormant.machine ?? machine!;
                             const resolvedMachineName = woken.machineName ?? dormant.machineName ?? (woken.machineId ? machine : undefined);
                             const effectiveDir = woken.directory ?? dormant.directory ?? directory;
                             const machineLabel = resolvedMachineName || resolvedMachineId;
-                            if (woken.resumed !== false && sid === dormant.sessionId) {
-                                await port.updateMetadata((m) => {
+                            if (resumedOriginal) {
+                                if (!await confirmOnline(port, sid)) {
+                                    return fail('Worker resume was not confirmed online. Preserve the existing session and retry after it reconnects.');
+                                }
+                                const updated = await port.updateMetadata((m) => {
+                                    if (m.orchestration?.role !== 'hub' || !m.orchestration.workers.some(worker =>
+                                        worker.sessionId === sid && worker.boundAt === dormant.boundAt)) throw new Error('Worker binding changed.');
                                     const hub = becomeHub(m);
                                     const o = hub.orchestration!;
                                     if (o.role !== 'hub') return hub;
@@ -400,8 +421,9 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                                                 : w),
                                         },
                                     };
-                                }).catch(() => undefined);
-                                return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} on machine "${machineLabel}" (${dormant.title ?? title}, ${agent} · ${args.model}) — native context preserved. Give it a moment to reconnect, then dispatch with assign_task.`);
+                                }).then(() => true, () => false);
+                                if (!updated) return fail('The worker resumed but its binding update failed. No configuration was sent.');
+                                return ok(`Woke and reused archived 【${cleanDuty}】 worker ${sid} on machine "${machineLabel}" (${dormant.title ?? title}, ${agent} · ${args.model}) — confirmed online. Dispatch with assign_task.`);
                             }
                             const boundAt = port.now?.() ?? Date.now();
                             try {
@@ -447,6 +469,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                             return fail(`Could not wake or start worker on machine "${machine}": ${woken.error ?? 'the remote daemon gave no session id'}.`);
                         }
                     }
+                    if (isLocal) return fail('Shared worker wake requires an upgraded center. No replacement was started.');
                     const wakeRequest: SpawnRequest = {
                         id: randomUUID().slice(0, 8), machine: machine!, directory, agent, model: args.model, effort: args.effort, permissionMode: args.permission_mode,
                         title: dormant.title ?? title,
@@ -473,7 +496,8 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         }
         let targetDirectory = directory;
         let worktreeNote = '';
-        let createdWorktree: { worktreePath: string; branch: string; branchCreated: boolean } | null = null;
+        let createdWorktree: CreateWorktreeResult | null = null;
+        const gitExec = isShared ? createSandboxedSharedGitExec(process.env) : undefined;
         if (args.isolation === 'worktree') {
             try {
                 const wt = await createManagedWorktree({
@@ -481,22 +505,22 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
                     name: args.name || args.duty,
                     branch: args.worktree_branch,
                     confinedRoot: port.confinedRoot,
-                    ...(isShared ? { gitExec: createSandboxedSharedGitExec(process.env) } : {}),
+                    launchId: randomUUID(), gitExec,
                 });
                 targetDirectory = wt.worktreePath;
-                createdWorktree = { worktreePath: wt.worktreePath, branch: wt.branch, branchCreated: wt.branchCreated };
+                createdWorktree = wt;
                 worktreeNote = ` [isolated worktree branch ${wt.branch} @ ${wt.headSha}${formatWorktreeSetupSummary(wt.setup)}]`;
             } catch (error) {
                 return fail(`Could not create isolated worktree from ${directory}: ${error instanceof Error ? error.message : String(error)}`);
             }
         }
-        const result = await port.spawnLocal({ directory: targetDirectory, agent, modelMode: args.model, effortLevel: args.effort, permissionMode: args.permission_mode, hubSessionId: port.selfId, title });
+        const result = await port.spawnLocal({ directory: targetDirectory, agent, modelMode: args.model, effortLevel: args.effort, permissionMode: args.permission_mode, hubSessionId: port.selfId, title }).catch((error): SpawnRemoteResult => ({
+            success: false, error: error instanceof Error ? error.message : String(error),
+        }));
         if (!result.success || !result.sessionId) {
             if (createdWorktree) {
-                await sh('git', ['worktree', 'remove', '--force', createdWorktree.worktreePath], directory, 30_000, { sharedConfined: isShared }).catch(() => undefined);
-                if (createdWorktree.branchCreated) {
-                    await sh('git', ['branch', '-D', createdWorktree.branch], directory, 15_000, { sharedConfined: isShared }).catch(() => undefined);
-                }
+                try { await rollbackManagedWorktree(createdWorktree, gitExec); }
+                catch { return fail('Worker launch and worktree rollback failed. Inspect the launch branch before retrying.'); }
             }
             const limitHit = parseConcurrencyLimitError(result.error);
             if (limitHit) {
@@ -538,6 +562,10 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
         }); } catch {
             return fail(`Worker ${sessionId} was started, but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
         }
+        if (port.sharedRuntime && !await confirmOnline(port, sessionId)) {
+            return fail(`Shared worker ${sessionId} is bound but not confirmed online. No configuration was sent. Reuse this session when it reconnects.`);
+        }
+        if (relationTo(port.metadata()?.orchestration, sessionId) !== 'worker') return fail('The new worker binding was lost. No configuration was sent.');
         const configured = await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
         if (!configured.ok) return fail(`Worker ${sessionId} is bound, but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
         return ok(`Worker ${sessionId} started on this machine as ${title} (${agent}${args.model ? ` · ${args.model}` : ''}) in ${targetDirectory}${worktreeNote}, and bound to you. Give it a moment to come up, then dispatch with assign_task.`);
@@ -600,6 +628,7 @@ export async function spawnWorker(port: OrchestrationPort, args: SpawnWorkerArgs
             } catch {
                 return fail(`Worker ${sessionId} was started on machine "${machineLabel}", but its hub binding was not confirmed. No default permission grant was sent. Preserve this SID; do not repeat spawn_worker to recover the binding.`);
             }
+            if (relationTo(port.metadata()?.orchestration, sessionId) !== 'worker') return fail('The remote worker binding was lost. No configuration was sent.');
             const configured = port.specialistLead ? { ok: true } : await port.sendMail(sessionId, formatConfigMail(sessionId, { workerDefault: true }));
             if (!configured.ok) {
                 return fail(`Worker ${sessionId} is bound on machine "${machineLabel}", but its default permission notice was not delivered. Reuse this SID with assign_task; do not spawn a replacement.`);
@@ -645,6 +674,24 @@ export function nextAttempt(existing: BoardEntry | undefined): number {
     return existing.state === 'rejected' || existing.state === 'failed' || existing.state === 'blocked' ? existing.attempt + 1 : existing.attempt;
 }
 
+async function confirmOnline(port: OrchestrationPort, sessionId: string): Promise<boolean> {
+    if (!port.workerPresence) return false;
+    const pause = port.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+    const deadline = Date.now() + 15_000;
+    for (let i = 0; i <= 10 && Date.now() < deadline; i++) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const status = await Promise.race([
+                port.workerPresence(sessionId).catch(() => 'unknown'),
+                new Promise<string>(resolve => { timer = setTimeout(() => resolve('unknown'), deadline - Date.now()); }),
+            ]);
+            if (status === 'online' && Date.now() < deadline) return true;
+        } finally { clearTimeout(timer); }
+        if (i < 10 && Date.now() < deadline) await pause(Math.min(1_500, deadline - Date.now()));
+    }
+    return false;
+}
+
 export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs): Promise<ToolResult> {
     let reason = '';
     const run = taskRunLine(args, port.specialistLead, error => { reason = error; return null; });
@@ -685,6 +732,14 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     const measured = measureTaskEnvelope({ id: task.id, attempt: task.attempt, fields: { ...task.fields, budget: previewBudget } });
     if (measured.exceeds) {
         return fail(`Task envelope exceeds size limit (${measured.chars}/${ENVELOPE_LIMITS.taskTotal} chars, ${measured.utf8Bytes}/${ENVELOPE_LIMITS.taskMaxUtf8Bytes} UTF-8 bytes). Shorten goal/acceptance or write the detailed spec to a workspace file and reference its path instead of risking truncation.`);
+    }
+    // The board's scope and the receiver's run directives are bounded independently
+    // of the full task body. Rework must not silently shorten a corrected contract.
+    for (const field of ['scope', 'run', 'goal', 'acceptance', 'deliver', 'constraints'] as const) {
+        if (attempt === 1 && field !== 'scope' && field !== 'run') continue;
+        if ((task.fields[field]?.trim().length ?? 0) > ENVELOPE_LIMITS.field) {
+            return fail(field + ' exceeds ' + ENVELOPE_LIMITS.field + ' characters. Reference a workspace file before dispatch.');
+        }
     }
     // Persist the reservation before wake/mail. Strict CAS re-runs these checks on
     // the latest metadata; if waking an offline worker or sending mail fails, roll back
@@ -732,7 +787,8 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
         await port.updateMetadata((m) => {
             const ledger = { ...(m.delegationLedger ?? {}) };
             const cur = ledger[args.id] as DelegationRecord | undefined;
-            if (!cur || cur.dispatch !== task.fields.dispatch) return m;
+            if (!cur || cur.dispatch !== task.fields.dispatch || cur.worker !== args.sessionId
+                || cur.attempt !== attempt || cur.state !== 'dispatched') return m;
             if (prevLedgerEntry) ledger[args.id] = prevLedgerEntry;
             else delete ledger[args.id];
             return { ...m, delegationLedger: ledger };
@@ -743,12 +799,21 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
     // wake it BEFORE sending mail and fail loudly (rolling back the ledger) if auto-wake fails,
     // so task mail NEVER strands in a dead mailbox leaving the hub waiting forever.
     let wakeNote = '';
+    if (port.sharedRuntime && !port.specialistLead && !port.listPeers) {
+        await rollbackLedgerReservation();
+        return fail('Shared worker presence is unavailable. No task was sent.');
+    }
+    if (port.specialistLead && port.workerPresence && !await confirmOnline(port, args.sessionId)) {
+        await rollbackLedgerReservation();
+        return fail('Specialist worker has not connected. No task was sent. Retry this binding after it is online.');
+    }
     if (port.listPeers && !port.specialistLead) {
         let liveIds: Set<string> | null = null;
         try {
             liveIds = new Set((await port.listPeers()).map((p) => p.sessionId));
         } catch {
-            wakeNote = ' (Note: could not verify peer liveness during dispatch.)';
+            await rollbackLedgerReservation();
+            return fail('Unable to verify worker presence. No task was sent.');
         }
         if (liveIds && !liveIds.has(args.sessionId)) {
             const latestMeta = port.metadata();
@@ -760,7 +825,18 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                 || workerMachine === port.machineId
                 || workerMachine.toLowerCase() === port.machineName().toLowerCase()
                 || (port.localMachineAliases?.().some((a) => a.trim().toLowerCase() === workerMachine.toLowerCase()) ?? false);
-            if (workerIsLocal) {
+            if (workerIsLocal && port.sharedRuntime) {
+                const woken = await port.spawnRemote?.({
+                    machine: port.machineId, directory: binding?.directory || port.cwd, agent: binding?.agent ?? 'claude',
+                    model: args.model!, effort: args.effort!, permissionMode: args.permission_mode,
+                    hubSessionId: port.selfId, title: binding?.title || 'worker', resumeSessionId: args.sessionId, resumeOnly: true,
+                }).catch(() => undefined);
+                if (!woken?.success || !woken.resumed || woken.sessionId !== args.sessionId) {
+                    await rollbackLedgerReservation();
+                    return fail('Shared worker auto-wake failed or was not confirmed online. No task was sent.');
+                }
+                wakeNote = ' (Shared worker automatically woken and confirmed online.)';
+            } else if (workerIsLocal) {
                 if (!port.resumeLocal) {
                     await rollbackLedgerReservation();
                     return fail(`Worker ${args.sessionId} is offline/archived and local auto-wake is unavailable. No task was sent and the delegation ledger was rolled back; spawn a replacement worker or take over DIRECT.`);
@@ -775,7 +851,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                     success: false as const,
                     error: err instanceof Error ? err.message : String(err),
                 }));
-                if (!woken.success) {
+                if (!woken.success || (woken.sessionId && woken.sessionId !== args.sessionId)) {
                     await rollbackLedgerReservation();
                     return fail(`Worker ${args.sessionId} is offline/archived and auto-wake failed (${woken.error ?? 'resume refused'}). No task was sent and the delegation ledger was rolled back; spawn a replacement worker or take over DIRECT.`);
                 }
@@ -798,7 +874,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                         success: false,
                         error: err instanceof Error ? err.message : String(err),
                     }));
-                    if (woken.success) {
+                    if (woken.success && woken.sessionId === args.sessionId && woken.resumed !== false) {
                         handledDirectWake = true;
                         wakeNote = ` (Worker ${args.sessionId} on "${woken.machineName ?? binding?.machineName ?? workerMachine}" had auto-archived and was automatically woken directly to pick up this task.)`;
                     } else if (!woken.fallbackToAppRelay) {
@@ -816,7 +892,7 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                         )
                         : undefined;
                     if (existingWake) {
-                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" already has wake request ${existingWake.id} in flight and will pick up this task once online.)`;
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" confirmed online after wake request ${existingWake.id}.)`;
                     } else {
                         const wakeRequest: SpawnRequest = {
                             id: randomUUID().slice(0, 8),
@@ -831,20 +907,46 @@ export async function assignTask(port: OrchestrationPort, args: AssignTaskArgs):
                             requestedAt: nowMs,
                             state: 'pending',
                         };
-                        await port.updateMetadata((m) => {
-                            if (m.orchestration?.role !== 'hub') return m;
+                        const saved = await port.updateMetadata((m) => {
+                            if (m.orchestration?.role !== 'hub' || relationTo(m.orchestration, args.sessionId) !== 'worker') throw new Error('Binding changed');
                             const rest = (m.orchestration.spawnRequests ?? [])
                                 .filter((r) => r.state === 'pending' || r.state === 'claimed' || (r.requestedAt > wakeRequest.requestedAt - 24 * 3600_000))
                                 .slice(-19);
                             return { ...m, orchestration: { ...m.orchestration, spawnRequests: [...rest, wakeRequest] } };
-                        }).catch(() => undefined);
-                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" had auto-archived; auto-wake request ${wakeRequest.id} was queued so it will resume and pick up this task automatically.)`;
+                        }).then(() => true, () => false);
+                        const current = port.metadata()?.orchestration;
+                        if (!saved || current?.role !== 'hub' || !current.spawnRequests?.some(request =>
+                            request.id === wakeRequest.id && request.resumeSessionId === args.sessionId)) {
+                            await rollbackLedgerReservation();
+                            return fail('Remote wake request was not persisted. No task was sent.');
+                        }
+                        wakeNote = ` (Worker ${args.sessionId} on "${workerMachine}" confirmed online after auto-wake request ${wakeRequest.id}.)`;
                     }
                 }
+            }
+            // A successful resume RPC (or persisted relay request) only
+            // acknowledges the wake. Wait for the original session itself.
+            if (!await confirmOnline(port, args.sessionId)) {
+                await rollbackLedgerReservation();
+                return fail(`Worker ${args.sessionId} auto-wake was not confirmed online. No task was sent. Retry this binding after it reconnects.`);
+            }
+            const hub = port.metadata()?.orchestration;
+            if (!binding || hub?.role !== 'hub' || !hub.workers.some(worker =>
+                worker.sessionId === args.sessionId && worker.boundAt === binding.boundAt)) {
+                await rollbackLedgerReservation();
+                return fail('Worker binding changed during wake. No task was sent.');
             }
         }
     }
 
+    const latest = port.metadata();
+    const confirmed = latest?.delegationLedger?.[args.id];
+    if (!confirmed || confirmed.worker !== args.sessionId || confirmed.dispatch !== task.fields.dispatch
+        || confirmed.attempt !== attempt || relationTo(latest?.orchestration, args.sessionId) !== 'worker'
+        || !matchesLaunch(latest) || (port.now?.() ?? Date.now()) >= confirmed.deadline) {
+        await rollbackLedgerReservation();
+        return fail('Worker binding, reservation or deadline changed before delivery. No task was sent.');
+    }
     task.fields.budget = `${args.budget_minutes! * 60000} ms total; deadline=${reservation.deadline}; one return maximum; report once at a safe boundary, never kill active work.`;
     const text = formatTaskEnvelope(task);
     const sent = await port.sendMail(args.sessionId, text);
@@ -880,15 +982,38 @@ function extractReportFromTranscript(entries: TranscriptEntry[], id: string, att
     return null;
 }
 
+// Older centers may take a 30s heartbeat threshold plus a 5s batch to
+// reflect a quick restart. Only count offline observations after that window.
+const DISPATCH_PRESENCE_GRACE_MS = 45_000;
+
 export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs = {}): Promise<ToolResult> {
     const initial = port.metadata();
     if (initial?.orchestration?.role === 'worker') return fail('Workers cannot await worker reports; only a hub awaits worker reports.');
     const taskId = args.id?.trim() || undefined;
     if (taskId && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(taskId)) return fail('Invalid task id.');
-    const timeoutSec = Math.min(600, Math.max(1, Math.trunc(args.timeout_seconds ?? 120)));
-    const timeoutMs = timeoutSec * 1000;
-    const sleep = port.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-    let elapsed = 0;
+    const timeoutMs = reportWaitMs(args.timeout_seconds);
+    const timeoutSec = timeoutMs / 1000;
+    const started = Date.now();
+    let slept = 0;
+    const remaining = () => Math.max(0, timeoutMs - Math.max(slept, Date.now() - started));
+    const bounded = async <T>(run: () => Promise<T>, fallback: T): Promise<T> => {
+        const ms = remaining();
+        if (!ms) return fallback;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([run(), new Promise<T>(resolve => {
+                timer = setTimeout(() => resolve(fallback), ms);
+            })]);
+        } finally { clearTimeout(timer); }
+    };
+    const pause = async (ms: number) => {
+        if (port.sleep) await bounded(() => port.sleep!(ms), undefined);
+        else await new Promise<void>(resolve => setTimeout(resolve, ms));
+        slept += ms;
+    };
+    const poll = async () => {
+        if (port.pollMail) await bounded(() => port.pollMail!().catch(() => undefined), undefined);
+    };
 
     const inspect = () => {
         const board = boardOf(port.metadata()?.orchestration);
@@ -909,8 +1034,9 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
         let beforeSeq: number | undefined;
         // Page back across up to 500 transcript entries so heavy tool-call turns never lose a worker report.
         for (let pageIdx = 0; pageIdx < 5; pageIdx++) {
-            const page = await port.transcript(beforeSeq !== undefined ? { limit: 100, beforeSeq } : { limit: 100 })
-                .catch(() => ({ entries: [] as TranscriptEntry[], hasMore: false }));
+            const page = await bounded(() => port.transcript(beforeSeq !== undefined ? { limit: 100, beforeSeq } : { limit: 100 })
+                .catch(() => null), null);
+            if (!page || !remaining()) break;
             const hit = extractReportFromTranscript(page.entries, id, attempt, dispatchId);
             if (hit) return hit;
             if (!page.hasMore || page.entries.length === 0) break;
@@ -922,6 +1048,7 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
     };
 
     const tryReadReportBody = async (entry: BoardEntry): Promise<string | null> => {
+        if (!remaining()) return null;
         // 1. Prefer popping the lossless full body directly from MessageQueue2 (marks consumed ONLY if present).
         const popped = port.takeQueuedReportBody?.(entry.id, entry.attempt, entry.dispatchId);
         if (typeof popped === 'string' && popped.trim().length > 0) return popped;
@@ -938,21 +1065,21 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
         // First attempt (handles both live queue pop and already-persisted transcript).
         let raw = await tryReadReportBody(entry);
         // Back-compat: if a test/caller only wired `consumeQueuedReport` returning a string body directly.
-        if (!raw && !port.takeQueuedReportBody && port.consumeQueuedReport) {
+        if (!raw && remaining() && !port.takeQueuedReportBody && port.consumeQueuedReport) {
             const legacyBody = port.consumeQueuedReport(entry.id, entry.attempt, entry.dispatchId);
             if (typeof legacyBody === 'string' && legacyBody.trim().length > 0) raw = legacyBody;
         }
         // If board metadata updated ahead of the agent-mail body, poll briefly before giving up
         // (WITHOUT marking consumed so a late-arriving mail can still deliver the report cleanly).
         if (!raw && port.pollMail) {
-            const graceMs = Math.min(Math.max(timeoutMs - elapsed, 0), 6000);
+            const graceMs = Math.min(remaining(), 6000);
             let waited = 0;
-            while (!raw && waited < graceMs) {
-                const step = Math.min(500, graceMs - waited);
-                await sleep(step);
+            while (!raw && waited < graceMs && remaining()) {
+                const step = Math.min(500, graceMs - waited, remaining());
+                await pause(step);
                 waited += step;
-                await port.pollMail();
-                raw = await tryReadReportBody(entry);
+                await poll();
+                if (remaining()) raw = await tryReadReportBody(entry);
             }
         }
         if (!raw) {
@@ -968,18 +1095,54 @@ export async function awaitReport(port: OrchestrationPort, args: AwaitReportArgs
     if (first.kind === 'settled') return ok(`Task ${first.entry.id} attempt ${first.entry.attempt} was already reviewed (${first.entry.state}).`);
     if (first.kind === 'idle') return ok('No dispatched tasks are awaiting a report on the board.');
 
+    const offline = new Set<string>();
+    let nextProbe = 0;
     while (true) {
-        await port.pollMail?.();
+        await poll();
         const afterPoll = inspect();
         if (afterPoll.kind === 'ready') return finishReady(afterPoll.entry);
         if (afterPoll.kind === 'settled') return ok(`Task ${afterPoll.entry.id} attempt ${afterPoll.entry.attempt} was already reviewed (${afterPoll.entry.state}).`);
         if (afterPoll.kind === 'idle' || afterPoll.kind === 'missing') return ok('No dispatched tasks remain in flight on the board.');
-        if (elapsed >= timeoutMs) {
+        // A directory miss or a network error is inconclusive. Only consecutive
+        // explicit inactive observations, with another mail poll between, can
+        // establish a lost runner. Never consume or invent a worker report.
+        if (port.workerPresence && remaining() && timeoutMs - remaining() >= nextProbe) {
+            nextProbe = timeoutMs - remaining() + 5_000;
+            const hub = port.metadata()?.orchestration;
+            const pending = hub?.role === 'hub' ? hub.spawnRequests ?? [] : [];
+            const rows = boardOf(hub).filter(e => afterPoll.waiting.includes(e.id) && e.counterpart);
+            for (const row of rows) {
+                const id = row.counterpart!;
+                const key = JSON.stringify([id, row.id, row.attempt, row.dispatchId, row.updatedAt]);
+                if ((port.now?.() ?? Date.now()) - row.updatedAt < DISPATCH_PRESENCE_GRACE_MS
+                    || pending.some(r => r.resumeSessionId === id && (r.state === 'pending' || r.state === 'claimed'))) {
+                    offline.delete(key);
+                    continue;
+                }
+                const presence = await bounded(() => port.workerPresence!(id).catch(() => 'unknown' as const), 'unknown');
+                if (presence !== 'offline') { offline.delete(key); continue; }
+                const current = entryOf(port.metadata(), row.id);
+                if (offline.has(key) && current?.state === 'dispatched' && current.attempt === row.attempt
+                    && current.counterpart === id && current.dispatchId === row.dispatchId) {
+                    // This is the hub's observation, not a report from the worker. Keep the
+                    // original attempt, owner and deadline, and allow a subsequent human verdict.
+                    const saved = await bounded(async () => {
+                        await port.updateMetadata(meta => remaining() && entryOf(meta, row.id)?.updatedAt === row.updatedAt
+                            ? markLostWorker(meta, row, port.now?.() ?? Date.now()) : meta);
+                        return true;
+                    }, false).catch(() => false);
+                    const latest = entryOf(port.metadata(), row.id);
+                    if (!saved) return fail('Offline check could not confirm the board update before the deadline. Check the board.');
+                    if (latest?.state !== 'failed' || latest.attempt !== row.attempt || latest.dispatchId !== row.dispatchId) continue;
+                    return fail(`Worker ${id} went offline without a report for ${row.id} attempt ${row.attempt}. The hub recorded failed. Use review_report to close the attempt.`);
+                }
+                offline.add(key);
+            }
+        }
+        if (!remaining()) {
             return ok(`Still waiting after ${timeoutSec}s: ${afterPoll.waiting.join(', ')} remain dispatched. End your turn to wake automatically when [from your worker …] mail arrives, or call await_report again if you must stay in this turn.`);
         }
-        const step = Math.min(2000, timeoutMs - elapsed);
-        await sleep(step);
-        elapsed += step;
+        await pause(Math.min(2000, remaining()));
     }
 }
 
@@ -1162,7 +1325,7 @@ const sh = async (
     }
 
     return await new Promise((resolveRun) => {
-        execFile(execCmd, execArgs, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: execEnv }, (error, stdout, stderr) => {
+        execFile(execCmd, execArgs, { cwd, windowsVerbatimArguments: process.platform === 'win32' && execCmd === (process.env.ComSpec || 'cmd.exe'), timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: execEnv }, (error, stdout, stderr) => {
             const errCode = error ? (error as NodeJS.ErrnoException & { code?: number | string }).code : undefined;
             const numericCode = typeof errCode === 'number' ? errCode : undefined;
             // A spawn-level failure (bad binary, EACCES, killed by timeout/signal)
@@ -1177,6 +1340,12 @@ const tail = (text: string, lines = 40, chars = 2500) => text.trim().split('\n')
 
 async function isGitRepo(cwd: string, sharedConfined = false): Promise<boolean> {
     return (await sh('git', ['rev-parse', '--is-inside-work-tree'], cwd, 15_000, { sharedConfined })).code === 0;
+}
+
+export function reviewShell(command: string, platform = process.platform) {
+    return platform === 'win32'
+        ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', '"' + command + '"'] }
+        : { file: '/bin/sh', args: ['-lc', command] };
 }
 
 export interface ReviewChecks {
@@ -1267,7 +1436,8 @@ export async function runReviewChecks(
         }
         if (!skipRuns) {
             for (const command of args.run ?? []) {
-                const result = await sh('/bin/sh', ['-lc', command], workDir, 600_000, shOpts);
+                const shell = reviewShell(command);
+                const result = await sh(shell.file, shell.args, workDir, 600_000, shOpts);
                 checks.runs.push({ command, code: result.code, tail: tail(result.out, 3, 400), spawnFailed: result.spawnFailed });
                 if (result.spawnFailed) checks.unverifiable.push(`could not execute: ${command}`);
             }

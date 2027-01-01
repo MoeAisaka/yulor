@@ -30,35 +30,43 @@ export function createSessionDisconnectGraceTracker(deps: SessionDisconnectGrace
     function schedule(userId: string, sessionId: string, onExpired?: () => Promise<unknown>): void {
         cancel(sessionId);
         const token = Symbol(sessionId);
-        const timer = setTimeout(() => {
-            void (async () => {
-                if (pending.get(sessionId)?.token !== token) return;
-                let stillAlive: boolean;
-                try {
-                    stillAlive = await deps.hasLiveRunnerSocket(userId, sessionId);
-                } catch (error) {
-                    if (pending.get(sessionId)?.token === token) {
-                        pending.delete(sessionId);
-                    }
-                    deps.onError?.(sessionId, error);
+        let failures = 0;
+        let inactive = false;
+        let retired = !onExpired;
+        const current = () => pending.get(sessionId)?.token === token;
+        const arm = (delay: number) => {
+            const timer = setTimeout(() => { void inspect(); }, delay);
+            (timer as NodeJS.Timeout).unref?.();
+            pending.set(sessionId, { timer, token });
+        };
+        const inspect = async () => {
+            try {
+                if (!current()) return;
+                const alive = await deps.hasLiveRunnerSocket(userId, sessionId);
+                if (!current()) return;
+                if (alive) {
+                    pending.delete(sessionId);
                     return;
                 }
-                // Re-check token after async socket inspection: a runner may have reconnected in the meantime.
-                if (pending.get(sessionId)?.token !== token) return;
-                pending.delete(sessionId);
-                if (stillAlive) return;
-                try {
-                    // Only confirmed disconnects may retire a reserved worker slot.
-                    await Promise.all([deps.markSessionInactive(userId, sessionId), onExpired?.()]);
-                } catch (error) {
-                    deps.onError?.(sessionId, error);
+                if (!inactive) {
+                    await deps.markSessionInactive(userId, sessionId);
+                    inactive = true;
                 }
-            })();
-        }, graceMs);
-        if (typeof (timer as NodeJS.Timeout).unref === 'function') {
-            (timer as NodeJS.Timeout).unref();
-        }
-        pending.set(sessionId, { timer, token });
+                if (!current()) return;
+                if (!retired) {
+                    await onExpired?.();
+                    retired = true;
+                }
+                if (current()) pending.delete(sessionId);
+            } catch (error) {
+                // A failed inspection is neither liveness nor death. Every retry
+                // checks sockets again, and reconnect/shutdown cancels the generation.
+                if (!current()) return;
+                arm(Math.min(60_000, 5_000 * 2 ** Math.min(failures++, 4)));
+                deps.onError?.(sessionId, error);
+            }
+        };
+        arm(graceMs);
     }
 
     function clearAll(): void {

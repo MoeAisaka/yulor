@@ -57,6 +57,8 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
     const bootDeliveredIds = new Set<string>();
     let explicitReportInTurn = false;
     let activeTurnTask: ActiveTaskTarget | null = null;
+    const queuedTargets = new Set<string>();
+    const identity = (task: ActiveTaskTarget) => JSON.stringify([task.id, task.attempt, task.dispatchId]);
     let observedNonTaskTurn = false;
 
     return {
@@ -68,8 +70,13 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
             if (!task.id) return;
             bootDeliveredIds.add(task.id);
             if (bootDeliveredIds.size > 128) bootDeliveredIds.delete(bootDeliveredIds.values().next().value!);
-            activeTurnTask = task;
-            observedNonTaskTurn = false;
+            // Delivery may be for a queued turn. Only the executing prompt can
+            // replace an observed target, even if the board already changed.
+            if (!activeTurnTask && !observedNonTaskTurn) activeTurnTask = task;
+            else if (!activeTurnTask || identity(task) !== identity(activeTurnTask)) {
+                queuedTargets.add(identity(task));
+                if (queuedTargets.size > 128) queuedTargets.delete(queuedTargets.values().next().value!);
+            }
         },
         /**
          * Called at the start of each worker turn with the prompt text about to execute.
@@ -82,6 +89,7 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
             if (parsed) {
                 bootDeliveredIds.add(parsed.id);
                 if (bootDeliveredIds.size > 128) bootDeliveredIds.delete(bootDeliveredIds.values().next().value!);
+                queuedTargets.delete(identity(parsed));
                 activeTurnTask = parsed;
                 observedNonTaskTurn = false;
             } else {
@@ -111,7 +119,8 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
                 bootDeliveredIds,
             });
             if (!target) return false;
-            if (port.hasPendingMessages?.()) return false;
+            if (port.hasPendingMessages?.() && (!activeTurnTask || !boardOf(orchestration).some(row =>
+                row.state === 'dispatched' && queuedTargets.has(identity(row))))) return false;
             if (port.hasActiveScheduledTask) {
                 try {
                     if (await port.hasActiveScheduledTask()) return false;
@@ -138,8 +147,11 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
             }
             const delivery = (async () => {
                 // Re-check latest board state in case report_task landed concurrently.
-                const latestOpen = boardOf(port.metadata()?.orchestration).find(
-                    (row) => row.id === entry.id && row.attempt === entry.attempt && row.state === 'dispatched',
+                const current = port.metadata()?.orchestration;
+                if (current?.role !== 'worker' || current.hub.sessionId !== hubId
+                    || current.hub.boundAt !== orchestration.hub.boundAt || explicitReportInTurn) return;
+                const latestOpen = boardOf(current).find(
+                    (row) => row.id === entry.id && row.attempt === entry.attempt && row.dispatchId === entry.dispatchId && row.state === 'dispatched',
                 );
                 if (!latestOpen) return;
                 const digest = createHash('sha256')
@@ -164,7 +176,11 @@ export function createWorkerUnreportedTurnGuard(port: WorkerUnreportedTurnPort) 
                 forwardedAny = true;
                 const update = boardUpdate(text, hubId, port.now?.() ?? Date.now());
                 if (update) {
-                    await port.updateMetadata(update).catch(() => undefined);
+                    await port.updateMetadata(m => {
+                        const o = m.orchestration;
+                        return o?.role === 'worker' && o.hub.sessionId === hubId && o.hub.boundAt === orchestration.hub.boundAt
+                            && selectActiveDispatchedTask(boardOf(o), { activeTask: entry }) ? update(m) : m;
+                    }).catch(() => undefined);
                 }
                 port.onReportDone?.(entry.id);
                 port.notifySession?.(

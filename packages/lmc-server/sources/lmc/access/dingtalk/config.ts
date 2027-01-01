@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -53,6 +53,10 @@ export function cleanBotGroupName(raw: unknown): string | null {
     return out.trim() || null;
 }
 
+const GroupDepartments = z.record(z.string().regex(BOT_GROUP_ID_RE).refine(id => !FORBIDDEN_GROUP_NAME_KEYS.has(id)),
+    z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).refine(id => id !== '1'))
+    .refine(map => Object.keys(map).length <= BOT_MAX_ALLOWED_GROUPS);
+
 const StoredGroupNamesSchema = z.record(
     z.string().regex(BOT_GROUP_ID_RE),
     z.string().min(1).max(BOT_GROUP_NAME_MAX),
@@ -96,6 +100,7 @@ const StoredSchema = z.object({
     botEnabled: z.boolean().optional(),
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botGroupDepartments: GroupDepartments.optional(),
     botAllowedGroupNames: StoredGroupNamesSchema.optional().catch({}),
     botCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botControlCardTemplateId: z.string().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
@@ -150,6 +155,7 @@ export const DingtalkConfigPatchSchema = z.object({
     botEnabled: z.boolean().optional(),
     botAllowGroup: z.boolean().optional(),
     botAllowedGroups: z.array(z.string().trim().regex(BOT_GROUP_ID_RE)).max(BOT_MAX_ALLOWED_GROUPS).optional(),
+    botGroupDepartments: GroupDepartments.optional(),
     botAllowedGroupNames: PatchGroupNamesSchema.optional(),
     botCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
     botControlCardTemplateId: z.string().trim().regex(BOT_CARD_TEMPLATE_RE).nullable().optional(),
@@ -170,6 +176,7 @@ export type DingtalkBotSettings = {
     botActive: boolean;
     botAllowGroup: boolean;
     botAllowedGroups: string[];
+    botGroupDepartments?: Record<string, string>;
     botAllowedGroupNames: Record<string, string>;
     botCardTemplateId: string | null;
     botControlCardTemplateId: string | null;
@@ -222,15 +229,21 @@ function storePath(): string {
     return join(process.env.DATA_DIR || './data', 'lmc-dingtalk.json');
 }
 
-function deriveKey(): Buffer {
+function deriveKey(purpose = 'lmc-dingtalk-v1'): Buffer {
     const raw = process.env.LMC_MASTER_KEY;
     if (!raw || !/^[a-f0-9]{64}$/i.test(raw)) throw new Error('LMC_MASTER_KEY must contain 32 random bytes encoded as hex');
     const master = Buffer.from(raw, 'hex');
     try {
-        return Buffer.from(hkdfSync('sha256', master, Buffer.alloc(0), Buffer.from('lmc-dingtalk-v1'), 32));
+        return Buffer.from(hkdfSync('sha256', master, Buffer.alloc(0), Buffer.from(purpose), 32));
     } finally {
         master.fill(0);
     }
+}
+
+export function signDingtalkApproval(data: string): string {
+    const key = deriveKey('lmc-dingtalk-approval-v1');
+    try { return createHmac('sha256', key).update(data).digest('base64url'); }
+    finally { key.fill(0); }
 }
 
 /** `aad` binds the ciphertext to its owner: a sealed value copied under another AAD never opens. */
@@ -353,6 +366,7 @@ function botSettings(stored: Stored, active: boolean): DingtalkBotSettings {
         botActive: active && botEnabled,
         botAllowGroup: stored.botAllowGroup === true,
         botAllowedGroups,
+        botGroupDepartments: { ...stored.botGroupDepartments },
         botAllowedGroupNames: sanitizeStoredGroupNames(stored.botAllowedGroupNames, botAllowedGroups),
         botCardTemplateId: stored.botCardTemplateId ?? BOT_DEFAULTS.botCardTemplateId,
         botControlCardTemplateId: stored.botControlCardTemplateId ?? BOT_DEFAULTS.botControlCardTemplateId,
@@ -482,6 +496,18 @@ export function updateDingtalkConfig(patch: DingtalkConfigPatch, actorId: string
         }
     }
     const effectiveGroups = next.botAllowedGroups ?? beforeBot.botAllowedGroups;
+    // Replace the mapping explicitly. Removing a group or changing tenants never preserves its grant.
+    const tenantChanged = resolveCredentialSources(before).corpId !== resolveCredentialSources(next).corpId
+        || resolveCredentialSources(before).appKey !== resolveCredentialSources(next).appKey;
+    const bindings = patch.botGroupDepartments ?? (tenantChanged ? {} : before.botGroupDepartments ?? {});
+    if (patch.botGroupDepartments && Object.keys(bindings).some(id => !effectiveGroups.includes(id))) {
+        throw new DingtalkConfigError('invalid_config');
+    }
+    const filtered = Object.fromEntries(Object.entries(bindings).filter(([id]) => effectiveGroups.includes(id)));
+    if (JSON.stringify(filtered) !== JSON.stringify(before.botGroupDepartments ?? {})) {
+        next.botGroupDepartments = filtered;
+        changes.botGroupDepartments = Object.keys(filtered).length;
+    }
     const allowedSet = new Set(effectiveGroups);
     const mergedNames: Record<string, string> = { ...beforeBot.botAllowedGroupNames };
     for (const id of Object.keys(mergedNames)) {

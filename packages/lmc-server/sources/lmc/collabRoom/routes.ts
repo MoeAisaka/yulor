@@ -30,8 +30,7 @@ export function registerCollabRoom(scope: FastifyInstance<any, any, any, any>, d
             ? await deps.loadAudienceContext?.(actor.id).catch(() => null) : null;
         await ports.resolveGroupDispatch(actor);
         const { result, queued, cancelled } = specialistStore.roomCommand(actor, input,
-            spec => actor.groupSessionId ? isGroupPublicSpecialist(spec) : (!spec.execution.allowChildWorkers || actor.role === 'admin')
-                && isSpecialistVisibleToAccount(spec, actor.id, actor.role, audience), deps.now?.());
+            spec => actor.groupSessionId ? isGroupPublicSpecialist(spec) : isSpecialistVisibleToAccount(spec, actor.id, actor.role, audience), deps.now?.());
         for (const { run } of queued) ports.bindDispatch(actor, run);
         // Cancellation has committed for every generation before any remote stop can yield.
         const speaker = dispatchSpeaker(actor);

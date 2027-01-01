@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { enqueueCodexUserText } from './codexClearCommand';
+import { codexMessageRouting, enqueueCodexUserText } from './codexClearCommand';
 
 describe('enqueueCodexUserText', () => {
+    it('isolates a new assignment even when a busy worker would normally steer', () => {
+        const text = '<happy-system>header</happy-system>\n[from your hub · team]\norigin\n\n[task next · attempt 1]\ndispatch  b\ngoal  test\nacceptance  ok';
+        const route = codexMessageRouting(true, text, { intent: 'steer' });
+        expect(route).toEqual({ intent: 'queue', taskMail: true });
+        const queue = { push: vi.fn(), pushIsolated: vi.fn(), pushIsolateAndClear: vi.fn() };
+        enqueueCodexUserText({ text, mode: {}, queue, isolate: route.taskMail });
+        expect(queue.pushIsolated).toHaveBeenCalledOnce();
+        expect(codexMessageRouting(true, 'clarification', { intent: 'steer' }).intent).toBe('steer');
+        expect(codexMessageRouting(false, text, { intent: 'interrupt' }).intent).toBe('interrupt');
+    });
+
     it('queues /clear in isolation instead of batching it into a model prompt', () => {
         const mode = { permissionMode: 'default' as const };
         const queue = {

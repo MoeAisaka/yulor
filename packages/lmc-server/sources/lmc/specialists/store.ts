@@ -1,3 +1,4 @@
+import { executionDigest } from './leadPolicy';
 import { retainKnowledgeAfterEdit, subscriptionSchema, type Subscription } from './knowledge';
 import { applyRoomCommand, MAX_ROOMS, roomsSchema, type Room } from '../collabRoom/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -532,6 +533,8 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
             ...(rawSnap.hrAtDispatch === true && obj.triggerKind === 'manual'
                 && typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)
                 ? { hrAtDispatch: true as const } : {}),
+            ...(typeof rawSnap.executionDigest === 'string' && /^[a-f0-9]{64}$/.test(rawSnap.executionDigest)
+                ? { executionDigest: rawSnap.executionDigest } : {}),
             allowChildWorkers: rawSnap.allowChildWorkers === true,
             ...(typeof rawSnap.leadDirectory === 'string' && typeof rawSnap.leadWorktree === 'boolean'
                 ? { leadDirectory: rawSnap.leadDirectory, leadWorktree: rawSnap.leadWorktree } : {}),
@@ -893,7 +896,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
             ...(inheritMember ? { inheritMember: true as const } : {}),
             ...(spec.isHrSpecialist && input.triggerKind === 'manual' && input.triggeredByAccountId
                 ? { hrAtDispatch: true as const } : {}),
-            memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
+            executionDigest: executionDigest(spec), memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
             machineId: spec.execution.machineId,
             ...(spec.execution.allowChildWorkers ? {
                 allowChildWorkers: true, leadOwnerId: spec.ownerAccountId,
@@ -1356,6 +1359,7 @@ export const specialistStore = {
         input: {
             decision: 'approve' | 'reject';
             expectedUpdatedAt?: number;
+            sharedLeadApproved?: boolean;
             reviewerAccountId: string;
             reviewerName: string;
             note?: string | null;
@@ -1386,7 +1390,7 @@ export const specialistStore = {
             reviewedByName: cleanReviewerName,
             note: cleanNote,
         };
-        if (input.decision === 'approve' && cur.execution.allowChildWorkers) {
+        if (input.decision === 'approve' && cur.execution.allowChildWorkers && !input.sharedLeadApproved) {
             throw new AccessError(400, 'lead_specialist_admin_exclusive_only', '请先关闭执行节点授权再公开专员');
         }
         const nextAudience = input.decision === 'approve'
@@ -1533,7 +1537,7 @@ export const specialistStore = {
             machineId: spec.execution.machineId,
             executionSnapshot: {
                 ...(spec.audience.mode === 'all' ? { groupPublicAtDispatch: true as const } : {}),
-                memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
+                executionDigest: executionDigest(spec), memoryOwnerId: spec.ownerAccountId, memoryScope: spec.memoryScope,
                 machineId: spec.execution.machineId,
                 ...(spec.execution.allowChildWorkers ? {
                     allowChildWorkers: true, leadOwnerId: spec.ownerAccountId,
@@ -1673,6 +1677,29 @@ export const specialistStore = {
         state.updatedAt = nowMs;
         writeFileState(state);
         return { specialist: cloneSpecialist(spec), run: cloneRun(run), deduplicated: false };
+    },
+
+    // Claim and prebind in the same ledger write. A second request cannot take a running
+    // session, nor can an older link jump past a later order on the same session.
+    claimContinuation(runId: string, previousId: string, nowMs = Date.now()): SpecialistRun | null {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find(r => r.id === runId);
+        const prior = state.runs.find(r => r.id === previousId);
+        const spec = state.specialists.find(s => s.id === run?.specialistId);
+        if (!run || run.status !== 'queued' || run.sessionId || !spec?.enabled || !prior?.sessionId
+            || prior.specialistId !== run.specialistId || !TERMINAL_STATUSES.has(prior.status)
+            || prior.triggerKind !== 'manual' || run.triggerKind !== 'manual'
+            || prior.dingtalkGroupReplyTarget || run.dingtalkGroupReplyTarget
+            || !prior.executionSnapshot?.inheritMember || !run.executionSnapshot?.inheritMember
+            || !run.triggeredByAccountId || prior.triggeredByAccountId !== run.triggeredByAccountId
+            || !prior.executionSnapshot.executionDigest || prior.executionSnapshot.executionDigest !== run.executionSnapshot.executionDigest
+            || run.executionSnapshot.executionDigest !== executionDigest(spec)
+            || state.runs.find(r => r.sessionId === prior.sessionId)?.id !== prior.id
+            || state.runs.some(r => r.sessionId === prior.sessionId && ACTIVE_STATUSES.has(r.status))) return null;
+        run.sessionId = prior.sessionId;
+        run.updatedAt = state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
     },
 
     /** Pre-binds the pre-created specialist session ID BEFORE dispatching RPC so startup /start & /authorize succeed. */

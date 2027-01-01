@@ -251,6 +251,8 @@ describe('dingtalk forward routes end-to-end', () => {
         failStaffIds?: Set<string>;
         failGroupIds?: Set<string>;
         allowGroup?: boolean;
+        personalOnly?: boolean;
+        personalCorpId?: string;
     }) {
         const app = Fastify();
         const sentCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
@@ -264,7 +266,7 @@ describe('dingtalk forward routes end-to-end', () => {
                 approvalPending: false,
                 displayName: '张敏',
                 department: '产品部',
-                companyBotAllowed: true,
+                companyBotAllowed: !opts?.personalOnly,
                 personalBotAllowed: true,
                 dingtalkUserId: 'staff-alice',
                 dingtalkCorpId: 'corp-1',
@@ -323,7 +325,7 @@ describe('dingtalk forward routes end-to-end', () => {
         };
         const personalChannelAlice: DingtalkForwardChannelRuntime = {
             robotCode: 'dingPERS01',
-            corpId: 'corp-1',
+            corpId: opts?.personalCorpId ?? 'corp-1',
             getAppToken: async () => 'pers-token',
             allowGroup: true,
             allowedGroups: [
@@ -366,7 +368,7 @@ describe('dingtalk forward routes end-to-end', () => {
             },
             multiAccountEnabled: () => true,
             fetch: fetchMock,
-            companyChannel: () => companyChannel,
+            companyChannel: () => opts?.personalOnly ? null : companyChannel,
             personalChannel: async (accountId) => (accountId === 'acct-alice' ? personalChannelAlice : null),
             loadActor: async (accountId) => actors.get(accountId) ?? null,
             listColleagues: async () => colleagues,
@@ -377,6 +379,28 @@ describe('dingtalk forward routes end-to-end', () => {
 
         return { app, sentCalls, audits };
     }
+
+    it.each(['corp-1', 'wrong-corp'])('checks personal-only forwarding and excludes company recipients (%s)', async personalCorpId => {
+        const { app, sentCalls } = createHarness({ personalOnly: true, personalCorpId });
+        const headers = { authorization: 'Bearer web:alice', origin: ORIGIN };
+        const targets = (await app.inject({ method: 'GET', url: '/v1/lmc/dingtalk/forward/targets', headers })).json();
+        expect(targets.sender.selfTarget).toBeNull();
+        expect(targets.colleagues).toEqual([]);
+        expect(targets.groups.map((g: { channel: string }) => g.channel)).toEqual(personalCorpId === 'corp-1' ? ['personal'] : []);
+        const send = (kind: string, channel: string, id: string) => app.inject({
+            method: 'POST', url: '/v1/lmc/dingtalk/forward', headers, payload: {
+                sessionId: 'sess-alice', messageId: 'm1', contentMode: 'full', markdown: 'hello',
+                recipients: [{ kind, channel, id }],
+            },
+        });
+        expect((await send('user', 'company', 'acct-alice')).statusCode).toBe(403);
+        expect((await send('user', 'personal', 'acct-alice')).statusCode).toBe(400);
+        expect(sentCalls).toHaveLength(0);
+        const response = await send('group', 'personal', 'cidPERSGRP01');
+        expect(response.statusCode).toBe(personalCorpId === 'corp-1' ? 200 : 409);
+        expect(sentCalls).toHaveLength(personalCorpId === 'corp-1' ? 1 : 0);
+        await app.close();
+    });
 
     it('rejects session tokens, wrong origin, unbound users, and unauthorized sessions/files', async () => {
         const { app } = createHarness();

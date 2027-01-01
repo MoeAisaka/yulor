@@ -71,7 +71,12 @@ export function parseRuntimeScope(value: unknown): RuntimeScope | null {
 }
 
 /** Where a chat-robot session answers. Stored in the session's encrypted metadata as `dingtalkBot`. */
-export type SharedRunBotContext = { mode: 'dm' | 'group'; conversationId: string };
+export type SharedRunBotContext = {
+    mode: 'dm' | 'group';
+    conversationId: string;
+    /** Server-only hook, stripped from metadata. Bind the verified audience before the first runtime fetch. */
+    beforeGroupDispatch?: (sessionId: string) => void;
+};
 /** Marks a lightweight, isolated Reading Room Quick Ask session. Stored in encrypted metadata as `loungeQuickAsk`. */
 export type SharedRunQuickAskContext = { mode: 'quick_ask' };
 

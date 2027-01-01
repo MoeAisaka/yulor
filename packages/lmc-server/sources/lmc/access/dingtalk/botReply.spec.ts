@@ -166,7 +166,7 @@ describe('AI Card', () => {
         expect(dingtalk.calls[0]).toMatchObject({ url: DINGTALK_CARD_STREAM_URL, method: 'PUT' });
         expect(dingtalk.calls[0].body).toMatchObject({ outTrackId: 'track-1', key: 'content', content: 'partial', isFull: true, isFinalize: false, isError: false });
         expect(dingtalk.calls[0].body.guid).toMatch(/^[0-9a-f-]{36}$/);
-        expect(dingtalk.calls[1].body).toMatchObject({ content: 'final', isFull: true, isFinalize: true, isError: true });
+        expect(dingtalk.calls[1].body).toMatchObject({ content: 'final', isFull: true, isFinalize: true, isError: false });
         expect(dingtalk.calls[1].body.guid).not.toBe(dingtalk.calls[0].body.guid);
     });
 });

@@ -282,7 +282,7 @@ export const lmcAuth = {
         authRevocations.emit('user', userId);
     },
     /** Revokes all specialist-service session tokens bound to `(accountId, sessionId)` and disconnects active sockets. */
-    async revokeSpecialistSessionTokens(accountId: string, sessionId: string): Promise<number> {
+    async revokeSpecialistSessionTokens(accountId: string, sessionId: string, runId?: string): Promise<number> {
         const rows = await db.lmcLogin.findMany({
             where: { accountId, kind: 'session' },
             select: { hash: true, extras: true },
@@ -291,7 +291,8 @@ export const lmcAuth = {
             const extras = row.extras && typeof row.extras === 'object' && !Array.isArray(row.extras)
                 ? row.extras as Record<string, unknown>
                 : null;
-            return extras?.specialistService === true && extras?.sessionId === sessionId;
+            return extras?.specialistService === true && extras?.sessionId === sessionId
+                && (!runId || extras.specialistRunId === runId);
         });
         if (matched.length === 0) return 0;
         await db.lmcLogin.deleteMany({ where: { hash: { in: matched.map((r) => r.hash) } } });

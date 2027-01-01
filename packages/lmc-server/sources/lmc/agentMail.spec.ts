@@ -11,8 +11,8 @@ const { rows, database, verifyTokenMock, directory, sessionRows } = vi.hoisted((
         session: {
             findFirst: async ({ where }: any) => where.accountId === 'account' && ['hub', 'worker'].includes(where.id) ? { id: where.id } : null,
             findMany: async ({ where }: any) => sessionRows
-                .filter((row) => row.accountId === where.accountId && (where.tag ? where.tag.in.includes(row.tag) : where.id.in.includes(row.id)) && (where.active === undefined || row.active === where.active))
-                .map((row) => ({ id: row.id, active: row.active })),
+                .filter((row) => row.accountId === where.accountId && (where.tag ? (where.tag.in ? where.tag.in.includes(row.tag) : row.tag?.startsWith(where.tag.startsWith)) : where.id.in.includes(row.id)) && (where.active === undefined || row.active === where.active))
+                .map((row) => ({ id: row.id, active: row.active, tag: row.tag })),
         },
         agentDirectoryEntry: {
             findMany: async ({ where }: any) => directory
@@ -45,7 +45,7 @@ const { rows, database, verifyTokenMock, directory, sessionRows } = vi.hoisted((
     };
     return { rows, database, verifyTokenMock, directory, sessionRows };
 });
-vi.mock('./specialists/leadWorkers', () => ({ requireLeadRun: async () => ({ parent: 'hub' }) }));
+vi.mock('./specialists/leadWorkers', () => ({ requireLeadRun: async () => ({ parent: 'hub', run: { createdAt: 100 } }) }));
 vi.mock('@/storage/db', () => ({ db: database }));
 vi.mock('./auth', () => ({ lmcAuth: { verifyToken: verifyTokenMock, agentChannelKey: async () => 'test-key' } }));
 
@@ -204,6 +204,12 @@ describe('agent directory: live sessions by default, ended ones on request (v2.1
             sessionRows.push({ id, tag, accountId: 'account', active: true });
             directory.push({ sessionId: id, accountId: 'account', body: 'entry', updatedAt: new Date(1000) });
         }
+        sessionRows.push({ id: 'retired', accountId: 'account', tag: 'closed-worker:hub:retired', active: false },
+            { id: 'other', accountId: 'account', tag: 'closed-worker:other:other', active: false });
+        asSession(lead);
+        expect((await list('?includeInactive=1')).json().retiredSessionIds).toEqual(['retired']);
+        asSession(worker);
+        expect((await list('?includeInactive=1')).json().retiredSessionIds).toBeUndefined();
         asSession(lead);
         expect((await list('?includeInactive=1')).json().entries.map((e: any) => e.sessionId)).toEqual(['worker']);
         asSession(worker);

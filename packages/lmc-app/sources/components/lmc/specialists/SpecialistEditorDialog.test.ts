@@ -158,7 +158,7 @@ describe('a member at the editor', () => {
 describe('an administrator at the editor', () => {
     beforeEach(() => { state.isAdmin = true; state.options.isAdmin = true; });
 
-    it('may let their own exclusive specialist lead workers, and nothing wider', async () => {
+    it('may authorize a cluster lead for a public audience', async () => {
         await open();
         await fill();
         expect([$('specialist-owner') !== null, $('specialist-webhook') !== null, $('specialist-child-workers')!.disabled]).toEqual([true, true, false]);
@@ -166,7 +166,7 @@ describe('an administrator at the editor', () => {
         await press('specialist-save');
         expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ ownerAccountId: 'me', accessScope: 'exclusive', execution: { allowChildWorkers: true } });
         await press('specialist-tier-public');
-        expect([$('specialist-child-workers')!.disabled, $('specialist-child-workers')!.dataset.on]).toEqual([true, 'false']);
+        expect([$('specialist-child-workers')!.disabled, $('specialist-child-workers')!.dataset.on]).toEqual([false, 'true']);
     });
 
     it('appoints and dismisses Cyber HR, and otherwise says nothing of the role', async () => {

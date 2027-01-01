@@ -11,26 +11,33 @@ export function supportsSpecialistIsolation() {
 }
 
 type SpecialistLaunch = Pick<SharedRuntime, 'specialistService' | 'accountId' | 'accountUsername' | 'specialistId' | 'specialistRunId' | 'project'>
-    & { managedDirectory?: string; specialistMemberRun?: boolean };
+    & { managedDirectory?: string; specialistMemberRun?: boolean; specialistChildWorker?: boolean; allowChildWorkers?: boolean };
 
 // Filesystem namespace only. The policy, session, marketplace and memory identity stay with the service.
-function storageKey(specialistId: string, runId: string) {
+function storageKey(specialistId: string, runId: string, child = false) {
     if (!/^sp_[a-z0-9]{8,24}$/.test(specialistId) || !/^sr_[a-z0-9]{10,32}$/.test(runId)) throw new Error('Invalid specialist run');
-    return { accountId: runId + '_' + specialistId, accountUsername: runId };
+    // A child must never mount the lead's caller-specific provider history or profile.
+    const namespace = child ? runId + '_workers' : runId;
+    return { accountId: namespace + '_' + specialistId, accountUsername: namespace };
 }
 
 export function specialistRunStorage(runtime?: SpecialistLaunch | null) {
-    if (!runtime?.specialistMemberRun || runtime.project === undefined) return undefined;
+    if (!runtime || !(runtime.specialistMemberRun || runtime.specialistChildWorker || runtime.allowChildWorkers) || runtime.project === undefined) return undefined;
     if (!runtime.specialistService || !runtime.specialistId || !runtime.specialistRunId
         || runtime.project !== runtime.specialistId || runtime.accountUsername !== '__specialist__' + runtime.specialistId) {
         throw new Error('Missing isolated specialist binding');
     }
-    return storageKey(runtime.specialistId, runtime.specialistRunId);
+    return storageKey(runtime.specialistId, runtime.specialistRunId, runtime.specialistChildWorker);
 }
 
 /** A terminal RPC carries only server-minted IDs. Never remove a provider-supplied path or a shared project. */
 export async function cleanupSpecialistWorkspace(specialistId: string, runId: string, lmcHomeDir: string) {
-    const storage = storageKey(specialistId, runId);
+    for (const child of [false, true]) {
+        await cleanupStorage(storageKey(specialistId, runId, child), lmcHomeDir);
+    }
+}
+
+async function cleanupStorage(storage: ReturnType<typeof storageKey>, lmcHomeDir: string) {
     const paths = resolveSharedAccountWorkspacePaths({ ...storage, lmcHomeDir, ensureDirs: false });
     const profiles = resolve(lmcHomeDir, 'shared-profiles');
     for (const [base, dir] of [[paths.workspaceRoot, paths.userRoot], [profiles, join(profiles, storage.accountId)]]) {

@@ -490,6 +490,19 @@ export function createDingtalkBotBackend(deps: {
             });
             return { sessionId: result.sessionId };
         },
+        async findLegacyDelivery(deliveryId) {
+            // Only pre-checkpoint journals need a cross-session lookup. IDs are generated
+            // by the journal, never taken from the sender or callback body.
+            const prior = await db.sessionMessage.findFirst({
+                where: { localId: deliveryId }, select: { sessionId: true, session: { select: { accountId: true } } },
+            });
+            return prior ? { sessionId: prior.sessionId, accountId: prior.session.accountId } : null;
+        },
+        async hasPostedDelivery(accountId, sessionId, deliveryId) {
+            return !!await db.sessionMessage.findFirst({
+                where: { sessionId, localId: deliveryId, session: { accountId } }, select: { id: true },
+            });
+        },
         async postUserMessage(input) {
             // A shared group session runs on an admin account, whose own prompt review is off: what a
             // group member typed is reviewed at the strict member level before anything else happens.

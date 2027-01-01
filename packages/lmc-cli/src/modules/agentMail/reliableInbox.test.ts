@@ -161,8 +161,13 @@ describe('durable recipient effects, shared by Claude and Codex', () => {
 
     it('does not reset malformed duplicate protection or deliver after stop', async () => {
         const f = fixture('claude', { ...fixture().snapshot(), agentMailInbox: { old: { phase: 'broken' } } } as any);
-        await expect(processReliableMail(f.session, f.mail, message())).rejects.toThrow('invalid');
+        await expect(processReliableMail(f.session, f.mail, message('bad', 'old'))).rejects.toThrow('invalid');
         expect(f.session.sendUserTextMessage).not.toHaveBeenCalled();
+        await processReliableMail(f.session, f.mail, message());
+        await acknowledgeProcessedMail(f.session, f.mail);
+        expect(f.mail.acknowledge).toHaveBeenCalledWith(['mail-1']);
+        expect(f.snapshot().agentMailInbox?.old).toEqual({ phase: 'broken' });
+        expect(f.session.sendUserTextMessage).toHaveBeenCalledOnce();
         const stopped = fixture();
         await processReliableMail(stopped.session, stopped.mail, message(), undefined, () => false);
         expect(stopped.session.updateMetadata).not.toHaveBeenCalled();

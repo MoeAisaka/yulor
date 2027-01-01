@@ -7,7 +7,8 @@ import type { Metadata } from '@/api/types';
 import { parseEnvelope, formatReviewEnvelope, formatReportEnvelope } from './envelope';
 import { boardUpdate } from './board';
 import { mailIdempotencyKey } from '../agentMail/agentMail';
-import { assignTask, inScope, nextAttempt, reportTask, spawnWorker, workerTitle, checksPass, type OrchestrationPort } from './tools';
+import { orchestrationBridgeTimeout, reportWaitMs } from './toolSchemas';
+import { awaitReport, reviewReport, reviewShell, assignTask, inScope, nextAttempt, reportTask, spawnWorker, workerTitle, checksPass, type OrchestrationPort } from './tools';
 
 vi.mock('node:child_process', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:child_process')>();
@@ -43,6 +44,171 @@ describe('orchestration tools', () => {
     const contract = { model: 'claude-sonnet-5', effort: 'medium', scope: 'src/task.ts', budget_minutes: 10 };
     const taskArgs = { ...contract, sessionId: 'W', id: 'bounded', goal: 'fix', acceptance: 'test passes' };
     const hub = () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', by: 'auto', boundAt: 1 }, { sessionId: 'W2', by: 'auto', boundAt: 1 }] } } as Metadata);
+
+    it.each(['online', 'unknown'] as const)('confirms a new shared worker before sending configuration (%s)', async presence => {
+        const p = port({} as Metadata, { sharedRuntime: true, workerPresence: async () => presence, sleep: async () => {} });
+        const result = await spawnWorker(p, { ...contract, duty: 'verify' });
+        expect(result.isError).toBe(presence !== 'online');
+        expect(p.mails).toHaveLength(presence === 'online' ? 1 : 0);
+        expect(p.metadataNow().orchestration).toMatchObject({ role: 'hub', workers: [{ sessionId: 'W9' }] });
+    });
+
+    it.each(['offline', 'unknown', 'other-session', 'online'] as const)('confirms same-machine shared resume before task delivery (%s)', async state => {
+        const spawnRemote = vi.fn(async () => ({ success: true, sessionId: state === 'other-session' ? 'W2' : 'W', resumed: true }));
+        const p = port(hub(), { sharedRuntime: true, listPeers: async () => [], spawnRemote, sleep: async () => {},
+            workerPresence: async () => state === 'other-session' ? 'online' : state });
+        const result = await assignTask(p, taskArgs);
+        expect(spawnRemote).toHaveBeenCalledWith(expect.objectContaining({ machine: 'M1', resumeOnly: true, resumeSessionId: 'W' }));
+        expect(result.isError).toBe(state !== 'online');
+        expect(p.mails).toHaveLength(state === 'online' ? 1 : 0);
+        expect(!!p.metadataNow().delegationLedger?.bounded).toBe(state === 'online');
+    });
+
+    it.each(['local', 'remote', 'relay'] as const)('requires the original worker online after a %s wake before sending', async route => {
+        for (const connects of [false, true]) {
+            const meta = hub();
+            if (route !== 'local' && meta.orchestration?.role === 'hub') meta.orchestration.workers[0].machine = 'M2';
+            let probes = 0;
+            const workerPresence = vi.fn(async (id: string) => {
+                probes++;
+                return id === 'W' && connects && probes >= 3 ? 'online' as const : 'offline' as const;
+            });
+            const p = port(meta, {
+                sleep: async () => {}, listPeers: async () => [], workerPresence,
+                resumeLocal: async () => ({ success: true, sessionId: 'W' }),
+                spawnRemote: route === 'relay' ? undefined : async () => ({ success: true, sessionId: 'W', resumed: true }),
+            });
+            const result = await assignTask(p, taskArgs);
+            expect(workerPresence).toHaveBeenCalledWith('W');
+            expect(result.isError).toBe(!connects);
+            if (connects) expect(probes).toBe(3);
+            else expect(result.text).toContain('not confirmed online');
+            expect(p.mails).toHaveLength(connects ? 1 : 0);
+            expect(!!p.metadataNow().delegationLedger?.bounded).toBe(connects);
+            expect(p.metadataNow().orchestration?.board ?? []).toHaveLength(connects ? 1 : 0);
+        }
+    });
+
+    it.each(['local', 'remote'] as const)('does not claim reuse or spawn a replacement after an unconfirmed %s resume', async route => {
+        const meta = hub();
+        const machine = route === 'local' ? 'M1' : 'M2';
+        if (meta.orchestration?.role === 'hub') Object.assign(meta.orchestration.workers[0], { machine, duty: 'verify' });
+        const p = port(meta, {
+            listPeers: async () => [], sleep: async () => {}, workerPresence: async () => 'unknown',
+            resumeLocal: async () => ({ success: true, sessionId: 'W' }),
+            spawnRemote: async () => ({ success: true, sessionId: 'W', resumed: true }),
+        });
+        const result = await spawnWorker(p, { ...contract, machine, duty: 'verify' });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain('not confirmed online');
+        expect(p.spawnLocal).not.toHaveBeenCalled();
+        expect(p.metadataNow()).toEqual(meta);
+        expect(p.mails).toEqual([]);
+    });
+
+    it('does not send to a binding replaced during a local wake even if the same session is online', async () => {
+        const p = port(hub(), {
+            listPeers: async () => [],
+            resumeLocal: async () => ({ success: true, sessionId: 'W' }),
+        });
+        p.workerPresence = async () => {
+            await p.updateMetadata(m => {
+                const o = m.orchestration;
+                if (o?.role !== 'hub') return m;
+                return { ...m, orchestration: { ...o, workers: o.workers.map(w => ({ ...w, boundAt: 2 })) } };
+            });
+            return 'online';
+        };
+        expect((await assignTask(p, taskArgs)).text).toContain('binding changed during wake');
+        expect(p.mails).toEqual([]);
+        expect(p.metadataNow().delegationLedger?.bounded).toBeUndefined();
+    });
+
+    it('does not mail when remote wake persistence fails or is silently dropped', async () => {
+        for (const drop of [false, true]) {
+            const meta = hub();
+            if (meta.orchestration?.role === 'hub') meta.orchestration.workers[0].machine = 'M2';
+            const p = port(meta, { listPeers: async () => [], workerPresence: async () => 'online' });
+            const persist = p.updateMetadata;
+            p.updateMetadata = async update => {
+                const next = update(p.metadataNow());
+                if (next.orchestration?.role === 'hub' && next.orchestration.spawnRequests?.length) {
+                    if (drop) return;
+                    throw new Error('write failed');
+                }
+                await persist(() => next);
+            };
+            expect((await assignTask(p, taskArgs)).isError).toBe(true);
+            expect(p.mails).toEqual([]);
+            expect(p.metadataNow().delegationLedger?.bounded).toBeUndefined();
+        }
+    });
+
+    it('checks scope and returned specifications before reserving or sending', async () => {
+        const p = port(hub());
+        expect((await assignTask(p, { ...taskArgs, scope: 'a'.repeat(1201) })).text).toContain('1200');
+        expect(p.metadataNow().delegationLedger).toBeUndefined();
+        expect((await assignTask(p, { ...taskArgs, scope: 'a'.repeat(1200) })).isError).toBe(false);
+        const dispatch = p.metadataNow().delegationLedger!.bounded.dispatch;
+        await p.updateMetadata(boardUpdate(formatReportEnvelope({ id: taskArgs.id, attempt: 1, status: 'blocked',
+            fields: { dispatch, summary: 'return' } }), 'W', 1001)!);
+        expect((await assignTask(p, { ...taskArgs, acceptance: 'b'.repeat(1201) })).text).toContain('1200');
+        expect(p.metadataNow().delegationLedger!.bounded.attempt).toBe(1);
+        expect(p.mails).toHaveLength(1);
+        expect((await assignTask(p, { ...taskArgs, acceptance: 'b'.repeat(1200) })).isError).toBe(false);
+    });
+
+    it('bounds a stuck mail poll and leaves transport time for the response', async () => {
+        expect(orchestrationBridgeTimeout('await_report', { timeout_seconds: 900 })?.timeout).toBe(605000);
+        expect(reportWaitMs(undefined)).toBe(120000);
+        vi.useFakeTimers();
+        try {
+            const p = port(hub(), { pollMail: () => new Promise<void>(() => {}) });
+            await assignTask(p, taskArgs);
+            const waiting = awaitReport(p, { timeout_seconds: 2 });
+            await vi.advanceTimersByTimeAsync(2000);
+            expect((await waiting).text).toContain('Still waiting after 2s');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('keeps polling mail during the restart grace even if the directory would still report offline', async () => {
+        let now = 1000;
+        const workerPresence = vi.fn(async () => 'offline' as const);
+        const p = port(hub(), { now: () => now, sleep: async ms => { now += ms; }, workerPresence });
+        await assignTask(p, taskArgs);
+        expect((await awaitReport(p, { timeout_seconds: 12 })).text).toContain('Still waiting');
+        expect(p.metadataNow().delegationLedger?.bounded.state).toBe('dispatched');
+        const report = formatReportEnvelope({ id: 'bounded', attempt: 1, status: 'done',
+            fields: { summary: 'reconnected', dispatch: p.metadataNow().delegationLedger!.bounded.dispatch } });
+        p.pollMail = async () => {
+            if (now >= 21_000) await p.updateMetadata(boardUpdate(report, 'W', now)!);
+        };
+        p.takeQueuedReportBody = () => report;
+        expect((await awaitReport(p, { timeout_seconds: 15 })).text).toContain('reconnected');
+        expect(workerPresence).not.toHaveBeenCalled();
+        expect(p.metadataNow().delegationLedger?.bounded.state).toBe('done');
+    });
+
+    it.each(['unknown', 'offline'] as const)('distinguishes %s presence from a confirmed runner loss after grace', async presence => {
+        let now = 1000;
+        const p = port(hub(), { now: () => now, workerPresence: async () => presence, sleep: async ms => { now += ms; } });
+        await assignTask(p, taskArgs);
+        now += 45_000;
+        const result = await awaitReport(p, { timeout_seconds: 10 });
+        expect(result.isError).toBe(presence === 'offline');
+        expect(result.text).toContain(presence === 'offline' ? 'offline without a report' : 'Still waiting');
+        const state = presence === 'offline' ? 'failed' : 'dispatched';
+        expect(p.metadataNow().orchestration?.board?.[0].state).toBe(state);
+        expect(p.metadataNow().delegationLedger?.bounded).toMatchObject({ state, worker: 'W', attempt: 1, deadline: 601000 });
+        if (presence === 'offline') {
+            expect((await reviewReport(p, { id: taskArgs.id, verdict: 'rejected', reasons: 'Runner exited' })).isError).toBe(false);
+        }
+    });
+
+    it('runs review commands in the native shell', () => {
+        expect(reviewShell('npm test && echo ok', 'win32')).toMatchObject({ args: ['/d', '/s', '/c', '"npm test && echo ok"'] });
+        expect(reviewShell('npm test', 'linux')).toEqual({ file: '/bin/sh', args: ['-lc', 'npm test'] });
+    });
 
     it('reports the invalid dispatch field and never sends multiline commands', async () => {
         const p = port(hub());
@@ -678,7 +844,7 @@ describe('standing team & wake-first reuse', () => {
                 role: 'hub',
                 workers: [{ sessionId: 'W-ARCHIVED', boundAt: 100, by: 'auto', duty: '前端', title: '【前端】repo', directory: '/repo', machine: 'M1', agent: 'claude' }],
             },
-        } as unknown as Metadata, { listPeers: async () => [], resumeLocal });
+        } as unknown as Metadata, { listPeers: async () => [], resumeLocal, workerPresence: async () => 'online' });
 
         const woken = await spawnWorker(p, { duty: '前端', agent: 'claude', model: 'claude-sonnet-5', effort: 'high' });
         expect(woken.isError).toBe(false);
@@ -732,6 +898,7 @@ describe('standing team & wake-first reuse', () => {
             },
         } as unknown as Metadata, {
             listPeers: async () => [{ sessionId: 'W-CLAUDE', title: '【编码】repo' }],
+            workerPresence: async () => 'online',
             resumeLocal,
         });
         const switched = await spawnWorker(pSwitch, { duty: '编码', agent: 'codex', model: 'gpt-5.4', effort: 'high' });
@@ -939,6 +1106,7 @@ describe('await_report and queued report cleanup', () => {
             } as unknown as Metadata,
             {
                 listPeers: async () => [], // W-local is archived (not live)
+                workerPresence: async () => 'online',
                 resumeLocal,
             },
         );
@@ -965,6 +1133,7 @@ describe('await_report and queued report cleanup', () => {
             } as unknown as Metadata,
             {
                 listPeers: async () => [], // W-remote is archived (not live)
+                workerPresence: async () => 'online',
             },
         );
         const remoteRes = await assignTask(remotePort, {
@@ -996,7 +1165,7 @@ describe('await_report and queued report cleanup', () => {
             worktreeHeadSha: 'deadbee',
         }));
         const sendMail = vi.fn(async () => ({ ok: true as const }));
-        const p = port({} as unknown as Metadata, { spawnRemote, sendMail, listPeers: async () => [] });
+        const p = port({} as unknown as Metadata, { spawnRemote, sendMail, listPeers: async () => [], workerPresence: async () => 'online' });
 
         const spawned = await spawnWorker(p, {
             duty: '评审',

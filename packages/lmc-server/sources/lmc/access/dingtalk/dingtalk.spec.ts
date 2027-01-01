@@ -75,6 +75,7 @@ async function harness(opts: {
         },
         service,
         multiAccountEnabled: () => process.env.LMC_MULTI_ACCOUNT_ENABLED === '1',
+        isTopDepartment: async (corp, dept) => corp === CORP && dept === '42',
         config: { view: dingtalkConfigView, update: updateDingtalkConfig },
         audit: async (e) => { mem.audits.push(e); },
         sessionCookie: (token) => `lmc_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`,
@@ -666,6 +667,7 @@ describe('zero-permission pending self-onboarding (autoProvisionPending)', () =>
 
 describe('robot settings and status contract', () => {
     const BOT_VIEW_DEFAULTS = {
+        botGroupDepartments: {},
         botEnabled: false,
         botActive: false,
         botAllowGroup: false,
@@ -694,7 +696,23 @@ describe('robot settings and status contract', () => {
         return { calls, state, status: () => state, reconcile: () => { calls.push('reconcile'); }, reconnect: () => { calls.push('reconnect'); } };
     }
 
-    it('returns all twelve robot fields with defaults, also for a settings file written before the robot existed', async () => {
+    it('binds only explicitly allowlisted groups to existing top departments and drops the grant on removal', async () => {
+        const h = await harness({ enable: true });
+        const save = (body: Record<string, unknown>) => h.call('PUT', '/v1/lmc/dingtalk/config', { token: h.adminToken, body });
+        const group = 'cidTEAM01';
+        const grant = { botGroupDepartments: { [group]: '42' } };
+        expect((await save(grant)).statusCode).toBe(400);
+        for (const id of ['1', '*', 'unknown', '42/other']) {
+            expect((await save({ botAllowedGroups: [group], botGroupDepartments: { [group]: id } })).statusCode).toBe(400);
+        }
+        expect((await save({ botAllowGroup: true, botAllowedGroups: [group], ...grant })).statusCode).toBe(200);
+        expect(resolveDingtalkRuntime().botGroupDepartments).toEqual(grant.botGroupDepartments);
+        await save({ botAllowedGroups: [] });
+        await save({ botAllowedGroups: [group] });
+        expect(resolveDingtalkRuntime().botGroupDepartments?.[group]).toBeUndefined();
+    });
+
+    it('returns all robot fields with defaults, also for a settings file written before the robot existed', async () => {
         const h = await harness();
         const fresh = (await h.call('GET', '/v1/lmc/dingtalk/config', { token: h.adminToken })).json().config;
         expect(fresh).toMatchObject(BOT_VIEW_DEFAULTS);

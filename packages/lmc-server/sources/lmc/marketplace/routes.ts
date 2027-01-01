@@ -127,9 +127,11 @@ export interface MarketplaceRouteDeps {
     listTeamAccounts?: () => Promise<MarketplaceMemberSummary[]>;
     /** Display name and top-level department shown next to an item the account shares with the team. */
     loadAuthorProfile?: (userId: string) => Promise<{ name: string; department?: string } | null>;
-    resolveGroupPrincipal?: (sessionId: string, hostId: string) => GroupPrincipal | null;
-    isCurrentGroupSpeaker?: (identity: MarketplaceRuntimeIdentity, staffId?: string) => boolean;
-    allowGroupBusiness?: (conversationId: string) => boolean;
+    resolveGroupTopDeptId?: (sessionId: string) => string | undefined;
+    listGroupActiveSpecialists?: () => readonly MarketplaceActiveSpecialistDigestItem[];
+    resolveGroupPrincipal?: (sessionId: string, hostId: string) => (GroupPrincipal & { personalOwnerAccountId?: string }) | null;
+    isCurrentGroupSpeaker?: (identity: MarketplaceRuntimeIdentity, staffId?: string, personalOwnerAccountId?: string) => boolean;
+    allowGroupBusiness?: (conversationId: string, personalOwnerAccountId?: string) => boolean;
     allowMemberInheritance?: (accountId: string) => boolean;
     resolveMemberProject?: (accountId: string, sessionId: string, machineId: string) =>
         Promise<{ accountId: string; username?: string; project: string } | null>;
@@ -488,10 +490,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
 
         const loadRuntimeIdentity = async (
             actorId: string,
-            specScope: { specialistId?: string; specialistRunId?: string } | null,
+            specScope: { specialistId?: string; specialistRunId?: string; specialistChildWorker?: true } | null,
             groupSafeOnly: boolean,
         ): Promise<MarketplaceRuntimeIdentity | null> => {
-            if (groupSafeOnly || !deps.loadAccountIdentity) return null;
+            if (groupSafeOnly || specScope?.specialistChildWorker || !deps.loadAccountIdentity) return null;
             const targetAccountId = specScope
                 ? (deps.resolveSpecialistIdentityAccountId?.(specScope.specialistId, specScope.specialistRunId) ?? null)
                 : actorId;
@@ -517,9 +519,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         const groupPrincipal = (actor: { id: string; tokenKind: string; tokenExtras?: unknown }) => {
             const scope = actor.tokenKind === 'session' ? parseRuntimeScope(actor.tokenExtras) : null;
             if (!scope || scope.quickAsk || scope.confidential || scope.botMode === 'dm') return null;
-            const principal = scope.botMode === 'group' && !scope.specialistService
-                ? deps.resolveGroupPrincipal?.(scope.sessionId, actor.id) : groupRunPrincipal(actor.id, scope);
-            return principal && deps.allowGroupBusiness?.(principal.conversationId) ? principal : null;
+            const direct = scope.botMode === 'group' && !scope.specialistService;
+            const directPrincipal = direct ? deps.resolveGroupPrincipal?.(scope.sessionId, actor.id) : null;
+            const principal = direct ? directPrincipal : groupRunPrincipal(actor.id, scope);
+            if (!principal) return null;
+            const personalOwnerAccountId = direct ? directPrincipal?.personalOwnerAccountId
+                : specialistStore.getRun(scope.specialistRunId!)?.dingtalkGroupReplyTarget?.personalOwnerAccountId;
+            if (personalOwnerAccountId && (personalOwnerAccountId !== principal.hostId || personalOwnerAccountId !== principal.speakerId)) return null;
+            return deps.allowGroupBusiness?.(principal.conversationId, personalOwnerAccountId)
+                ? { ...principal, personalOwnerAccountId } : null;
         };
 
         const isGroupRun = (scope: RuntimeScope | null) => !!(scope?.specialistRunId
@@ -574,7 +582,12 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
         };
 
         // Never reuse the host account's audience-filtered digest, even if it is an administrator.
-        const groupSpecialists = () => specialistStore.listSpecialists()
+        const groupTopDept = (actor: { tokenExtras?: unknown }) => {
+            const scope = parseRuntimeScope(actor.tokenExtras);
+            return scope?.botMode === 'group' && !scope.confidential && !scope.specialistService && !scope.quickAsk
+                ? deps.resolveGroupTopDeptId?.(scope.sessionId) : undefined;
+        };
+        const groupSpecialists = () => deps.listGroupActiveSpecialists?.() ?? specialistStore.listSpecialists()
             .filter(s => isGroupPublicSpecialist(s) && s.triggers.manualEnabled)
             .map(({ id, name, role, duty }) => ({ id, name, role, duty }));
 
@@ -596,7 +609,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
             const options = {
-                ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
+                ...(groupSafeOnly ? { groupSafeOnly: true, groupSafeTopDeptId: groupTopDept(actor), groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
@@ -1900,7 +1913,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ? deps.listActiveSpecialistsDigest(actor.id, actor.role, audienceCtx)
                 : undefined;
             const base = marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, {
-                ...(groupSafeOnly ? { groupSafeOnly: true, groupActiveSpecialists: groupSpecialists() } : {}),
+                ...(groupSafeOnly ? { groupSafeOnly: true, groupSafeTopDeptId: groupTopDept(actor), groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
                 ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
@@ -1954,15 +1967,22 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                     // A revoked binding is not an invitation to switch to a more privileged principal.
                     if (!loaded || loaded.accountId !== accountId || loaded.dingtalkOffboarded
                         || !deps.allowMemberInheritance?.(accountId)
-                        || (accountId === group.speakerId && !deps.isCurrentGroupSpeaker?.(loaded, group.speakerStaffId))
-                        || (accountId === group.hostId && loaded.role !== 'admin')) break;
+                        || (accountId === group.speakerId && !deps.isCurrentGroupSpeaker?.(loaded, group.speakerStaffId, group.personalOwnerAccountId))
+                        || (accountId === group.hostId && !group.personalOwnerAccountId && loaded.role !== 'admin')) break;
                     identity = { ...loaded, role: 'member' };
                     await marketplaceStore.ensureAccountMcpOAuthFresh(accountId, 'member', {
                         itemId: id, identity, httpDeps: { ...deps.oauthHttpDeps, tokenTimeoutMs: 3500 },
                     }).catch(() => undefined);
                     const current = groupPrincipal(actor);
-                    if (!current || current.speakerId !== group.speakerId || current.hostId !== group.hostId
+                    if (!current || current.personalOwnerAccountId !== group.personalOwnerAccountId
+                        || current.speakerId !== group.speakerId || current.hostId !== group.hostId
                         || current.speakerStaffId !== group.speakerStaffId || current.conversationId !== group.conversationId) break;
+                    if (current.personalOwnerAccountId) {
+                        const live = await deps.loadAccountIdentity?.(accountId);
+                        if (!live || live.dingtalkOffboarded || live.accountId !== accountId || live.corpId !== loaded.corpId
+                            || !deps.isCurrentGroupSpeaker?.(live, current.speakerStaffId, current.personalOwnerAccountId)
+                            || !deps.allowMemberInheritance?.(accountId) || groupPrincipal(actor)?.personalOwnerAccountId !== accountId) break;
+                    }
                     if (!marketplaceStore.groupBusinessAccounts(id, current.speakerId, current.hostId).includes(accountId)) break;
                     target = marketplaceStore.resolveGroupBusinessTarget(identity, id);
                     if (!target) continue;

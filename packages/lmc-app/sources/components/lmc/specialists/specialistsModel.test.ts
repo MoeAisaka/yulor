@@ -148,7 +148,8 @@ describe('self-service', () => {
         const lead = filled({ allowChildWorkers: true });
         expect(inputFrom(lead, null, 'me').execution.allowChildWorkers).toBe(true);
         expect(inputFrom(lead, null, 'other').execution.allowChildWorkers).toBe(false);
-        expect(inputFrom(pickTier(lead, 'public'), null, 'me').execution.allowChildWorkers).toBe(false);
+        expect(inputFrom(pickTier(lead, 'public'), null, 'me').execution.allowChildWorkers).toBe(true);
+        expect(inputFrom(pickTier(lead, 'department'), null, 'me').execution.allowChildWorkers).toBe(true);
         expect(mayLeadWorkers({ ...lead, memberIds: ['x'] }, 'me', null)).toBe(false);
         // Saving one that leads already, shared with another administrator, must not switch it off.
         const leads = { ...mine, shareTier: 'exclusive', audience: { mode: 'targeted', deptIds: [], accountIds: ['x'], excludeAccountIds: [] }, execution: { ...mine.execution, allowChildWorkers: true } } as unknown as DigitalSpecialist;

@@ -1752,7 +1752,10 @@ export function prepareAgySharedAccountIsolation(
             && !isConfidential
             && !isSpecialistService
             && !(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || bundle.specialistServiceOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
-        const restrictedMemoryOffered = (bundle?.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId)
+        const restrictedMemoryOffered = (bundle?.groupSafeOnly === true && !!opts.sharedReadOnlySpaceId
+            && (bundle.groupSafeTopDeptId === undefined
+                ? bundle.groupSafeSharedMemorySpace === opts.sharedReadOnlySpaceId
+                : bundle.groupSafeSharedMemorySpace === undefined && opts.marketplaceBundle?.groupSafeTopDeptId === bundle.groupSafeTopDeptId))
             || (bundle?.quickAskOnly === true && bundle.quickAskSharedMemorySpace === opts.sharedReadOnlySpaceId)
             || (bundle?.confidentialOnly === true && bundle.confidentialSharedMemorySpace === opts.sharedReadOnlySpaceId)
             || (bundle?.specialistServiceOnly === true && bundle.specialistSharedMemorySpace === opts.sharedReadOnlySpaceId);

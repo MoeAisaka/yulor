@@ -4,7 +4,7 @@ const mockGetSharedRuntime = vi.fn(() => null as any);
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/daemon/sharedRuntime', () => ({ getSharedRuntime: () => mockGetSharedRuntime() }));
 vi.mock('./agentMail', () => ({
-    AgentMailClient: class { supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
+    AgentMailClient: class { supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(async () => true); listChecked = vi.fn(async () => ({ ok: true, entries: [{ sessionId: 'H' }] })); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
     formatIncomingMail: (mail: any) => mail.text,
 }));
 const mockLiaisonPublish = vi.fn(async () => true);
@@ -74,6 +74,109 @@ describe('control mail is not a new model turn', () => {
             loop.stop();
             vi.unstubAllEnvs();
         }
+    });
+
+    it.each(['claude', 'codex', 'agy'])('reports %s background permission blocks against the executing dispatch even with queued work', async engine => {
+        const session = sessionWith({ permissionMode: 'default', orchestration: { role: 'worker',
+            hub: { sessionId: 'H', by: 'auto', boundAt: 1 }, board: [
+                { id: 'queued', state: 'dispatched', attempt: 1, dispatchId: 'next', counterpart: 'H', updatedAt: 20 },
+                { id: 'current', state: 'dispatched', attempt: 2, dispatchId: 'original', counterpart: 'H', updatedAt: 1 },
+            ] } });
+        const loop = startAgentMail(session, 'fake', () => ({ machine: 'm', engine, title: 'background' }));
+        try {
+            loop.observeTurnPrompt('[task current · attempt 2]\ndispatch  original\ngoal  test');
+            expect(await session.requestHubDecision('p', 'shell', { args: 'private-input' })).toBe(true);
+            const sent = (loop.mail as any).send.mock.calls[0][1];
+            expect(sent).toContain('[report current · attempt 2 · blocked]');
+            expect(sent).toContain('original');
+            expect(sent).not.toContain('private-input');
+            expect(session.getMetadata().orchestration.board.find((row: any) => row.id === 'current').state).toBe('blocked');
+            expect(session.getMetadata().orchestration.board.find((row: any) => row.id === 'queued').state).toBe('dispatched');
+            expect(session.sendUserTextMessage).not.toHaveBeenCalled();
+        } finally { loop.stop(); }
+    });
+
+    it('retries the original permission block after transport failure and suppresses a false completion', async () => {
+        const session = sessionWith({ orchestration: { role: 'worker', hub: { sessionId: 'H', by: 'auto', boundAt: 1 },
+            board: [{ id: 'x', state: 'dispatched', attempt: 1, dispatchId: 'first', counterpart: 'H', updatedAt: 1 }] } });
+        const onWorkerBlocked = vi.fn();
+        const loop = startAgentMail(session, 'fake', () => ({ machine: 'm', engine: 'codex', title: 't' }), undefined, { onWorkerBlocked });
+        try {
+            const send = (loop.mail as any).send.mockResolvedValueOnce({ ok: false });
+            loop.observeTurnPrompt('[task x · attempt 1]\ndispatch  first\ngoal  test');
+            expect(await session.requestHubDecision('p', 'shell', {})).toBe(false);
+            expect(onWorkerBlocked).toHaveBeenCalledOnce();
+            await loop.pollNow();
+            expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+            expect(session.getMetadata().orchestration.board[0].state).toBe('blocked');
+            await loop.pollNow();
+            expect(send).toHaveBeenCalledTimes(2);
+        } finally { loop.stop(); }
+    });
+
+    it('wakes an idle lead only for terminal retirement confirmed across empty polls', async () => {
+        vi.stubEnv('LMC_SPECIALIST_ID', 'sp_12345678');
+        vi.stubEnv('LMC_SPECIALIST_RUN_ID', 'sr_1234567890');
+        vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', '1');
+        const session = sessionWith({ orchestration: { role: 'hub', workers: [{ sessionId: 'W', by: 'auto', boundAt: 1 }],
+            board: [{ id: 'x', state: 'dispatched', attempt: 1, dispatchId: 'first', counterpart: 'W', updatedAt: 1 }] } });
+        const loop = startAgentMail(session, 'fake', () => ({ machine: 'm', engine: 'codex', title: 'lead' }));
+        try {
+            const mail = loop.mail as any;
+            mail.receive.mockImplementation(async (empty: () => void) => { empty(); return []; });
+            mail.listChecked.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true, entries: [] })
+                .mockResolvedValue({ ok: true, entries: [], retiredSessionIds: ['W'] });
+            await loop.pollNow();
+            await loop.pollNow();
+            await loop.pollNow();
+            expect(session.sendUserTextMessage).not.toHaveBeenCalled();
+            await loop.pollNow();
+            await loop.pollNow();
+            expect(session.sendUserTextMessage).toHaveBeenCalledOnce();
+            expect(session.getMetadata().orchestration.board[0]).toMatchObject({ state: 'failed', dispatchId: 'first' });
+            expect(session.getMetadata().orchestration.workers).toEqual([]);
+        } finally { loop.stop(); vi.unstubAllEnvs(); }
+    });
+
+    it('clears retired unassigned and reviewed bindings only after consistent empty polls', async () => {
+        vi.stubEnv('LMC_SPECIALIST_ID', 'sp_12345678');
+        vi.stubEnv('LMC_SPECIALIST_RUN_ID', 'sr_1234567890');
+        vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', '1');
+        const ledger = { a: { worker: 'reviewed', state: 'accepted' } };
+        const session = sessionWith({ delegationLedger: ledger, orchestration: { role: 'hub',
+            workers: ['unused', 'reviewed', 'live'].map(sessionId => ({ sessionId, by: 'auto', boundAt: 1 })) } });
+        const loop = startAgentMail(session, 'fake', () => ({ machine: 'm', engine: 'claude', title: 'lead' }));
+        try {
+            const mail = loop.mail as any;
+            mail.receive.mockImplementation(async (empty: () => void) => { empty(); return []; });
+            mail.listChecked.mockResolvedValue({ ok: true, entries: [], retiredSessionIds: ['unused', 'reviewed'] });
+            await loop.pollNow();
+            expect(session.getMetadata().orchestration.workers).toHaveLength(3);
+            await loop.pollNow();
+            expect(session.getMetadata().orchestration.workers).toMatchObject([{ sessionId: 'live' }]);
+            expect(session.getMetadata().delegationLedger).toEqual(ledger);
+            expect(session.sendUserTextMessage).not.toHaveBeenCalled();
+        } finally { loop.stop(); vi.unstubAllEnvs(); }
+    });
+
+    it('alerts once for a damaged receipt and revalidates it without losing other mail', async () => {
+        const session = sessionWith({ agentMailInbox: { broken: { phase: 'broken' } } });
+        const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'codex', title: 't' }));
+        const mail = loop.mail as any;
+        mail.supportsReceipts.mockResolvedValue(true);
+        const bad = { id: 'broken', fromSessionId: 'H', text: 'one', hop: 1, createdAt: 1 };
+        mail.receive.mockResolvedValueOnce([bad, { ...bad, id: 'another' }]).mockResolvedValue([bad]);
+        try {
+            await loop.pollNow();
+            await loop.pollNow();
+            expect(session.sendSessionEvent).toHaveBeenCalledOnce();
+            expect(session.sendUserTextMessage).toHaveBeenCalledOnce();
+            expect(mail.acknowledge).toHaveBeenCalledWith(['another']);
+            await session.updateMetadata((m: any) => ({ ...m, agentMailInbox: { broken: { phase: 'processed', relation: null, kind: 'user', at: 1 } } }));
+            await loop.pollNow();
+            expect(mail.acknowledge).toHaveBeenCalledWith(['broken']);
+            expect(session.sendUserTextMessage).toHaveBeenCalledOnce();
+        } finally { loop.stop(); }
     });
 
     it('records the dispatch before delivering a task that can fail immediately', async () => {
@@ -188,6 +291,39 @@ describe('control mail is not a new model turn', () => {
 
 describe('agent mail while a session is being handed over', () => {
     const describeSession = () => ({ machine: 'm', engine: 'claude', title: 't' });
+
+    it.each(['claude', 'codex', 'agy'])('skips group mail on %s, including forced polls and receipt negotiation', async engine => {
+        vi.useFakeTimers();
+        for (const source of ['bundle', 'metadata', 'descriptor']) {
+            const session = sessionWith({
+                ...(source === 'metadata' ? { dingtalkBot: { mode: 'group' } } : {}),
+                peerCollaborationIsolated: true,
+            });
+            const loop = startAgentMail(session, 'fake', () => ({
+                machine: 'm', engine, title: 'g', role: source === 'descriptor' ? 'group' : 'peer',
+            }), undefined, { isGroupBot: source === 'bundle' });
+            try {
+                await vi.advanceTimersByTimeAsync(310_000);
+                await loop.pollNow();
+                for (const method of ['supportsReceipts', 'receive', 'publish', 'listChecked', 'acknowledge'] as const) {
+                    expect(loop.mail[method]).not.toHaveBeenCalled();
+                }
+                expect(session.sendSessionEvent).not.toHaveBeenCalled();
+            } finally { loop.stop(); }
+        }
+        expect(mockLiaisonPoll).not.toHaveBeenCalled();
+        expect(mockLiaisonRevoke).not.toHaveBeenCalled();
+    });
+
+    it('continues polling for private bot conversations', async () => {
+        const session = sessionWith({ dingtalkBot: { mode: 'dm' } });
+        const loop = startAgentMail(session, 'fake', describeSession);
+        try {
+            await loop.pollNow();
+            expect(loop.mail.publish).toHaveBeenCalledOnce();
+            expect(loop.mail.receive).toHaveBeenCalledOnce();
+        } finally { loop.stop(); }
+    });
 
     it('collects mail for an ordinary running session', async () => {
         const mail = startAgentMail(sessionWith({}), 'token', describeSession);

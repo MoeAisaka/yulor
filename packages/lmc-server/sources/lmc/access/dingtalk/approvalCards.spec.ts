@@ -2,12 +2,16 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dingtalkConfigView, resetDingtalkConfigCacheForTest, updateDingtalkConfig } from './config';
+import { signDingtalkApproval, dingtalkConfigView, resetDingtalkConfigCacheForTest, updateDingtalkConfig } from './config';
 import { personalBotStore, resetPersonalBotStoreCacheForTest } from './personalBots';
 import { executeDingtalkGroupApproval } from './routes';
 import { notificationInboxStore } from '../../notifications/inboxStore';
 import {
     buildApprovalCardParamMap,
+    buildSpecialistPublishCard,
+    groupAuthorization,
+    namedGroupApproval,
+    selectApprovalChannel,
     buildDingtalkGroupApprovalCardDescriptor,
     dingtalkGroupTargetKey,
     buildSessionApprovalCardDescriptor,
@@ -105,7 +109,7 @@ describe('DingTalk interactive approval cards', () => {
             notificationInboxStore.resetCacheForTests();
         });
 
-        function approvalWorld(ownerAccountId: string | null) {
+        function approvalWorld(ownerAccountId: string | null, legacy = false) {
             const { fetch, calls } = mockFetchOk();
             const audit = vi.fn(async () => {});
             const clearBlockedGroup = vi.fn();
@@ -114,7 +118,7 @@ describe('DingTalk interactive approval cards', () => {
             let clock = 1_798_200_000_000;
             const roles = new Map<string, 'admin' | 'co_admin' | 'member'>();
             const manager = createDingtalkApprovalCardManager({
-                fetch: fetch as any, now: () => clock,
+                fetch: fetch as any, now: () => clock, signApproval: legacy ? undefined : signDingtalkApproval,
                 resolveDeliveryChannel: async () => ({
                     botScope: 'company', corpId: 'dingCORP1', robotCode: 'dingTEST0001',
                     cardTemplateId: 'tpl-ctrl-1.schema', getAppToken: async () => 'test-token',
@@ -137,6 +141,39 @@ describe('DingTalk interactive approval cards', () => {
                 callbackPayload(String(calls[n - 1].body.outTrackId), { userId: `staff00${n}`, slot }), { botScope: 'company' });
             return { manager, descriptor, audit, clearBlockedGroup, personalAccess, roles, calls, reserve, send, click, advance: (ms: number) => { clock += ms; } };
         }
+
+        it('retires unsigned legacy cards only for their recipient without executing a decision', async () => {
+            const legacy = approvalWorld(null, true);
+            const options = { botScope: 'company' as const };
+            await legacy.send();
+            const track = String(legacy.calls[0].body.outTrackId);
+            expect(track).not.toContain('.');
+            const upgraded = approvalWorld(null);
+            await upgraded.manager.handleCallback(callbackPayload(track, { userId: 'staff002' }), options);
+            expect(upgraded.calls).toHaveLength(0);
+            await upgraded.manager.handleCallback(callbackPayload(track), options);
+            expect(JSON.stringify(upgraded.calls)).toContain('旧版审批卡已失效');
+            expect(upgraded.audit).not.toHaveBeenCalled();
+            expect(upgraded.reserve()).toBeTypeOf('function');
+            await upgraded.manager.handleCallback(callbackPayload(track), options);
+            expect(upgraded.reserve()).toBeNull();
+        });
+
+        it('rejects a changed signature, missing corp and a tampered grant even for the intended administrator', async () => {
+            const w = approvalWorld(null);
+            await w.send();
+            const track = String(w.calls[0].body.outTrackId);
+            expect(track).toMatch(/\.[A-Za-z0-9_-]{43}$/);
+            await w.manager.handleCallback(callbackPayload(track + 'x'), { botScope: 'company' });
+            await w.manager.handleCallback(callbackPayload(track, { corpId: '' }), { botScope: 'company' });
+            const record = w.manager.getRecordForTest(track)!;
+            record.meta.conversationId = 'cidTAMPERED';
+            await w.click(1);
+            expect(w.audit).not.toHaveBeenCalled();
+            expect(dingtalkConfigView().botAllowedGroups).toEqual(['cidOLD01']);
+            await w.click(2);
+            expect(w.audit).toHaveBeenCalledTimes(1);
+        });
 
         it('notifies only admins by Web Push, persisted inbox and private card with masked Markdown fallback', async () => {
             const cards: ApprovalCardDescriptor[] = [];
@@ -299,6 +336,41 @@ describe('DingTalk interactive approval cards', () => {
             expect(personalBotStore.view(owner, true).allowedGroupIds).toEqual(ids);
             expect(w.manager.getRecordForTest(String(w.calls[0].body.outTrackId))?.resolved).toBeUndefined();
         });
+    });
+
+    it('only offers a named group authorization for the bound requester and original turn', () => {
+        const run = { id: 'work', specialistName: '助手', triggeredByAccountId: 'member', triggeredByName: '李经理',
+            dingtalkGroupReplyTarget: { conversationId: 'cidTEAM01', turnId: 'turn', senderStaffId: 'staff', senderNick: '伪造身份' },
+            pendingApproval: { id: 'approval' } } as import('../../specialists/types').SpecialistRun;
+        const card: ApprovalCardDescriptor = { kind: 'specialist', title: '', body: '', buttons: [],
+            targetKey: 'specialist:work:approval', meta: { runId: 'work', approvalId: 'approval' } };
+        const named = namedGroupApproval(card, run)!;
+        expect(named.body).toContain('李经理');
+        expect(named.body).not.toContain('伪造身份');
+        expect(named.meta.groupAuthorization).toBe(groupAuthorization(run));
+        expect(namedGroupApproval(card, { ...run, triggeredByAccountId: null })).toBeNull();
+        expect(namedGroupApproval({ ...card, meta: { ...card.meta, approvalId: 'stale' } }, run)).toBeNull();
+        expect(groupAuthorization({ ...run, dingtalkGroupReplyTarget: { ...run.dingtalkGroupReplyTarget!, turnId: 'new' } }))
+            .not.toBe(named.meta.groupAuthorization);
+    });
+
+    it('chooses a matching interactive channel per reviewer, with same-tenant Markdown fallback only', () => {
+        const company = { botScope: 'company' as const, corpId: 'corp', robotCode: 'app', cardTemplateId: '', getAppToken: async () => 'test' };
+        const personal = { ...company, botScope: 'personal' as const, personalOwnerAccountId: 'owner', cardTemplateId: 'card' };
+        expect(selectApprovalChannel('corp', company, personal)).toBe(personal);
+        expect(selectApprovalChannel('corp', company, null)).toBe(company);
+        expect(selectApprovalChannel('other', company, personal)).toBeNull();
+        expect(selectApprovalChannel('corp', null, personal)).toBe(personal);
+    });
+
+    it('binds public specialist approval decisions to one revision and escapes applicant text', () => {
+        const input = { id: 'sp_0123456789', name: '设计', requesterName: '@全员', role: '设计', duty: '[点击](fake)', updatedAt: 20 };
+        const descriptor = buildSpecialistPublishCard(input);
+        expect(descriptor).toMatchObject({ kind: 'specialist_publish', meta: { specialistId: input.id, updatedAt: 20 } });
+        expect(descriptor.buttons.map(b => b.action)).toEqual(['approve', 'reject']);
+        expect(descriptor.body).not.toContain('@全员');
+        expect(descriptor.body).not.toContain('[点击](fake)');
+        expect(buildSpecialistPublishCard({ ...input, updatedAt: 21 }).targetKey).not.toBe(descriptor.targetKey);
     });
 
     it('builds flat control-card params with cleared unused slots and clean labels', () => {

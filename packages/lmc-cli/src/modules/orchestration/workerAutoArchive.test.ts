@@ -30,6 +30,22 @@ function makeSession(meta: Partial<Metadata>) {
 }
 
 describe('workerAutoArchive', () => {
+    it('retries failed archive requests and keeps the runner alive on new activity during retry', async () => {
+        const session = makeSession({ orchestration: { role: 'worker', hub: { sessionId: 'hub', by: 'auto', boundAt: 1 } } });
+        const onArchiveExit = vi.fn();
+        const archiveRemote = vi.fn().mockRejectedValueOnce(new Error('offline'));
+        const ctrl = createWorkerAutoArchive({ session, token: '', serverUrl: '', archiveRemote, onArchiveExit,
+            idlePollMs: 1000, acceptedGraceMs: 5 });
+        archiveRemote.mockImplementationOnce(async () => ctrl.cancel('new task'));
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(5);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(archiveRemote).toHaveBeenCalledTimes(2);
+        expect(onArchiveExit).not.toHaveBeenCalled();
+        ctrl.stop();
+    });
+
     beforeEach(() => {
         vi.useFakeTimers();
     });
@@ -416,6 +432,49 @@ describe('workerAutoArchive', () => {
         ctrl.scheduleAfterAccepted();
         await vi.advanceTimersByTimeAsync(15_000);
         expect(onArchiveExit).not.toHaveBeenCalled();
+        ctrl.stop();
+    });
+
+    it.each(['cancel', 'busy', 'dispatch', 'rebind'] as const)('rechecks after a schedule lookup or CAS replay (%s)', async change => {
+        const session = makeSession({ orchestration: { role: 'worker', hub: { sessionId: 'h', by: 'auto', boundAt: 1 } } });
+        const archiveRemote = vi.fn();
+        let busy = false;
+        const ctrl = createWorkerAutoArchive({ session, token: '', serverUrl: '', acceptedGraceMs: 1, archiveRemote,
+            isBusy: () => busy, hasEnabledRoutine: () => {
+                if (change === 'cancel') ctrl.cancel();
+                if (change === 'busy') busy = true;
+                return false;
+            } });
+        const write = session.updateMetadata.getMockImplementation()!;
+        session.updateMetadata.mockImplementationOnce(handler => write(m => handler({ ...m,
+            orchestration: { role: 'worker', hub: { sessionId: 'h', by: 'auto', boundAt: change === 'rebind' ? 2 : 1 },
+                board: change === 'dispatch' ? [{ id: 't', title: 'work', counterpart: 'h', firstAt: 1, updatedAt: 1, attempt: 1, state: 'dispatched' }] : [] },
+        })));
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(5);
+        expect(archiveRemote).not.toHaveBeenCalled();
+        expect(session.getMetadata().lifecycleState).not.toBe('archived');
+        ctrl.stop();
+    });
+
+    it('keeps direct children for review and rework and retries failed archive writes after acceptance', async () => {
+        const session = makeSession({ orchestration: { role: 'worker', hub: { sessionId: 'h', by: 'auto', boundAt: 1 },
+            board: [{ id: 't', title: 'work', counterpart: 'h', firstAt: 1, updatedAt: 1, attempt: 1, state: 'done' }] } });
+        const archiveRemote = vi.fn();
+        const ctrl = createWorkerAutoArchive({ session, token: '', serverUrl: '', specialistChild: true, archiveRemote,
+            reportIdleMs: 10, acceptedGraceMs: 10, idlePollMs: 1000, idleSweepMs: 1000 });
+        ctrl.scheduleAfterReportDone('t');
+        await vi.advanceTimersByTimeAsync(2000);
+        session.getMetadata().orchestration!.board![0].state = 'rejected';
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(archiveRemote).not.toHaveBeenCalled();
+        session.getMetadata().orchestration!.board![0].state = 'accepted';
+        session.updateMetadata.mockRejectedValueOnce(new Error('transient'));
+        ctrl.scheduleAfterAccepted();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(archiveRemote).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(archiveRemote).toHaveBeenCalledTimes(1);
         ctrl.stop();
     });
 

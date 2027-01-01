@@ -1990,6 +1990,9 @@ describe('sharedAccountPolicyProxy', () => {
     });
 
     it.each([
+        ['department has no host template', { sharedAllSpaceId: 'shared-all' }, { ...groupBundle(), groupSafeTopDeptId: '42' }],
+        ['two competing grants', { sharedAllSpaceId: 'shared-all', deptSpaceIdTemplate: 'dept-{topDeptId}' }, { ...groupBundle('shared-all'), groupSafeTopDeptId: '42' }],
+        ['root department', { deptSpaceIdTemplate: 'dept-{topDeptId}' }, { ...groupBundle(), groupSafeTopDeptId: '1' }],
         ['the center names no Space', { sharedAllSpaceId: 'shared-all' }, groupBundle()],
         ['the host does not opt in', {}, groupBundle('shared-all')],
         ['the two names differ', { sharedAllSpaceId: 'shared-all' }, groupBundle('company')],
@@ -2014,6 +2017,40 @@ describe('sharedAccountPolicyProxy', () => {
         expect(runtime.agyPluginLinks).toEqual([]);
         expect(nmem.requests).toEqual([]);
         expect(readFileSync(join(runtime.userRoot!, 'AGENTS.md'), 'utf8')).toContain('### Personal Memory (Disabled)');
+    });
+
+    it('pins group reads to the attested department, rejects writes and rechecks the audience on access', async () => {
+        const nmem = await startFakeNmem();
+        const { lmcHome, hostHome, writePolicy } = prepareNmemHost(nmem.url);
+        writePolicy({ sharedAllSpaceId: 'shared-all', deptSpaceIdTemplate: 'dept-{topDeptId}' });
+        let bundle = { ...groupBundle(), groupSafeTopDeptId: '42' };
+        const runtime = await startSharedAccountPolicyRuntime({
+            accountId: 'acct_group', accountUsername: 'host', marketplaceBundle: bundle,
+            workspaceDir: join(lmcHome, 'ws'), engine: 'agy', lmcHomeDir: lmcHome, hostHomeDir: hostHome,
+            getAuthToken: () => 'fixture', fetchMarketplaceBundle: async () => bundle,
+        });
+        runtimes.push(runtime);
+        expect(runtime.sharedReadOnlySpaceIds).toEqual(['dept-42']);
+        expect(runtime.groupSafeReadOnlyNmemMounted).toBe(true);
+        const mcp = runtime.mcpServers['nowledge-mem'] as { url: string; headers: Record<string, string> };
+        const call = async (name: string) => {
+            const res = await fetch(mcp.url, {
+                method: 'POST', headers: { ...mcp.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { space_id: 'shared-all' } } }),
+            });
+            await res.text();
+            return res.status;
+        };
+        expect(await call('memory_search')).toBe(200);
+        expect(nmem.mcpCalls()[0].message.params.arguments.space_id).toBe('dept-42');
+        expect(nmem.mcpCalls()[0].headers['x-nmem-space-id']).toBe('dept-42');
+        await call('memory_add');
+        bundle = { ...bundle, groupSafeTopDeptId: '43' };
+        expect(await call('memory_search')).toBe(403);
+        runtime.syncMarketplaceRules(groupBundle());
+        expect(await call('memory_search')).toBe(403);
+        expect(nmem.mcpCalls()).toHaveLength(1);
+        expect(nmem.writes()).toEqual([]);
     });
 
     it('detects when another session of the account took over the shared Antigravity memory route', async () => {

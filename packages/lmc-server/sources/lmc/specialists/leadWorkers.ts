@@ -2,7 +2,8 @@ import type { Prisma } from '@/generated/client';
 import { db } from '@/storage/db';
 import { AccessError } from '../access/policy';
 import type { RuntimeScope } from '../access/runtimeScope';
-import { childSlots, isAdminExclusive, matchesLeadSnapshot } from './leadPolicy';
+import { clusterStore } from '../access/clusterStore';
+import { childSlots, isAdminExclusive, matchesLeadSnapshot, sharedLeadAudience } from './leadPolicy';
 import { specialistStore } from './store';
 import type { DigitalSpecialist, SpecialistRun } from './types';
 
@@ -16,6 +17,13 @@ export async function canMintLead(
         || liveRun.specialistId !== run.specialistId || liveRun.sessionId !== run.sessionId) return false;
     const current = specialistStore.getSpecialist(run.specialistId);
     if (!current || !matchesLeadSnapshot(current, liveRun) || !matchesLeadSnapshot(spec, run)) return false;
+    if (sharedLeadAudience(current.audience)) {
+        if (clusterStore.getMachineMode(current.execution.machineId) !== 'cluster') return false;
+        const owner = await tx.account.findUnique({ where: { id: current.ownerAccountId }, select: { enabled: true } });
+        const host = await tx.machine.findUnique({ where: { id: current.execution.machineId },
+            select: { account: { select: { enabled: true, role: true } } } });
+        return owner?.enabled === true && host?.account.enabled === true && host.account.role === 'admin';
+    }
     return isAdminExclusive(current.ownerAccountId, current.audience, id =>
         tx.account.findUnique({ where: { id }, select: { role: true, enabled: true } }));
 }
@@ -31,6 +39,7 @@ export async function requireLeadRun(
     if (!scope.specialistService || scope.botMode || scope.quickAsk || scope.confidential
         || !parent || !spec || !run || spec.serviceAccountId !== accountId || run.sessionId !== parent
         || !['queued', 'running'].includes(run.status) || !await canMintLead(spec, run, tx)) throw denied;
+    if (sharedLeadAudience(spec.audience) && scope.machineId !== spec.execution.machineId) throw denied;
     if (scope.specialistChildWorker) {
         const row = await tx.session.findUnique({ where: { id: scope.sessionId }, select: { accountId: true, tag: true } });
         if (!row || row.accountId !== accountId || !childSlots(parent).includes(row.tag)) throw denied;

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clusterStore } from '../access/clusterStore';
 import { requireSessionAction } from '../access/execution';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
 import { clearBotTurnAttributionForTest, markBotTurnAttributionEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from '../access/dingtalk/botTurnAttribution';
@@ -34,9 +35,14 @@ describe('Digital Specialists (v2.10.160)', () => {
     const registerDingtalkGroupReceipt = vi.fn(() => true);
     const attachOrResumeSession = vi.fn();
     let finishAlerts: Array<{ runId: string; status: string; recipients: string[] }>;
+    let pendingChild = false;
+    let failResume: false | 'safe' | 'uncertain' = false;
+    let childWorking = false;
+    let retryDeferredTurns: ReturnType<typeof registerSpecialistRoutes>['retryDeferredTurns'];
     let supportsIsolation: boolean;
     let missingDispatchMachine: boolean;
     let settleTurn: ReturnType<typeof registerSpecialistRoutes>['settleTurn'];
+    let applyPublishReview: ReturnType<typeof registerSpecialistRoutes>['applyPublishReview'];
     let scheduler: ReturnType<typeof registerSpecialistRoutes>['scheduler'];
     let nowMs: number;
     let nextSessionSeq: number;
@@ -109,11 +115,18 @@ describe('Digital Specialists (v2.10.160)', () => {
         noCluster = false;
         beforeCreatorOptions.mockReset();
         app = Fastify();
+        pendingChild = false;
+        childWorking = false;
+        failResume = false;
         supportsIsolation = true;
         missingDispatchMachine = false;
         const reg = registerSpecialistRoutes(app, {
             loadDispatchMachine: async id => missingDispatchMachine ? null : ({ accountId: id === 'mach_eng_pc' ? 'acct_eng' : 'acct_admin',
-                supportsIsolation: async () => supportsIsolation }),
+                cluster: id === 'mach_1', supportsIsolation: async () => supportsIsolation }),
+            guardChildCompletion: async (_session, finish, options) => {
+                if (childWorking) { options?.onWorking?.(); return null; }
+                return pendingChild ? options?.failUnreviewed?.() ?? null : finish();
+            },
             cleanupChildWorkers,
             onAudit: hrAudit,
             onPublishReviewRequested: reviewRequested,
@@ -147,6 +160,7 @@ describe('Digital Specialists (v2.10.160)', () => {
                 return { ok: true, sessionId: `sess_spec_${nextSessionSeq++}` };
             },
             continueSpecialistSession: async ({ specialist, run, sessionId, prompt, machineId, allowedMarketplaceItemIds }) => {
+                if (failResume) return { ok: false, retryCold: failResume === 'safe' };
                 continuedPayloads.push({ sessionId, runId: run.id, prompt, machineId, allowedMarketplaceItemIds, allowChildWorkers: specialist?.execution.allowChildWorkers });
                 return { ok: true };
             },
@@ -198,7 +212,9 @@ describe('Digital Specialists (v2.10.160)', () => {
             now: () => nowMs,
         });
         settleTurn = reg.settleTurn;
+        retryDeferredTurns = reg.retryDeferredTurns;
         scheduler = reg.scheduler;
+        applyPublishReview = reg.applyPublishReview;
         await app.ready();
     });
 
@@ -825,6 +841,24 @@ describe('Digital Specialists (v2.10.160)', () => {
         return approved.json().specialist;
     }
 
+    it('binds card approval and rejection to a live reviewer and the exact publication revision', async () => {
+        const { id } = await approvedPublic();
+        await editMine(id, { name: 'Card approval test' });
+        const reviewer = { id: 'acct_coadmin', role: 'co_admin' as const, displayName: 'Reviewer' };
+        const old = specialistStore.getSpecialist(id)!.updatedAt;
+        await editMine(id, { duty: 'Check the new revision' });
+        const expectedUpdatedAt = specialistStore.getSpecialist(id)!.updatedAt;
+        for (const decision of ['reject', 'approve'] as const) {
+            await expect(applyPublishReview(reviewer, id, { decision, expectedUpdatedAt: old }))
+                .rejects.toMatchObject({ code: 'review_revision_mismatch' });
+        }
+        await expect(applyPublishReview({ ...reviewer, role: 'member' }, id, { decision: 'approve', expectedUpdatedAt }))
+            .rejects.toMatchObject({ code: 'review_forbidden' });
+        const result = await applyPublishReview(reviewer, id, { decision: 'approve', expectedUpdatedAt });
+        expect(result.publishReview).toMatchObject({ status: 'approved', reviewedByAccountId: reviewer.id });
+        expect(result.audience.mode).toBe('all');
+    });
+
     it('serializes overlapping sample and instruction edits against the latest pending revision', async () => {
         const { id } = await approvedPublic();
         let resume!: () => void;
@@ -938,8 +972,8 @@ describe('Digital Specialists (v2.10.160)', () => {
         const lead = { ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive };
         const invalid = [
             { ownerAccountId: 'acct_owner' }, { ownerAccountId: 'acct_coadmin' }, { ownerAccountId: 'missing' },
-            { accessScope: 'public', audience: undefined }, { accessScope: 'public', audience: exclusive }, { audience: { ...exclusive, mode: 'all' } },
-            { audience: { ...exclusive, deptIds: ['dept-eng'] } },
+            { audience: { ...exclusive, mode: 'all' }, execution: { ...leadExecution, machineId: 'mach_eng_pc' } },
+            { audience: { ...exclusive, deptIds: ['dept-eng'] }, execution: { ...leadExecution, machineId: 'mach_eng_pc' } },
             { audience: { ...exclusive, accountIds: ['acct_admin', 'acct_ops'] } },
         ];
         for (const change of invalid) {
@@ -965,6 +999,128 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(disabled.json().specialist.execution.allowChildWorkers).toBe(false);
     });
 
+    it.each(['all', 'department'])('allows members to dispatch authorized cluster leads (%s)', async tier => {
+        const audience = tier === 'all' ? { ...exclusive, mode: 'all' } : { ...exclusive, deptIds: ['dept-eng'] };
+        const created = await createSampleSpecialist({ execution: leadExecution, audience });
+        expect(created.statusCode).toBe(201);
+        const id = created.json().specialist.id;
+        const dispatch = (actor: string) => app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch',
+            headers: { authorization: 'Bearer ' + actor }, payload: { title: 'Check scope', prompt: 'Check scope' } });
+        expect((await dispatch('eng-web')).statusCode).toBe(201);
+        expect(dispatchedPayloads.at(-1)?.prompt).toContain('spawn_worker');
+        expect((await dispatch('group-bot')).statusCode).toBe(tier === 'all' ? 201 : 404);
+        expect((await dispatch('ops-web')).statusCode).toBe(tier === 'all' ? 201 : 404);
+    });
+
+    it('permits only an authenticated admin to disable a lead that lost cluster eligibility', async () => {
+        const spec = (await createSampleSpecialist({ execution: leadExecution })).json().specialist;
+        missingDispatchMachine = true;
+        const patch = (payload: object, actor = 'admin-web') => app.inject({
+            method: 'PATCH', url: '/v1/lmc/specialists/admin/' + spec.id, headers: { authorization: 'Bearer ' + actor }, payload,
+        });
+        for (const actor of ['owner-web', 'admin-device', 'coadmin-web']) {
+            expect((await patch({ enabled: false }, actor)).statusCode).toBe(403);
+        }
+        expect((await patch({ enabled: false, name: 'New lead' })).statusCode).toBe(400);
+        expect(specialistStore.getSpecialist(spec.id)?.enabled).toBe(true);
+        expect((await patch({ enabled: false })).statusCode).toBe(200);
+        expect(specialistStore.getSpecialist(spec.id)?.enabled).toBe(false);
+        expect((await patch({ enabled: true })).statusCode).toBe(400);
+    });
+
+    it('also allows a pure admin disable through the owner editor without rewriting the lead workspace', async () => {
+        const spec = (await createSampleSpecialist({ execution: leadExecution })).json().specialist;
+        const original = specialistStore.getSpecialist(spec.id)!.execution;
+        missingDispatchMachine = true;
+        const edit = (actor: string, payload: object) => app.inject({ method: 'PATCH',
+            url: '/v1/lmc/specialists/mine/' + spec.id, headers: { authorization: 'Bearer ' + actor }, payload });
+        for (const actor of ['admin-device', 'eng-web', 'owner-web']) {
+            expect((await edit(actor, { enabled: false })).statusCode).toBeGreaterThanOrEqual(400);
+        }
+        expect((await edit('admin-web', { enabled: false, name: 'mixed' })).statusCode).toBeGreaterThanOrEqual(400);
+        expect((await edit('admin-web', { enabled: false })).statusCode).toBe(200);
+        expect(specialistStore.getSpecialist(spec.id)).toMatchObject({ enabled: false, execution: original });
+        expect((await edit('admin-web', { enabled: true })).statusCode).toBeGreaterThanOrEqual(400);
+    });
+
+    it.each(['schedule', 'webhook'] as const)('isolates a remote admin lead and child on %s even with a dedicated directory', async triggerKind => {
+        const directory = '/data/specialists/designer';
+        const run = { specialistId: 'sp_12345678', triggerKind, executionSnapshot: {
+            machineId: 'remote', permissionMode: 'yolo' as const, allowedMarketplaceItemIds: [], allowChildWorkers: true,
+        } };
+        for (const allowChildWorkers of [true, false]) {
+            const policy = await specialistWorkspacePolicy({
+                loadAccount: async id => ({ id, role: 'admin', displayName: id, enabled: true }),
+            }, { ownerAccountId: 'admin', slug: 'designer', audience: exclusive, execution: {
+                ...leadExecution, machineId: 'remote', directory, agent: 'codex', permissionMode: 'yolo', allowChildWorkers,
+                useWorktree: false, allowedMarketplaceItemIds: [], systemInstructions: '',
+            } }, { id: 'remote', accountId: 'another-admin' }, null, run);
+            expect(policy).toEqual({ isolated: true, adminExclusive: false, managedDirectory: undefined });
+            expect(specialistToolchainGrant(policy, run, '__specialist__sp_12345678')).toEqual({});
+        }
+    });
+
+    it.each(['match', 'isolated', 'other caller', 'configuration changed', 'busy', 'unavailable', 'uncertain', 'group'])('continues only eligible runs (%s)', async scenario => {
+        const shared = ['isolated', 'group', 'other caller'].includes(scenario);
+        const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin',
+            audience: shared ? { ...exclusive, mode: 'all' } : exclusive })).json().specialist;
+        const dispatch = async (actor: string, reuseRunId?: string) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+                headers: { authorization: 'Bearer ' + actor }, payload: { title: 'Continue', prompt: 'Follow up', reuseRunId } });
+            expect(response.statusCode).toBe(reuseRunId && scenario === 'uncertain' ? 502 : 201);
+            return response.json().run;
+        };
+        const actor = shared ? 'eng-web' : 'admin-web';
+        const first = await dispatch(actor);
+        if (scenario !== 'busy') specialistStore.reportFromSession({ sessionId: first.sessionId, runId: first.id,
+            action: 'complete', summary: 'original' }, nowMs);
+        if (scenario === 'configuration changed') specialistStore.updateSpecialist(spec.id, { execution: { model: 'other' } }, nowMs);
+        failResume = scenario === 'unavailable' ? 'safe' : scenario === 'uncertain' ? 'uncertain' : false;
+        specialistStore.resetCacheForTests();
+        const second = await dispatch(scenario === 'other caller' ? 'ops-web' : scenario === 'group' ? 'group-bot' : actor, first.id);
+        expect(second.id).not.toBe(first.id);
+        expect(continuedPayloads.length).toBe(scenario === 'match' ? 1 : 0);
+        expect(dispatchedPayloads).toHaveLength(['match', 'uncertain'].includes(scenario) ? 1 : 2);
+        if (scenario !== 'group') expect(first.sessionId === second.sessionId).toBe(scenario === 'match');
+        expect(specialistStore.getRun(first.id)?.summary).toBe(scenario === 'busy' ? null : 'original');
+        if (scenario === 'match') {
+            expect((await dispatch(actor, first.id)).sessionId).not.toBe(first.sessionId);
+            expect(continuedPayloads[0].runId).toBe(second.id);
+        }
+    });
+
+    it.each(['reviewed', 'abandoned', 'working', 'superseded'])('retries only a pending lead turn and closes it once (%s)', async scenario => {
+        const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive })).json().specialist;
+        specialistStore.setSpecialistServiceAccountId(spec.id, 'svc', nowMs);
+        const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+            headers: adminHeaders, payload: { title: 'Inspect', prompt: 'Summarize' } });
+        const run = response.json().run;
+        pendingChild = true;
+        await settleTurn(run.sessionId, 'svc', run.id, 'pending', 8);
+        expect(specialistStore.getRun(run.id)?.status).toBe('running');
+        expect(cleanupChildWorkers).not.toHaveBeenCalled();
+        if (scenario === 'superseded') await settleTurn(run.sessionId, 'svc', run.id, 'newer', 9);
+        pendingChild = scenario === 'abandoned';
+        childWorking = scenario === 'working';
+        nowMs += 6 * 60_000;
+        await retryDeferredTurns();
+        await retryDeferredTurns();
+        const updated = specialistStore.getRun(run.id);
+        expect(updated?.status).toBe(childWorking ? 'running' : pendingChild ? 'failed' : 'completed');
+        if (scenario === 'superseded') expect(updated?.summary).toBe('newer');
+        expect(cleanupChildWorkers).toHaveBeenCalledTimes(childWorking ? 0 : 1);
+        expect(finishAlerts).toHaveLength(childWorking ? 0 : 1);
+        if (scenario === 'working') {
+            childWorking = false;
+            pendingChild = true;
+            await retryDeferredTurns();
+            expect(specialistStore.getRun(run.id)?.status).toBe('running');
+            pendingChild = false;
+            await retryDeferredTurns();
+            expect(specialistStore.getRun(run.id)?.status).toBe('completed');
+        }
+    });
+
     it('binds delegation to the run snapshot, blocks recursive specialist dispatch and cleans up on completion', async () => {
         const created = await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive });
         const spec = created.json().specialist;
@@ -984,11 +1140,34 @@ describe('Digital Specialists (v2.10.160)', () => {
             const refused = await app.inject({ method: 'POST', url, headers, payload });
             expect(refused.statusCode).toBe(403);
             expect(refused.json().code).toBe('specialist_cannot_dispatch');
+            pendingChild = true;
+            const early = await app.inject({ method: 'POST', url: `/v1/lmc/specialists/runs/${run.id}/report`, headers,
+                payload: { sessionId: run.sessionId, action: 'complete', summary: 'premature' } });
+            expect(early.json().code).toBe('child_review_pending');
+            await settleTurn(run.sessionId, 'acct_admin', run.id, 'premature');
+            expect(specialistStore.getRun(run.id)?.status).toBe('running');
+            expect(cleanupChildWorkers).not.toHaveBeenCalled();
+            pendingChild = false;
             const complete = await app.inject({ method: 'POST', url: `/v1/lmc/specialists/runs/${run.id}/report`, headers,
                 payload: { sessionId: run.sessionId, action: 'complete', summary: '校验完毕' } });
             expect(complete.statusCode).toBe(200);
             expect(cleanupChildWorkers).toHaveBeenCalledWith(run.sessionId);
         } finally { delete TOKENS['lead-session']; }
+    });
+
+    it('lets a fatal parent failure retire children but still checks the reporting session', async () => {
+        const spec = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive })).json().specialist;
+        const response = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + spec.id + '/dispatch',
+            headers: adminHeaders, payload: { title: 'Inspect', prompt: 'Summarize' } });
+        const run = response.json().run;
+        childWorking = true;
+        const fatal = (sessionId: string) => app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+            headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId, action: 'fail', error: 'fatal' } });
+        expect((await fatal('other')).statusCode).toBe(403);
+        expect(cleanupChildWorkers).not.toHaveBeenCalled();
+        expect((await fatal(run.sessionId)).statusCode).toBe(200);
+        expect(specialistStore.getRun(run.id)?.status).toBe('failed');
+        expect(cleanupChildWorkers).toHaveBeenCalledWith(run.sessionId);
     });
 
     it.each([true, false])('revalidates the lead at approval continuation (unchanged workspace=%s)', async (unchanged) => {
@@ -1029,6 +1208,30 @@ describe('Digital Specialists (v2.10.160)', () => {
         host.account.role = 'co_admin';
         expect(canUseChildMachine(host, 'parent', 'owner', 'parent')).toBe(false);
         expect(canUseChildMachine(null, 'parent', 'owner', 'parent')).toBe(false);
+    });
+
+    it('requires the same live cluster and execution snapshot for a department child', async () => {
+        const mode = vi.spyOn(clusterStore, 'getMachineMode').mockReturnValue('cluster');
+        try {
+            const specialistId = (await createSampleSpecialist({ execution: leadExecution })).json().specialist.id;
+            specialistStore.setSpecialistServiceAccountId(specialistId, 'svc', nowMs);
+            const response = await app.inject({ method: 'POST', url: `/v1/lmc/specialists/${specialistId}/dispatch`,
+                headers: { authorization: 'Bearer eng-web' }, payload: { title: 'Department lead', prompt: 'Check permission' } });
+            const run = response.json().run;
+            const child = { specialistService: true as const, specialistId, specialistRunId: run.id, sessionId: 'child',
+                machineId: 'mach_1', specialistChildWorker: true as const, parentSessionId: run.sessionId };
+            const tx = { account: { findUnique: async () => ({ enabled: true }) },
+                machine: { findUnique: async () => ({ account: { role: 'admin', enabled: true } }) },
+                session: { findUnique: async () => ({ accountId: 'svc', tag: `specialist-worker:${run.sessionId}:0` }) } } as any;
+            await expect(requireLeadRun(child, 'svc', tx)).resolves.toMatchObject({ parent: run.sessionId });
+            expect(manualCaller('svc', child)).toBeNull();
+            await expect(requireLeadRun({ ...child, machineId: 'other' }, 'svc', tx)).rejects.toMatchObject({ statusCode: 403 });
+            mode.mockReturnValue('pinned');
+            await expect(requireLeadRun(child, 'svc', tx)).rejects.toMatchObject({ statusCode: 403 });
+            mode.mockReturnValue('cluster');
+            specialistStore.updateSpecialist(specialistId, { execution: { model: 'changed' } }, nowMs);
+            await expect(requireLeadRun(child, 'svc', tx)).rejects.toMatchObject({ statusCode: 403 });
+        } finally { mode.mockRestore(); }
     });
 
     it('checks the live account, session, child slot and run state on delegated operations', async () => {

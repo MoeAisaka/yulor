@@ -90,7 +90,7 @@ function isSafeCodexRelPath(relPath: unknown): relPath is string {
     return true;
 }
 
-function findCodexRollout(codexHomeDir: string, threadId: string): { absPath: string; relPath: string } | null {
+export function findCodexRollout(codexHomeDir: string, threadId: string): { absPath: string; relPath: string } | null {
     const sessionsRoot = join(codexHomeDir, 'sessions');
     if (!existsSync(sessionsRoot)) return null;
     const stack: Array<{ dir: string; depth: number }> = [{ dir: sessionsRoot, depth: 0 }];

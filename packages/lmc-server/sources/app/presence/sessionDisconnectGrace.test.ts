@@ -105,7 +105,34 @@ describe('createSessionDisconnectGraceTracker', () => {
 
         expect(markSessionInactive).not.toHaveBeenCalled();
         expect(onError).toHaveBeenCalledTimes(1);
+        expect(tracker.pendingCount()).toBe(1);
+        tracker.cancel('sess-1');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(hasLiveRunnerSocket).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-probes after transient failure and retries only unfinished cleanup', async () => {
+        const probe = vi.fn(async () => false).mockRejectedValueOnce(new Error('transient'));
+        const mark = vi.fn(async () => {});
+        const retire = vi.fn(async () => {}).mockRejectedValueOnce(new Error('retry'));
+        const tracker = createSessionDisconnectGraceTracker({ graceMs: 100, hasLiveRunnerSocket: probe, markSessionInactive: mark });
+        tracker.schedule('u', 's', retire);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(retire).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(probe).toHaveBeenCalledTimes(3);
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(retire).toHaveBeenCalledTimes(2);
         expect(tracker.pendingCount()).toBe(0);
+    });
+
+    it('never retires the child when a runner reconnects during deactivation', async () => {
+        const retire = vi.fn();
+        const tracker = createSessionDisconnectGraceTracker({ graceMs: 100, hasLiveRunnerSocket: async () => false,
+            markSessionInactive: async () => { tracker.cancel('s'); } });
+        tracker.schedule('u', 's', retire);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(retire).not.toHaveBeenCalled();
     });
 
     it('clears all timers on shutdown', async () => {

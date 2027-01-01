@@ -18,7 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
 import { installStdioBridgeLifecycleGuards } from '@/codex/mcpBridgeLifecycle';
-import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
+import { ORCHESTRATION_TOOL_DEFS, ORCHESTRATION_TOOL_NAMES, orchestrationBridgeTimeout } from '@/modules/orchestration/toolSchemas';
 import {
   getYulorToolNamesForActor,
   LIST_SESSIONS_TOOL_DEF,
@@ -199,17 +199,18 @@ async function main() {
     } catch {
       client = await ensureHttpClient();
     }
+    const timeout = orchestrationBridgeTimeout(name, args);
     // Phase 2: dispatch tool call. Never blindly replay mutating tools after dispatch;
     // only reset the broken transport for subsequent calls, and retry strictly read-only tools on transport drop.
     try {
-      return await client.callTool({ name, arguments: args });
+      return await client.callTool({ name, arguments: args }, undefined, timeout);
     } catch (firstErr) {
       if (isBridgeTransportDrop(firstErr)) {
         await resetHttpClient(client);
         if (READONLY_BRIDGE_TOOLS.has(name)) {
           try {
             const freshClient = await ensureHttpClient();
-            return await freshClient.callTool({ name, arguments: args });
+            return await freshClient.callTool({ name, arguments: args }, undefined, timeout);
           } catch {
             throw firstErr;
           }

@@ -27,6 +27,22 @@ function makeWorkerMetadata(state: 'dispatched' | 'done' = 'dispatched'): Metada
 }
 
 describe('createWorkerUnreportedTurnGuard', () => {
+    it('keeps the executing turn distinct from subsequent deliveries and ordinary chat', async () => {
+        const meta = makeWorkerMetadata();
+        const board = meta.orchestration!.board!;
+        board.push({ ...board[0], id: 'other', dispatchId: 'next', updatedAt: 2000 });
+        const sendMail = vi.fn(async () => ({ ok: true as const }));
+        const guard = createWorkerUnreportedTurnGuard({ selfId: 'worker-1', metadata: () => meta,
+            updateMetadata: async () => {}, sendMail, hasPendingMessages: () => true });
+        guard.observeTurnPrompt('[task review-round-1 · attempt 1]\ndispatch  disp-123\ngoal  run\nacceptance  ok');
+        guard.noteTaskDelivered({ id: 'other', attempt: 1, dispatchId: 'next' });
+        expect(await guard.onTurnCompleted('first')).toBe(true);
+        expect(sendMail).toHaveBeenCalledWith('hub-1', expect.stringContaining('[report review-round-1 · attempt 1 · done]'));
+        guard.observeTurnPrompt('manual user message');
+        expect(await guard.onTurnCompleted('chat')).toBe(false);
+        expect(sendMail).toHaveBeenCalledOnce();
+    });
+
     it('auto-forwards final assistant reply as a standard [report] envelope when worker ends turn without report_task', async () => {
         let meta = makeWorkerMetadata('dispatched');
         const sent: Array<{ to: string; text: string }> = [];

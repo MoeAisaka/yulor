@@ -1,3 +1,5 @@
+import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
+import { readMessageIntent } from '@/utils/queueControlRequest';
 import { parseSpecialCommand } from '@/parsers/specialCommands';
 import type { PendingAttachment } from '@/utils/MessageQueue2';
 
@@ -6,6 +8,11 @@ type CodexUserTextQueue<T> = {
     pushIsolated?: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string; coalesceKey?: string }) => void;
     pushIsolateAndClear: (message: string, mode: T, attachments?: PendingAttachment[], options?: { key?: string; coalesceKey?: string }) => void;
 };
+
+export function codexMessageRouting(worker: boolean, text: string, meta: unknown) {
+    const taskMail = worker && !!extractTaskTargetFromPrompt(text);
+    return { taskMail, intent: taskMail ? 'queue' as const : readMessageIntent(meta) };
+}
 
 export function isCodexClearText(text: string): boolean {
     return parseSpecialCommand(text).type === 'clear';

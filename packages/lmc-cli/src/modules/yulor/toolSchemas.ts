@@ -628,6 +628,8 @@ export const YULOR_PLATFORM_TOOL_DEFS: Record<
                 .describe('Operation: list (available specialists), runs (public deliverable & run ledger), status (single run detail), dispatch (submit task order to specialist_id), hr_create_specialist (active Cyber HR only), report_progress / report_complete / report_fail / request_approval (bound specialist session callbacks; run_id defaults to LMC_SPECIALIST_RUN_ID).'),
             specialist_id: z.string().regex(/^sp_[a-z0-9]{8,24}$/).optional()
                 .describe('Target Digital Specialist ID (`sp_*`) for dispatch or filtering runs.'),
+            reuse_run_id: z.string().regex(/^sr_[a-z0-9]{10,32}$/).optional()
+                .describe('For dispatch, try to resume your own finished run on the same specialist and configuration. A new run is always recorded.'),
             run_id: z.string().regex(/^sr_[a-z0-9]{10,32}$/).optional()
                 .describe('Specialist run ID (`sr_*`) for status or bound session report actions (defaults to LMC_SPECIALIST_RUN_ID when inside a specialist run).'),
             status: z.enum(['queued', 'running', 'needs_approval', 'completed', 'failed', 'cancelled']).optional()

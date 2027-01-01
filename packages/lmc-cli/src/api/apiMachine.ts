@@ -46,9 +46,9 @@ import {
     forkAgySession,
 } from '@/agy/agySessionFork';
 import { existsSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
+import { createManagedWorktree, rollbackManagedWorktree, type CreateWorktreeResult } from '@/modules/workspace/worktreeTools';
 import { formatWorktreeSetupSummary } from '@/modules/workspace/worktreeSetup';
 import { sanitizeSessionEnvironment } from '@/daemon/sessionEnvironment';
 import {
@@ -263,29 +263,10 @@ export class ApiMachineClient {
             if (agent === 'codex') { validateCodexServiceTier(codexServiceTier); validateCodexContextLimits(codexContextLimits); }
 
             let targetDirectory = directory;
-            let createdWorktree: { worktreePath: string; branch: string; branchCreated: boolean; headSha: string; setupSummary: string } | null = null;
+            let createdWorktree: (CreateWorktreeResult & { setupSummary: string }) | null = null;
             const cleanupWorktree = async () => {
                 if (!createdWorktree) return;
-                const wt = createdWorktree;
-                createdWorktree = null;
-                await new Promise<void>((res) => {
-                    execFile('git', ['worktree', 'remove', '--force', wt.worktreePath], { cwd: directory, timeout: 30_000, windowsHide: true }, (err, _stdout, stderr) => {
-                        if (err) {
-                            logger.warn(`[API MACHINE] Failed to remove remote worktree ${wt.worktreePath}: ${stderr?.trim() || err.message}`);
-                        }
-                        res();
-                    });
-                });
-                if (wt.branchCreated) {
-                    await new Promise<void>((res) => {
-                        execFile('git', ['branch', '-D', wt.branch], { cwd: directory, timeout: 15_000, windowsHide: true }, (err, _stdout, stderr) => {
-                            if (err) {
-                                logger.warn(`[API MACHINE] Failed to delete remote worktree branch ${wt.branch}: ${stderr?.trim() || err.message}`);
-                            }
-                            res();
-                        });
-                    });
-                }
+                await rollbackManagedWorktree(createdWorktree).catch(() => logger.warn('[API MACHINE] Remote worktree rollback failed'));
             };
 
             if (isolation === 'worktree') {
@@ -295,13 +276,11 @@ export class ApiMachineClient {
                         || (typeof title === 'string' && title.trim())
                         || 'worker',
                     branch: normalizedWorktreeBranch,
+                    launchId: randomUUID(),
                 });
                 targetDirectory = wt.worktreePath;
                 createdWorktree = {
-                    worktreePath: wt.worktreePath,
-                    branch: wt.branch,
-                    branchCreated: wt.branchCreated,
-                    headSha: wt.headSha,
+                    ...wt,
                     setupSummary: formatWorktreeSetupSummary(wt.setup),
                 };
             }

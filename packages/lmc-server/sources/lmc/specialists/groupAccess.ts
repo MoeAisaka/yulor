@@ -11,6 +11,7 @@ export function dispatchSpeaker(actor: SpecialistActor) {
 }
 
 export const groupReplyTargetSchema = z.object({
+    personalOwnerAccountId: z.string().min(1).max(256).optional(),
     turnId: z.string().uuid().optional(),
     conversationId: z.string().regex(BOT_GROUP_ID_RE),
     senderStaffId: z.string().optional(),

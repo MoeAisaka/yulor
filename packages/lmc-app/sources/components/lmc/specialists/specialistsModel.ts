@@ -248,9 +248,9 @@ export function pickMachine(form: SpecialistForm, machineId: string, machines: r
     return pickTier(picked, 'exclusive');
 }
 
-/** Only an administrator's own, exclusive specialist may lead workers. */
+/** The admin editor also allows shared leads on isolated cluster machines. */
 export function mayLeadWorkers(form: SpecialistForm, me: string | null, before: DigitalSpecialist | null): boolean {
-    if (form.shareTier !== 'exclusive') return false;
+    if (form.shareTier !== 'exclusive') return me !== null;
     // One that already leads was checked by the server, other administrators in it included, and stays so while its people do.
     if (before?.execution.allowChildWorkers === true && before.ownerAccountId === form.ownerId && form.memberIds.every((id) => before.audience.accountIds.includes(id))) return true;
     return me !== null && form.ownerId === me && form.memberIds.every((id) => id === form.ownerId);

@@ -86,6 +86,10 @@ describe('console notification boundaries', () => {
         expect(consoleNotificationRoute('human', {}, 'done', false)).toBe('session-event');
         expect(consoleNotificationRoute('human', {}, 'done', true)).toBe('console-dm');
         expect(consoleNotificationRoute('specialist:run', {}, 'done', false)).toBe('settle');
+        const hub = { orchestration: { role: 'hub', board: [{ state: 'dispatched' }] } };
+        expect(consoleNotificationRoute('specialist:run', hub, 'done', false)).toBe('settle');
+        expect(consoleNotificationRoute('human', hub, 'done', false)).toBe('silent');
+        expect(consoleNotificationRoute('specialist:run', { orchestration: { role: 'worker' } }, 'done', false)).toBe('silent');
         for (const kind of ['permission', 'question'] as const) {
             const meta = { orchestration: { board: [{ state: 'dispatched' }] } };
             expect(consoleNotificationRoute('human', meta, kind, false)).toBe('session-event');

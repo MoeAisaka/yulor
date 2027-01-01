@@ -248,6 +248,7 @@ export interface SpecialistApprovalRecord {
 }
 
 export interface SpecialistRunExecutionSnapshot {
+    executionDigest?: string;
     /** Set only by the server for a direct human dispatch, never restored from request metadata. */
     inheritMember?: true;
     /** Restricts execution only. Never grants group visibility. */
@@ -267,6 +268,7 @@ export interface SpecialistRunExecutionSnapshot {
 
 /** Internal server binding, never accepted from a dispatch payload or serialized into a client view. */
 export interface DingtalkGroupReplyTarget {
+    personalOwnerAccountId?: string;
     /** Opaque DingTalk turn binding. Older persisted receipts have no turn ID. */
     turnId?: string;
     conversationId: string;
@@ -608,6 +610,7 @@ export const SpecialistUpdateInputSchema = z.object({
 });
 
 export const SpecialistDispatchInputSchema = z.object({
+    reuseRunId: z.string().trim().regex(SPECIALIST_RUN_ID_RE).optional(),
     title: z.string().trim().min(2).max(120),
     prompt: z.string().trim().min(2).max(4000),
     contextSummary: z.string().trim().max(600).optional(),

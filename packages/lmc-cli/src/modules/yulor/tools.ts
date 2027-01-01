@@ -4042,6 +4042,7 @@ export async function runTeamSpecialist(
         action: 'hr_create_specialist' | 'list' | 'runs' | 'status' | 'dispatch' | 'report_progress' | 'report_complete' | 'report_fail' | 'request_approval';
         specialist_id?: string;
         run_id?: string;
+        reuse_run_id?: string;
         status?: 'queued' | 'running' | 'needs_approval' | 'completed' | 'failed' | 'cancelled';
         limit?: number;
         title?: string;
@@ -4108,6 +4109,7 @@ export async function runTeamSpecialist(
                     title: args.title.trim(),
                     prompt: args.prompt.trim(),
                     ...(args.context_summary?.trim() ? { contextSummary: args.context_summary.trim() } : {}),
+                    ...(!port.isGroupBot && args.reuse_run_id ? { reuseRunId: args.reuse_run_id } : {}),
                     ...(!port.isGroupBot && port.sessionId ? { sourceSessionId: port.sessionId } : {}),
                 });
                 return { isError: false, text: compactJson(res) };

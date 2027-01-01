@@ -1,3 +1,5 @@
+import type { Metadata } from '@/api/types';
+import { hasUnreviewedChildren } from '@/modules/orchestration/board';
 import axios from 'axios';
 import { ORCHESTRATION_TOOL_NAMES } from '@/modules/orchestration/toolSchemas';
 
@@ -441,6 +443,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
     serverUrl: string;
     getAuthToken: () => string | null | undefined;
     hasPendingMessages?: () => boolean;
+    metadata?: () => Metadata | null;
     httpClient?: {
         get: (url: string, config: { headers: Record<string, string>; timeout: number }) => Promise<{ data?: any }>;
         post: (url: string, body: unknown, config: { headers: Record<string, string>; timeout: number }) => Promise<unknown>;
@@ -453,9 +456,34 @@ export function createSpecialistUnreportedTurnGuard(opts: {
     const http = opts.httpClient ?? axios;
     const log = opts.log ?? (() => {});
 
-    const autoSettle = async (payload: { action: 'complete'; summary: string } | { action: 'fail'; error: string }): Promise<boolean> => {
-        if (terminalSettled || pausedForApprovalThisTurn) return false;
-        if (opts.hasPendingMessages?.()) return false;
+    let generation = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const cancelRetry = () => {
+        generation++;
+        if (retry) clearTimeout(retry);
+        retry = undefined;
+    };
+    type Settlement = { action: 'complete'; summary: string } | { action: 'fail'; error: string };
+    const autoSettle = async (payload: Settlement, fatal = false, turn = generation): Promise<boolean> => {
+        const stale = () => turn !== generation || terminalSettled || pausedForApprovalThisTurn;
+        const schedule = () => {
+            if (stale() || retry) return;
+            retry = setTimeout(() => {
+                retry = undefined;
+                void autoSettle(payload, fatal, turn).catch(() => log('[specialist] Deferred settlement unavailable'));
+            }, 10_000);
+            retry.unref?.();
+        };
+        const deferred = () => {
+            if (stale()) return true;
+            if (fatal) return false;
+            if (opts.hasPendingMessages?.() || hasUnreviewedChildren(opts.metadata?.() ?? null, true)) {
+                schedule();
+                return true;
+            }
+            return false;
+        };
+        if (deferred()) return false;
         const token = opts.getAuthToken()?.trim();
         if (!token) return false;
         const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -474,6 +502,8 @@ export function createSpecialistUnreportedTurnGuard(opts: {
         } catch {
             // Proceed to best-effort report; server enforces idempotency on terminal runs.
         }
+        // A dispatch or report can arrive while checking live run status.
+        if (deferred()) return false;
         try {
             await http.post(
                 `${base}/v1/lmc/specialists/runs/${encodeURIComponent(opts.runId)}/report`,
@@ -483,10 +513,12 @@ export function createSpecialistUnreportedTurnGuard(opts: {
                 },
                 { headers, timeout: 15_000 },
             );
+            cancelRetry();
             terminalSettled = true;
             log(`[specialist] Auto-settled run ${opts.runId} as ${payload.action} at turn end`);
             return true;
         } catch (err) {
+            if ((err as { response?: { data?: { code?: string } } } | null)?.response?.data?.code === 'child_review_pending') schedule();
             log(`[specialist] Auto-settle failed for ${opts.runId}: ${err instanceof Error ? err.message : String(err)}`);
             return false;
         }
@@ -494,15 +526,19 @@ export function createSpecialistUnreportedTurnGuard(opts: {
 
     return {
         onTurnStarted() {
+            cancelRetry();
             pausedForApprovalThisTurn = false;
         },
         markExplicitReport() {
+            cancelRetry();
             terminalSettled = true;
         },
         markAwaitingApproval() {
+            cancelRetry();
             pausedForApprovalThisTurn = true;
         },
         async onTurnCompleted(assistantText: string): Promise<boolean> {
+            cancelRetry();
             const trimmed = assistantText.trim();
             if (trimmed) {
                 const summary = trimmed.length > SPECIALIST_REPORT_MAX_SUMMARY_CHARS
@@ -519,6 +555,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
             });
         },
         async onTurnFailed(errorReason: string): Promise<boolean> {
+            cancelRetry();
             const trimmed = errorReason.trim();
             const clean = trimmed
                 ? (trimmed.length > SPECIALIST_REPORT_MAX_ERROR_CHARS
@@ -528,7 +565,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
             return autoSettle({
                 action: 'fail',
                 error: clean,
-            });
+            }, true);
         },
     };
 }

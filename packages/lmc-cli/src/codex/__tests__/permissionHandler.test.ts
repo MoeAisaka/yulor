@@ -30,6 +30,15 @@ function createSessionMock() {
 }
 
 describe('CodexPermissionHandler', () => {
+    it('denies an auto-bound default request even if the hub notice is unconfirmed', async () => {
+        const { session, getState } = createSessionMock();
+        const requestHubDecision = vi.fn(async () => false);
+        Object.assign(session, { getMetadata: () => ({ orchestration: { role: 'worker', hub: { by: 'auto' } } }), requestHubDecision });
+        const handler = new CodexPermissionHandler(session as any);
+        await expect(handler.handleToolCall('p', 'CodexBash', {})).resolves.toEqual({ decision: 'denied' });
+        expect(requestHubDecision).toHaveBeenCalledOnce();
+        expect(getState().requests).toBeUndefined();
+    });
     it('sends a restricted worker tool decision to its hub without opening a human request', async () => {
         const { session, getState } = createSessionMock();
         const requestHubDecision = vi.fn(async () => true);

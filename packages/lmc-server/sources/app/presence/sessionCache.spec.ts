@@ -8,7 +8,7 @@ const {
     const dbMock = {
         session: {
             findUnique: vi.fn(),
-            update: vi.fn(),
+            updateMany: vi.fn(),
         },
         machine: {
             findUnique: vi.fn(),
@@ -18,7 +18,7 @@ const {
     const counterIncMock = vi.fn();
     const resetMocks = () => {
         dbMock.session.findUnique.mockReset();
-        dbMock.session.update.mockReset();
+        dbMock.session.updateMany.mockReset();
         dbMock.machine.findUnique.mockReset();
         dbMock.machine.update.mockReset();
         counterIncMock.mockReset();
@@ -33,7 +33,7 @@ vi.mock("@/app/monitoring/metrics2", () => ({
     databaseUpdatesSkippedCounter: { inc: counterIncMock },
 }));
 
-describe("ActivityCache machine heartbeats", () => {
+describe("ActivityCache heartbeats", () => {
     beforeEach(() => {
         vi.resetModules();
         vi.useFakeTimers();
@@ -84,6 +84,7 @@ describe("ActivityCache machine heartbeats", () => {
         dbMock.session.findUnique.mockResolvedValue({
             id: "session-1",
             accountId: "user-1",
+            active: true,
             lastActiveAt: new Date(now - 60_000),
         });
 
@@ -95,7 +96,7 @@ describe("ActivityCache machine heartbeats", () => {
 
         await vi.advanceTimersByTimeAsync(5000);
 
-        expect(dbMock.session.update).not.toHaveBeenCalled();
+        expect(dbMock.session.updateMany).not.toHaveBeenCalled();
         activityCache.shutdown();
     });
 
@@ -106,6 +107,7 @@ describe("ActivityCache machine heartbeats", () => {
         dbMock.session.findUnique.mockResolvedValue({
             id: "session-1",
             accountId: "user-1",
+            active: true,
             lastActiveAt: new Date(now - 60_000),
         });
 
@@ -122,7 +124,7 @@ describe("ActivityCache machine heartbeats", () => {
 
         await vi.advanceTimersByTimeAsync(5000);
 
-        expect(dbMock.session.update).not.toHaveBeenCalled();
+        expect(dbMock.session.updateMany).not.toHaveBeenCalled();
         activityCache.shutdown();
     });
 
@@ -143,6 +145,7 @@ describe("ActivityCache machine heartbeats", () => {
         resolveFindUnique({
             id: "session-1",
             accountId: "user-1",
+            active: true,
             lastActiveAt: new Date(now - 60_000),
         });
 
@@ -152,42 +155,97 @@ describe("ActivityCache machine heartbeats", () => {
         await vi.advanceTimersByTimeAsync(5000);
 
         // Updating a deleted row would throw P2025 and fail the whole batch
-        expect(dbMock.session.update).not.toHaveBeenCalled();
+        expect(dbMock.session.updateMany).not.toHaveBeenCalled();
         activityCache.shutdown();
     });
 
-    it("marks a restarted session active again", async () => {
-        const now = Date.parse("2026-01-01T00:00:00.000Z");
-        vi.setSystemTime(now);
-        dbMock.session.findUnique.mockResolvedValue({
-            id: "session-1",
-            accountId: "user-1",
-            lastActiveAt: new Date(now - 60_000),
-        });
-        dbMock.session.update.mockResolvedValue({});
-
+    it("persists a quick restart on its first heartbeat and batches later activity", async () => {
+        const now = Date.now();
+        const archivedAt = new Date(now - 1000);
+        dbMock.session.findUnique.mockResolvedValue({ active: false, lastActiveAt: archivedAt });
+        dbMock.session.updateMany.mockResolvedValue({ count: 1 });
         const { activityCache } = await import("./sessionCache");
-
-        await expect(activityCache.isSessionValid("session-1", "user-1")).resolves.toBe(true);
         activityCache.clearSessionUpdates("session-1");
-        await expect(activityCache.isSessionValid("session-1", "user-1")).resolves.toBe(false);
+        expect(await activityCache.isSessionValid("session-1", "user-1")).toBe(false);
+        expect(activityCache.queueSessionUpdate("session-1", now)).toBe(false);
+        expect(dbMock.session.updateMany).not.toHaveBeenCalled();
 
-        // Session comes back through POST /v1/sessions
         activityCache.resumeSessionUpdates("session-1");
-
-        await expect(activityCache.isSessionValid("session-1", "user-1")).resolves.toBe(true);
+        expect(await activityCache.isSessionValid("session-1", "user-1")).toBe(true);
         expect(activityCache.queueSessionUpdate("session-1", now)).toBe(true);
-
-        await vi.advanceTimersByTimeAsync(5000);
-
-        expect(dbMock.session.update).toHaveBeenCalledWith({
-            where: { id: "session-1" },
-            data: {
-                lastActiveAt: new Date(now),
-                active: true,
-            },
+        expect(activityCache.queueSessionUpdate("session-1", now + 1)).toBe(false);
+        expect(dbMock.session.updateMany).toHaveBeenCalledWith({
+            where: { id: "session-1", accountId: "user-1", active: false, lastActiveAt: archivedAt },
+            data: { active: true, lastActiveAt: new Date(now) },
         });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(activityCache.queueSessionUpdate("session-1", now + 5000)).toBe(false);
+        expect(dbMock.session.updateMany).toHaveBeenCalledTimes(1);
+        activityCache.shutdown();
+    });
 
+    it("coalesces concurrent first heartbeats and ignores their completion after a stop", async () => {
+        const now = Date.now();
+        let finish!: (result: { count: number }) => void;
+        dbMock.session.findUnique.mockResolvedValue({ active: false, lastActiveAt: new Date(now) });
+        dbMock.session.updateMany.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+        const { activityCache } = await import("./sessionCache");
+        const heartbeat = async () => {
+            if (await activityCache.isSessionValid("s", "user")) activityCache.queueSessionUpdate("s", now);
+        };
+        await Promise.all([heartbeat(), heartbeat()]);
+        expect(dbMock.session.updateMany).toHaveBeenCalledTimes(1);
+        activityCache.clearSessionUpdates("s");
+        finish({ count: 1 });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await activityCache.isSessionValid("s", "user")).toBe(false);
+        expect(activityCache.queueSessionUpdate("s", now + 5000)).toBe(false);
+        expect(dbMock.session.updateMany).toHaveBeenCalledTimes(1);
+        activityCache.shutdown();
+    });
+
+    it("revalidates stale online cache on resume and retries a failed activation", async () => {
+        const now = Date.now();
+        dbMock.session.findUnique
+            .mockResolvedValueOnce({ active: true, lastActiveAt: new Date(now - 2000) })
+            .mockResolvedValue({ active: false, lastActiveAt: new Date(now - 1000) });
+        dbMock.session.updateMany.mockRejectedValueOnce(new Error("busy")).mockResolvedValue({ count: 1 });
+        const { activityCache } = await import("./sessionCache");
+        expect(await activityCache.isSessionValid("s", "user")).toBe(true);
+        expect(activityCache.queueSessionUpdate("s", now)).toBe(false);
+        activityCache.resumeSessionUpdates("s");
+        expect(await activityCache.isSessionValid("s", "user")).toBe(true);
+        expect(activityCache.queueSessionUpdate("s", now)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(activityCache.queueSessionUpdate("s", now + 1000)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(activityCache.queueSessionUpdate("s", now + 2000)).toBe(false);
+        expect(dbMock.session.updateMany).toHaveBeenCalledTimes(2);
+        activityCache.shutdown();
+    });
+
+    it("does not reactivate an archived row from a stale batch or a lost activation race", async () => {
+        const now = Date.now();
+        dbMock.session.findUnique
+            .mockResolvedValueOnce({ active: true, lastActiveAt: new Date(now - 60_000) })
+            .mockResolvedValue({ active: false, lastActiveAt: new Date(now) });
+        dbMock.session.updateMany.mockResolvedValue({ count: 0 });
+        const { activityCache } = await import("./sessionCache");
+        expect(await activityCache.isSessionValid("s", "user")).toBe(true);
+        expect(activityCache.queueSessionUpdate("s", now)).toBe(true);
+        expect(dbMock.session.updateMany).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(dbMock.session.updateMany).toHaveBeenCalledWith({
+            where: { id: "s", active: true, lastActiveAt: { lt: new Date(now) } },
+            data: { lastActiveAt: new Date(now) },
+        });
+        activityCache.resumeSessionUpdates("s");
+        expect(await activityCache.isSessionValid("s", "user")).toBe(true);
+        expect(activityCache.queueSessionUpdate("s", now + 5000)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(activityCache.queueSessionUpdate("s", now + 5001)).toBe(false);
+        expect(await activityCache.isSessionValid("s", "user")).toBe(true);
+        expect(dbMock.session.findUnique).toHaveBeenCalledTimes(3);
         activityCache.shutdown();
     });
 
@@ -197,6 +255,7 @@ describe("ActivityCache machine heartbeats", () => {
         dbMock.session.findUnique.mockResolvedValue({
             id: "session-1",
             accountId: "user-1",
+            active: true,
             lastActiveAt: new Date(now - 60_000),
         });
 

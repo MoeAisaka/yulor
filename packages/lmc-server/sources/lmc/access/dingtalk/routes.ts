@@ -74,6 +74,7 @@ type Deps = {
     /** Personal independent robots (v2.10.50). Absent: those routes answer 404. */
     personalBots?: PersonalBotRouteDeps;
     /** Departments this server has seen, for the admin pickers. Absent: an empty list. */
+    isTopDepartment?: (corpId: string, deptId: string) => Promise<boolean>;
     listDepartments?: () => Promise<DepartmentListEntry[]>;
 };
 
@@ -258,6 +259,15 @@ export function registerDingtalkRoutes(app: FastifyInstance, deps: Deps) {
             await deps.service.assertAdmin(userId);
             const patch = parse(DingtalkConfigPatchSchema, req.body);
             const before = deps.config.view();
+            const departments = new Set(Object.values(patch.botGroupDepartments ?? {}));
+            for (const deptId of departments) {
+                if (!before.corpId || (patch.corpId !== undefined && patch.corpId !== before.corpId)
+                    || !await deps.isTopDepartment?.(before.corpId, deptId)) {
+                    throw new AccessError(400, 'invalid_department', '请选择本企业已同步的一级部门');
+                }
+            }
+            if (departments.size && deps.config.view().corpId !== before.corpId)
+                throw new AccessError(409, 'config_changed', '企业配置已变更，请刷新');
             let result;
             try {
                 result = deps.config.update(patch, userId);

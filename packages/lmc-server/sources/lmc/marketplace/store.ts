@@ -5870,8 +5870,8 @@ export const marketplaceStore = {
      * `groupSafeOnly` is for sessions that answer in a company group chat. Nothing personal takes part:
      * the base bundle only mounts the platform MCP. The route adds vetted, server-relayed
      * business tools separately. Never include a direct team endpoint that could bypass that relay.
-     * The one memory source it may name is the shared read-only company space, as
-     * `groupSafeSharedMemorySpace`, and only while an admin has not disabled the built-in memory item.
+     * While memory is enabled, a verified group can read its bound top department only.
+     * Unbound groups get the read-only company space. The two grants are mutually exclusive.
      */
     resolveRuntimeBundle(
         accountId: string,
@@ -5879,6 +5879,7 @@ export const marketplaceStore = {
         identity?: MarketplaceRuntimeIdentity | null,
         options?: {
             groupSafeOnly?: boolean;
+            groupSafeTopDeptId?: string;
             quickAskOnly?: boolean;
             confidentialOnly?: boolean;
             specialistServiceOnly?: boolean;
@@ -6371,7 +6372,10 @@ export const marketplaceStore = {
         // Admin policy alone decides whether a group or quick-ask session may read the shared company knowledge
         // space: the member's own memory switch, spaces and overrides play no part. `entries` already
         // leaves out anything an admin disabled.
-        const groupSafeSharedMemorySpace = groupSafeOnly && sharedMemoryAllowedByAdmin
+        const groupSafeTopDeptId = groupSafeOnly && sharedMemoryAllowedByAdmin && options?.groupSafeTopDeptId
+            && options.groupSafeTopDeptId !== '1' && /^[A-Za-z0-9_-]{1,64}$/.test(options.groupSafeTopDeptId)
+            ? options.groupSafeTopDeptId : undefined;
+        const groupSafeSharedMemorySpace = groupSafeOnly && sharedMemoryAllowedByAdmin && !options?.groupSafeTopDeptId
             ? GROUP_SAFE_SHARED_MEMORY_SPACE
             : undefined;
         const quickAskSharedMemorySpace = quickAskOnly && sharedMemoryAllowedByAdmin
@@ -6400,6 +6404,7 @@ export const marketplaceStore = {
             // Only on a group-safe / quick-ask / confidential / specialist bundle, so every other bundle keeps the revision it had;
             // a change of the memory policy moves the revision and the runner remounts.
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
+            ...(groupSafeTopDeptId ? { groupSafeTopDeptId } : {}),
             ...(quickAskOnly ? { quickAskOnly: true } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             ...(confidentialOnly ? { confidentialOnly: true } : {}),
@@ -6476,6 +6481,7 @@ export const marketplaceStore = {
             // Tells the runner this is the group-safe, quick-ask, confidential, or specialist bundle, so it applies its own limits too.
             ...(groupSafeOnly ? { groupSafeOnly: true as const } : {}),
             ...(groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace } : {}),
+            ...(groupSafeTopDeptId ? { groupSafeTopDeptId } : {}),
             ...(quickAskOnly ? { quickAskOnly: true as const } : {}),
             ...(quickAskSharedMemorySpace ? { quickAskSharedMemorySpace } : {}),
             ...(confidentialOnly ? { confidentialOnly: true as const } : {}),
@@ -6507,6 +6513,7 @@ export const marketplaceStore = {
         identity?: MarketplaceRuntimeIdentity | null,
         options?: {
             groupSafeOnly?: boolean;
+            groupSafeTopDeptId?: string;
             quickAskOnly?: boolean;
             confidentialOnly?: boolean;
             specialistServiceOnly?: boolean;
@@ -6552,7 +6559,7 @@ export const marketplaceStore = {
             const activeSpecKey = normalizedActiveSpecs.length > 0
                 ? createHash('sha256').update(JSON.stringify(normalizedActiveSpecs)).digest('hex').slice(0, 16)
                 : '';
-            const memoKey = `${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\x000\0${deptKey}\0${topDeptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
+            const memoKey = `${groupSafeOnly ? options?.groupSafeTopDeptId ?? '' : ''}\0${checked.cacheTag}\0${accountId}\0${role}\0${groupSafeOnly ? '1' : '0'}\0${quickAskOnly ? '1' : '0'}\0${confidentialOnly ? '1' : '0'}\x000\0${deptKey}\0${topDeptKey}\0${ipKey}\0${activeSpecKey}\0${getMarketplaceSecretEnvDigest()}`;
             const cached = revisionsMemoCache.get(memoKey);
             if (cached) {
                 return { ...cached };

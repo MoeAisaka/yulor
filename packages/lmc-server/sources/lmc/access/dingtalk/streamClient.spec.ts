@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FetchLike } from './client';
 import {
     createDingtalkStreamClient,
@@ -37,7 +40,7 @@ class FakeSocket implements StreamSocketLike {
     receive(frame: unknown) { this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) }); }
 }
 
-function harness(opts: { gateway?: () => { status: number; body: unknown } | Error; handler?: (payload: Record<string, unknown>) => Promise<void> | void; cards?: (payload: Record<string, unknown>) => Promise<void> | void } = {}) {
+function harness(opts: { journalDirectory?: string; gateway?: () => { status: number; body: unknown } | Error; handler?: (payload: Record<string, unknown>) => Promise<void> | void; cards?: (payload: Record<string, unknown>) => Promise<void> | void } = {}) {
     const clicks: Array<{ payload: Record<string, unknown>; messageId: string }> = [];
     const sockets: FakeSocket[] = [];
     const fetchCalls: Array<{ url: string; method?: string; headers?: Record<string, string>; body: unknown }> = [];
@@ -52,6 +55,8 @@ function harness(opts: { gateway?: () => { status: number; body: unknown } | Err
         return { status: answer.status, ok: answer.status === 200, json: async () => answer.body };
     };
     const client = createDingtalkStreamClient({
+        journalScope: opts.journalDirectory ? 'company' : false,
+        journalDirectory: opts.journalDirectory,
         credentials: { clientId: 'dingTESTAPPKEY01', clientSecret: 'TEST-app-secret-value-0123456789' },
         fetch: fetchImpl,
         createSocket: (url) => {
@@ -163,6 +168,66 @@ describe('DingTalk stream client: wire protocol', () => {
         first.onmessage?.({ data: JSON.stringify(callback('late')) });
         expect(h.handled).toHaveLength(0);
         h.client.stop();
+    });
+
+    it('persists before ACK and replays interrupted work exactly once on restart within the dedupe window', async () => {
+        const journalDirectory = mkdtempSync(join(tmpdir(), 'ding-recovery-'));
+        vi.stubEnv('LMC_MASTER_KEY', '7a'.repeat(32));
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const one = harness({ journalDirectory, handler: () => gate });
+        const two = harness({ journalDirectory });
+        try {
+            await one.connect();
+            const socket = one.sockets[0];
+            const send = socket.send.bind(socket);
+            const directory = join(journalDirectory, 'lmc-dingtalk-queue');
+            let snapshot = '';
+            socket.send = raw => {
+                snapshot = readFileSync(join(directory, readdirSync(directory)[0]), 'utf8');
+                send(raw);
+            };
+            socket.receive(callback('opaque', { text: 'not-in-plaintext' }));
+            expect(socket.frames()).toHaveLength(1);
+            expect(snapshot).toContain('sealed');
+            expect(snapshot).not.toContain('not-in-plaintext');
+            one.client.stop();
+            release();
+            await flush();
+            two.advance(20_000);
+            await two.connect();
+            expect(two.handled).toEqual([{ text: 'not-in-plaintext' }]);
+            two.sockets[0].receive(callback('opaque'));
+            await flush();
+            expect(two.sockets[0].frames()).toHaveLength(1);
+            expect(two.handled).toHaveLength(1);
+            expect(readFileSync(join(directory, readdirSync(directory)[0]), 'utf8')).not.toContain('sealed');
+        } finally {
+            one.client.stop();
+            two.client.stop();
+            release();
+            vi.unstubAllEnvs();
+            rmSync(journalDirectory, { recursive: true, force: true });
+        }
+    });
+
+    it('does not ACK or process a callback if journaling fails', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'ding-write-failure-'));
+        const file = join(directory, 'file');
+        writeFileSync(file, '');
+        vi.stubEnv('LMC_MASTER_KEY', 'ab'.repeat(32));
+        const h = harness({ journalDirectory: file });
+        try {
+            await h.connect();
+            h.sockets[0].receive(callback('failed'));
+            expect(h.sockets[0].frames()).toEqual([]);
+            expect(h.handled).toEqual([]);
+            expect(h.client.status().lastError).toBe('journal_unavailable');
+        } finally {
+            h.client.stop();
+            vi.unstubAllEnvs();
+            rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     it('acknowledges a robot message before the handler finishes and handles a redelivery once', async () => {

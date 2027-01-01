@@ -1,6 +1,8 @@
 import { db } from '@/storage/db';
 import { lmcAuth } from '../auth';
-import { hasOnlineMachineRpc, sharedMachineTarget } from '../access/execution';
+import { accessTransaction } from '../access/transaction';
+import { hasLiveWorkerRunner, hasOnlineMachineRpc, sharedMachineTarget } from '../access/execution';
+import { isSessionCurrentlyThinking } from '../access/userTelemetry';
 import { multiAccountEnabled } from '../access/features';
 import { decryptResourceJson, encryptResourceJson } from '../access/resourceCrypto';
 import { parseRuntimeScope } from '../access/runtimeScope';
@@ -13,7 +15,7 @@ export function stopSpecialistSession({ machineId, sessionId }: { machineId: str
 }
 
 export async function cleanupMemberRunWorkspace(run: SpecialistRun) {
-    if (!run.executionSnapshot?.inheritMember || !['completed', 'failed', 'cancelled'].includes(run.status)) return;
+    if (!(run.executionSnapshot?.inheritMember || run.executionSnapshot?.allowChildWorkers) || !['completed', 'failed', 'cancelled'].includes(run.status)) return;
     return requestHostCleanup(run.executionSnapshot.machineId || run.machineId, run.sessionId, false,
         { specialistId: run.specialistId, runId: run.id });
 }
@@ -112,4 +114,90 @@ export async function cleanupChildWorkers(parentSessionId: string) {
         }
     }
     await Promise.all(children.map(({ id }) => retireChildWorker(accountId, parentSessionId, id, machines.get(id))));
+}
+
+type TaskRow = { worker?: string; counterpart?: string; state?: string };
+type ParentMetadata = { delegationLedger?: Record<string, TaskRow>; orchestration?: {
+    board?: TaskRow[]; workers?: Array<{ sessionId: string }>;
+} };
+
+// A fresh reservation without a binding may still be launching. A bound but
+// unused worker has no review obligation. Never drop an evicted ledger task.
+export function childReviewState(meta: ParentMetadata | null, slots: readonly string[], launching = slots) {
+    if (!meta) return 'unknown';
+    const bound = new Set(meta.orchestration?.workers?.map(row => row.sessionId));
+    let unreviewed = false;
+    for (const row of [...Object.values(meta.delegationLedger ?? {}), ...(meta.orchestration?.board ?? [])]) {
+        const id = row.worker ?? row.counterpart;
+        if (!id) continue;
+        bound.add(id);
+        if (row.state === 'accepted' || row.state === 'rejected') continue;
+        if (row.state === 'dispatched' && slots.includes(id)) return 'working';
+        unreviewed = true;
+    }
+    if (launching.some(id => !bound.has(id))) return 'working';
+    return unreviewed ? 'unreviewed' : 'ready';
+}
+
+export function pendingChildReview(meta: ParentMetadata | null, slots: readonly string[]) {
+    return childReviewState(meta, slots) !== 'ready';
+}
+
+export type ChildCompletionOptions<T> = { sequence?: number; onWorking?: () => void; failUnreviewed?: () => T };
+
+// Serialize the terminal transition with reservation and final live-run validation at launch.
+export async function guardChildCompletion<T>(
+    sessionId: string, finish: () => T, options?: ChildCompletionOptions<T>,
+): Promise<T | null> {
+    return accessTransaction(async tx => {
+        const parent = await tx.session.findUnique({ where: { id: sessionId },
+            select: { accountId: true, metadata: true, dataEncryptionKey: true } });
+        if (!parent?.dataEncryptionKey) return null;
+        const children = await tx.session.findMany({
+            where: { accountId: parent.accountId, tag: { in: childSlots(sessionId) } }, select: { id: true, createdAt: true },
+        });
+        const meta = await lmcAuth.withResourceKey(tx, {
+            accountId: parent.accountId, ownerKey: parent.dataEncryptionKey, keyMode: 'sealed',
+        }, key => decryptResourceJson(key, parent.metadata) as ParentMetadata | null);
+        const state = childReviewState(meta, children.map(row => row.id),
+            children.filter(row => row.createdAt.getTime() > Date.now() - 120_000).map(row => row.id));
+        if (state === 'working' || (options?.sequence !== undefined && isSessionCurrentlyThinking(sessionId))) {
+            options?.onWorking?.();
+            return null;
+        }
+        if (options?.sequence !== undefined) {
+            const latest = await tx.sessionMessage.findFirst({ where: { sessionId }, orderBy: { seq: 'desc' }, select: { seq: true } });
+            if (latest?.seq !== options.sequence || isSessionCurrentlyThinking(sessionId)) return null;
+        }
+        if (state === 'unreviewed') return options?.failUnreviewed?.() ?? null;
+        return state === 'ready' ? finish() : null;
+    });
+}
+
+// Persisted slot tags are the retry queue. A failed presence probe or revocation leaves the tag intact.
+export async function reconcileChildSlots(parentId?: string) {
+    const cutoff = Date.now() - 120_000; // daemon registration can take 100 seconds
+    const rows = await db.session.findMany({
+        where: { tag: parentId ? { in: childSlots(parentId) } : { startsWith: 'specialist-worker:' },
+            createdAt: { lt: new Date(cutoff) } },
+        select: { id: true, tag: true, lastActiveAt: true, accountId: true },
+    });
+    for (const row of rows) {
+        const parent = /^specialist-worker:([\w-]+):[01]$/.exec(row.tag)?.[1];
+        if (!parent) continue;
+        try {
+            const owner = await db.session.findUnique({ where: { id: parent }, select: { tag: true, accountId: true } });
+            if (owner?.accountId !== row.accountId || !owner.tag.startsWith('specialist:')) continue;
+            const run = specialistStore.getRun(owner.tag.slice('specialist:'.length));
+            const terminal = !!run && run.sessionId === parent && ['completed', 'cancelled', 'failed'].includes(run.status);
+            if (!terminal && (row.lastActiveAt.getTime() > cutoff || await hasLiveWorkerRunner(row.accountId, row.id))) continue;
+            const tokens = await db.lmcLogin.findMany({ where: { accountId: row.accountId, kind: 'session' }, select: { extras: true } });
+            const binding = tokens.map(t => parseRuntimeScope(t.extras)).find(scope =>
+                scope?.specialistChildWorker && scope.sessionId === row.id && scope.parentSessionId === parent);
+            if (!terminal && await hasLiveWorkerRunner(row.accountId, row.id)) continue;
+            await retireChildWorker(row.accountId, parent, row.id, binding?.machineId);
+        } catch {
+            console.warn('[specialists] child slot reconciliation deferred');
+        }
+    }
 }

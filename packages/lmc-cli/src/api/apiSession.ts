@@ -1,3 +1,4 @@
+import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { reconnectSocketIfIdle } from './reconnectSocket';
 import { OrphanedQueueScan, ORPHAN_RECOVERY_MAX_PAGES, type HistoryRow } from './orphanedQueueRecovery';
 import { writeAttachmentParts } from '@/modules/common/attachmentParts';
@@ -1877,7 +1878,7 @@ export class ApiSessionClient extends EventEmitter {
     /** No approval is granted here: only hand a blocked decision to this worker's hub. */
     async requestHubDecision(id: string, tool: string, input: unknown): Promise<boolean> {
         const o = this.metadata?.orchestration;
-        if (o?.role !== 'worker' || o.hub.autonomy !== true || !this.hubRequestHandler) return false;
+        if (!isBackgroundWorker(o) || !this.hubRequestHandler) return false;
         try { return await this.hubRequestHandler(id, tool, input); } catch { return false; }
     }
 

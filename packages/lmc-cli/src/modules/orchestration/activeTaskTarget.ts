@@ -26,6 +26,7 @@ export function extractTaskTargetFromPrompt(promptText: string | null | undefine
     let body = promptText.replace(/\r\n?/g, '\n').trim();
     if (!body) return null;
 
+    body = body.replace(/^<happy-system>[\s\S]*?<\/happy-system>\s*/, '');
     // Strip leading `<yulor-system>...</yulor-system>` wrapper if present.
     if (body.startsWith('<yulor-system>')) {
         const endIdx = body.indexOf('</yulor-system>');
@@ -89,21 +90,15 @@ export function selectActiveDispatchedTask(
             && (!target.dispatchId || !entry.dispatchId || entry.dispatchId === target.dispatchId),
         );
         if (exact) return exact;
-        const byId = open.find((entry) => entry.id === target.id);
-        // If this turn's task was already reported/closed, never spill onto an unrelated historical row.
-        return byId ?? null;
+        // A later attempt or phase of this same id is a different assignment.
+        return null;
     }
 
+    // A task arriving during ordinary chat belongs to the next turn.
+    if (opts.observedNonTaskTurn) return null;
     if (opts.bootDeliveredIds && opts.bootDeliveredIds.size > 0) {
         const deliveredOpen = open.find((entry) => opts.bootDeliveredIds!.has(entry.id));
         if (deliveredOpen) return deliveredOpen;
-        if (opts.observedNonTaskTurn) return null;
-    }
-
-    // A non-task turn (e.g. manual user chat or post-refresh turn) with zero tasks
-    // delivered during this boot must never auto-report stale pre-boot board entries.
-    if (opts.observedNonTaskTurn) {
-        return null;
     }
 
     // Fallback when no turn-level prompt tracking was hooked: strictly cap at the

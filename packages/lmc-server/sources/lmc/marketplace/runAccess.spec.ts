@@ -42,23 +42,28 @@ describe('per-run service and live group grants', () => {
     let dir: string;
     let app: ReturnType<typeof Fastify>;
     let allowed: boolean;
+    let personalOwner: string | undefined;
+    let department: string | undefined;
     beforeEach(() => {
         dir = mkdtempSync(join(tmpdir(), 'marketplace-grant-'));
         vi.stubEnv('DATA_DIR', dir);
         vi.stubEnv('LMC_MASTER_KEY', 'b'.repeat(64));
         vi.stubEnv('LMC_SPECIALISTS_PATH', join(dir, 'specialists.json'));
         allowed = true;
+        personalOwner = undefined;
+        department = undefined;
         app = Fastify();
         registerMarketplaceRoutes(app, {
             origin: 'https://app.example.test',
             verifyToken: async token => token === 'service' ? { userId: 'service', kind: 'session', extras: scope }
-                : token === 'group' ? { userId: 'host', kind: 'session', extras: group } : null,
+                : token === 'group' ? { userId: personalOwner ?? 'host', kind: 'session', extras: group } : null,
             loadAccountRole: async id => ({ id, enabled: true, role: id === 'host' ? 'admin' : 'member' }),
             loadAccountIdentity: async accountId => ({ accountId, username: accountId, role: accountId === 'host' ? 'admin' : 'member' }),
             isCurrentGroupSpeaker: identity => identity.accountId !== 'revoked',
             allowMemberInheritance: () => true, allowGroupBusiness: () => allowed,
+            resolveGroupTopDeptId: session => session === group.sessionId ? department : undefined,
             resolveGroupPrincipal: (session, hostId) => hasLiveGroupSpeaker(session)
-                ? { hostId, speakerId: getActiveGroupSpeakerAccountId(session), conversationId: 'channel' } : null,
+                ? { hostId, personalOwnerAccountId: personalOwner, speakerId: getActiveGroupSpeakerAccountId(session), conversationId: 'channel' } : null,
             resolveSpecialistIdentityAccountId: () => 'caller',
             resolveSpecialistAllowedItemIds: () => ['pack'],
             resolveSpecialistMemory: (id, sc) => resolveSpecialistMemoryGrant(id, sc, async username => ({ username, topDeptId: '42' })),
@@ -71,6 +76,42 @@ describe('per-run service and live group grants', () => {
         vi.unstubAllEnvs();
         rmSync(dir, { recursive: true, force: true });
     });
+    it('uses the server-bound department in both the group runtime and revision response', async () => {
+        const read = async (kind: string) => (await app.inject({ url: '/v1/lmc/marketplace/' + kind,
+            headers: { authorization: 'Bearer group' } })).json();
+        const initial = await read('runtime');
+        expect(initial.groupSafeSharedMemorySpace).toBe('shared-all');
+        department = '42';
+        const next = await read('runtime');
+        expect(next.groupSafeTopDeptId).toBe('42');
+        expect(next.groupSafeSharedMemorySpace).toBeUndefined();
+        expect(next.mcpRevision).not.toBe(initial.mcpRevision);
+        expect((await read('revisions')).mcpRevision).toBe(next.mcpRevision);
+        marketplaceStore.setAdminItemPolicy('nowledge-mem', 'disabled');
+        expect((await read('runtime')).groupSafeTopDeptId).toBeUndefined();
+    });
+
+    it('allows a personal group member only their own live read credential', async () => {
+        personalOwner = 'caller';
+        marketplaceStore.updateSubscription('caller', 'member', 'dingtalk-docs', {
+            enabled: true, secrets: { url: 'https://mcp-gw.dingtalk.com/server/fixture-owner' },
+        });
+        const send = vi.spyOn(upstream, 'pinnedHttpStreamRequest').mockImplementation(async () => ({
+            status: 200, headers: { 'content-type': 'application/json' }, stream: Readable.from(['{}']), abort: vi.fn(),
+        }) as never);
+        const post = (name = 'read_document') => app.inject({ method: 'POST', url: '/v1/lmc/marketplace/mcp-relay/dingtalk-docs',
+            headers: { authorization: 'Bearer group' }, payload: { jsonrpc: '2.0', method: 'tools/call', params: { name } } });
+        beginTurn('other');
+        expect((await post()).statusCode).toBe(403);
+        beginTurn('caller');
+        expect((await post('edit_document')).statusCode).toBe(403);
+        expect((await post()).statusCode).toBe(200);
+        expect(send.mock.calls[0][0]).toBe('https://mcp-gw.dingtalk.com/server/fixture-owner');
+        allowed = false;
+        expect((await post()).statusCode).toBe(403);
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
     it('binds source and caller to the current session, service, machine and live epoch', async () => {
         const { run } = ledger();
         expect(manualCaller('service', scope)).toBe('caller');
@@ -563,5 +604,46 @@ describe('group read operations', () => {
             ? [addr, { address: '127.0.0.1' }] : [addr])).toBe(false);
         expect(await allowsGroupBusinessRead(docs, call, async () => [])).toBe(false);
         expect(await allowsGroupBusinessRead(docs, call, async () => { throw new Error(); })).toBe(false);
+    });
+});
+
+describe('group discovery and initialization', () => {
+    const params = { protocolVersion: '2025-11-25', clientInfo: { name: 'Antigravity', version: '1.6.7' },
+        capabilities: { elicitation: { form: {}, url: {} }, roots: {}, experimental: {}, sampling: {} }, extensions: {} };
+    const init = { jsonrpc: '2.0', method: 'initialize', params };
+    it('accepts passive task and URL capabilities only during initialization', () => {
+        const server = 'xiaoliu-data-query';
+        const capabilities = {
+            tasks: { list: {}, cancel: {}, requests: { sampling: { createMessage: {} }, elicitation: { create: {} }, tools: { call: {} } } },
+            elicitation: { form: {}, url: {} }, roots: { listChanged: true }, sampling: { tools: {}, context: {} },
+            resources: { subscribe: true }, tools: { listChanged: false }, prompts: {}, logging: {}, completions: true,
+            experimental: { feature: {} }, extensions: {},
+        };
+        const handshake = (extra: object) => ({ ...init, params: { ...params, capabilities: { ...capabilities, ...extra } } });
+        expect(groupBusinessRead(server, handshake({}))).toBe(true);
+        for (const extra of [{ unknown: {} }, { tasks: { requests: { actorId: {} } } }, { tasks: { headers: {} } },
+            { tasks: { token: true } }, { tasks: { command: 'read' } }, { tasks: { list: [] } }, { tasks: { url: {} } },
+            { logging: 'enabled' }, { tools: { name: 'write' } }, { elicitation: { url: { enabled: true } } }]) {
+            expect(groupBusinessRead(server, handshake(extra))).toBe(false);
+        }
+        expect(groupBusinessRead(server, { ...init, method: 'tools/call', params: { name: 'search_schema', capabilities } })).toBe(false);
+    });
+
+    it.each([['xiaoliu-data-query', 'search_schema'], ['figma-corp-readonly', 'figma_get_file'],
+        ['dataworks-lan', 'sql_list_tables']])('recognizes %s only for approved reads', (server, name) => {
+        expect(groupBusinessRead(server, init)).toBe(true);
+        const call = { jsonrpc: '2.0', method: 'tools/call', params: { name } };
+        expect(groupBusinessRead(server, call)).toBe(true);
+        expect(groupBusinessRead(server, { ...call, params: { name, arguments: { url: {} } } })).toBe(false);
+        expect(groupBusinessRead(server, { ...call, params: { name: 'write' } })).toBe(false);
+        for (const extra of [{ _meta: { actorId: 'other' } }, { extensions: { headers: {} } },
+            { capabilities: { elicitation: { url: { token: 'bad' } } } }, { capabilities: { experimental: { url: {} } } }]) {
+            expect(groupBusinessRead(server, { ...init, params: { ...params, ...extra } })).toBe(false);
+        }
+        for (const method of ['notifications/initialized', 'ping', 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list']) {
+            const rpc = { method, jsonrpc: '2.0' };
+            expect(groupBusinessRead(server, rpc)).toBe(true);
+            expect(groupBusinessRead(server, { ...rpc, params: { _meta: { token: 'bad' } } })).toBe(false);
+        }
     });
 });

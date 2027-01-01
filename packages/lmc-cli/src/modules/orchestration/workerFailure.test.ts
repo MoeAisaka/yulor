@@ -5,6 +5,22 @@ const worker = () => ({ orchestration: { role: 'worker', hub: { sessionId: 'H', 
 ] } } as any);
 
 describe('worker terminal failure reporting', () => {
+    it('reports a hard crash on the executing dispatch even with a newer task queued', async () => {
+        const metadata = worker();
+        const row = metadata.orchestration.board[0];
+        metadata.orchestration.board.push({ ...row, id: 'next', dispatchId: 'newer', updatedAt: 200 });
+        const sendMail = vi.fn(async () => ({ ok: true as const }));
+        const reporter = createWorkerFailureReporter({ selfId: 'W', metadata: () => metadata, updateMetadata: async () => {}, sendMail });
+        reporter.observeTurnPrompt('[task deploy · attempt 1]\ndispatch  dispatch-original\ngoal  run\nacceptance  ok');
+        reporter.noteTaskDelivered({ id: 'next', attempt: 1, dispatchId: 'newer' });
+        await reporter.onFailure('SIGSEGV internal diagnostics');
+        expect(sendMail).toHaveBeenCalledWith('H', expect.stringContaining('[report deploy · attempt 1 · failed]'));
+        expect(sendMail).not.toHaveBeenCalledWith('H', expect.stringContaining('diagnostics'));
+        row.attempt = 2;
+        await reporter.onFailure('fatal', true);
+        expect(sendMail).toHaveBeenCalledOnce();
+    });
+
     it('reports a model rejection against the original task and deduplicates concurrent terminal events', async () => {
         let metadata = worker();
         const sendMail = vi.fn(async (_to: string, _text: string) => ({ ok: true as const }));

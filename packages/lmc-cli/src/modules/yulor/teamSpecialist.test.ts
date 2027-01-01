@@ -295,11 +295,14 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         const dispatchRes = await runTeamSpecialist(port, {
             action: 'dispatch',
             specialist_id: 'sp_abcdef123456',
+            reuse_run_id: 'sr_1234567890abcdef',
             title: '核验指标',
             prompt: '请检查昨日数据波动',
         });
         expect(dispatchRes.isError).toBe(false);
         expect(requests.at(-1)?.path).toBe('/v1/lmc/specialists/sp_abcdef123456/dispatch');
+
+        expect(requests.at(-1)?.body).toMatchObject({ reuseRunId: 'sr_1234567890abcdef' });
 
         // Default run_id from LMC_SPECIALIST_RUN_ID
         process.env.LMC_SPECIALIST_RUN_ID = 'sr_1234567890abcdef';
@@ -485,6 +488,66 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         } finally {
             delete process.env.LMC_SPECIALIST_ID;
         }
+    });
+
+    it.each(['dispatched', 'done', 'failed', 'blocked'])('defers lead settlement while a child is %s', async state => {
+        const post = vi.fn(async () => {});
+        const metadata: any = { orchestration: { role: 'hub', workers: [], board: [] } };
+        const guard = createSpecialistUnreportedTurnGuard({
+            runId: 'run', sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fake', metadata: () => metadata,
+            httpClient: { post, get: async () => {
+                if (!metadata.orchestration.board.length) {
+                    metadata.orchestration.workers.push({ sessionId: 'worker' });
+                    metadata.orchestration.board.push({ state, counterpart: 'worker' });
+                }
+                return { data: { status: 'running' } };
+            } },
+        });
+        expect(await guard.onTurnCompleted('')).toBe(false);
+        expect(await guard.onTurnCompleted('progress')).toBe(false);
+        expect(post).not.toHaveBeenCalled();
+        metadata.orchestration.board[0].state = 'accepted';
+        expect(await guard.onTurnCompleted('final')).toBe(true);
+        expect(post).toHaveBeenCalledOnce();
+    });
+
+    it.each(['accepted', 'rejected', 'new-turn', 'approval', 'explicit'])('retries deferred settlement only on the same idle turn (%s)', async state => {
+        vi.useFakeTimers();
+        try {
+            const post = vi.fn(async () => {});
+            const row = { state: 'done', counterpart: 'retired' };
+            const guard = createSpecialistUnreportedTurnGuard({
+                runId: 'run', sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fake',
+                metadata: () => ({ orchestration: { role: 'hub', workers: [], board: [row] } }) as never,
+                httpClient: { post, get: async () => ({ data: { status: 'running' } }) },
+            });
+            expect(await guard.onTurnCompleted('waiting')).toBe(false);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(post).not.toHaveBeenCalled();
+            if (state === 'new-turn') guard.onTurnStarted();
+            if (state === 'approval') guard.markAwaitingApproval();
+            if (state === 'explicit') guard.markExplicitReport();
+            row.state = state === 'rejected' ? state : 'accepted';
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(post).toHaveBeenCalledTimes(['accepted', 'rejected'].includes(state) ? 1 : 0);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('does not block on an unassigned binding and closes fatal failures with outstanding children', async () => {
+        const post = vi.fn(async () => {});
+        const make = (state?: string) => createSpecialistUnreportedTurnGuard({
+            runId: 'run', sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fake',
+            metadata: () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'child' }],
+                board: state ? [{ state, counterpart: 'child' }] : [] } }) as never,
+            httpClient: { post, get: async () => ({ data: { status: 'running' } }) },
+        });
+        expect(await make().onTurnCompleted('final')).toBe(true);
+        expect(await make('dispatched').onTurnFailed('fatal')).toBe(true);
+        expect(post).toHaveBeenLastCalledWith(expect.any(String), { sessionId: 'lead', action: 'fail', error: 'fatal' }, expect.anything());
+        const paused = make('dispatched');
+        paused.markAwaitingApproval();
+        expect(await paused.onTurnFailed('fatal')).toBe(false);
+        expect(post).toHaveBeenCalledTimes(2);
     });
 
     it('auto-authorizes team_specialist and read-only allowlisted MCP tools while rejecting shell/mutating calls, and auto-settles unreported turns', async () => {

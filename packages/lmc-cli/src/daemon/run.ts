@@ -10,7 +10,10 @@ import { startAiTraffic } from './aiTraffic';
 import { startEgressHealth } from './egressHealth';
 import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
-import { cleanupSpecialistWorkspace, specialistWorkspace, supportsSpecialistIsolation } from './specialistWorkspace';
+import { resumableSpecialistHistory, specialistReuseReceipts } from './specialistReuse';
+import { validSpecialistDelegation } from './specialistDelegation';
+import { createSpecialistCleanupQueue } from './specialistCleanupQueue';
+import { specialistWorkspace, supportsSpecialistIsolation } from './specialistWorkspace';
 import { retireUnconfirmedSpecialist, SpecialistIsolationJournal } from './specialistIsolationJournal';
 import { refreshExistingSharedUserSshWrappers } from './sharedUserEnv';
 import { killProcessTreeAsync, reapOrphanedPreviewCdpBrowsers } from '@/utils/killProcessTree';
@@ -77,7 +80,7 @@ import {
   listCustomCliEnginesWithProbe,
   upsertCustomCliEngine,
 } from './customCliEngines';
-import { createManagedWorktree } from '@/modules/workspace/worktreeTools';
+import { createManagedWorktree, rollbackManagedWorktree, type CreateWorktreeResult } from '@/modules/workspace/worktreeTools';
 import {
   buildMigrationHandoffBriefing,
   probeSourceWorkspace,
@@ -560,7 +563,7 @@ export async function startDaemon(): Promise<void> {
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
-    const spawnSession = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const spawnSession = async (options: SpawnSessionOptions, onSpawn?: (tracked: TrackedSession) => void): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', spawnLogSummary(options));
 
       const isSharedLaunch = Boolean(options.sharedRuntimeFile);
@@ -930,7 +933,7 @@ export async function startDaemon(): Promise<void> {
             env: buildSessionChildEnvironment(spawnEnvironment, extraEnv),
             directoryCreated,
             isSharedRuntime: isSharedLaunch,
-            onPidTracked: releaseOwnerSlot,
+            onPidTracked: tracked => { releaseOwnerSlot(); onSpawn?.(tracked); },
             message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined,
           });
         }
@@ -967,7 +970,7 @@ export async function startDaemon(): Promise<void> {
       env: NodeJS.ProcessEnv;
       directoryCreated?: boolean;
       isSharedRuntime?: boolean;
-      onPidTracked?: () => void;
+      onPidTracked?: (tracked: TrackedSession) => void;
       message?: string;
     }): Promise<SpawnSessionResult> => {
       const happyProcess = spawnLmcCLI(args, {
@@ -997,7 +1000,7 @@ export async function startDaemon(): Promise<void> {
       };
 
       pidToTrackedSession.set(happyProcess.pid, trackedSession);
-      onPidTracked?.();
+      onPidTracked?.(trackedSession);
 
       happyProcess.on('exit', (code, signal) => {
         logger.debug(`[DAEMON RUN] Child PID ${happyProcess.pid} exited with code ${code}, signal ${signal}`);
@@ -1802,6 +1805,13 @@ export async function startDaemon(): Promise<void> {
     });
 
     const isolationAvailable = supportsSpecialistIsolation();
+    const cleanupQueue = createSpecialistCleanupQueue(configuration.lmcHomeDir,
+      (specialistId, runId) => Array.from(pidToTrackedSession.values()).some(tracked => {
+        const spec = tracked.happySessionMetadataFromLocalWebhook?.specialist;
+        if (spec?.specialistId === specialistId && spec.runId === runId && isProcessAlive(tracked.pid)) return true;
+        return isolationJournal.belongsToRun(tracked, machineId, specialistId, runId);
+      }), () => logger.warn('[DAEMON] Deferred terminal specialist workspace cleanup'));
+
     const recordIsolatedLaunch = (runtime: z.infer<typeof specialistRuntimeSchema>, cwd: string) => {
       const tracked = findLiveSession(runtime.sessionId);
       if (!tracked) return false;
@@ -1851,25 +1861,30 @@ export async function startDaemon(): Promise<void> {
         }
         parsedRuntime = parsed.data;
       }
-      if (child !== Boolean(parsedRuntime?.specialistChildWorker)
-          || (child && (!parsedRuntime?.parentSessionId || parsedRuntime.isHrSpecialist || parsedRuntime.allowChildWorkers || req.prompt))) {
+      if (!validSpecialistDelegation(parsedRuntime, child, isolated) || (child && req.prompt)) {
         return { ok: false, error: 'Invalid specialist worker delegation.' };
       }
       const agent = req.agent === 'claude' || req.agent === 'codex' || req.agent === 'agy' ? req.agent : 'agy';
       // Only the matching server-issued runtime may authorize autonomous execution.
       const safePermissionMode = normalizeSpecialistPermissionMode(req.permissionMode, parsedRuntime?.permissionMode === 'yolo');
+      if ((child || parsedRuntime?.allowChildWorkers) && (!parsedRuntime || agent !== parsedRuntime.engine
+          || safePermissionMode !== normalizeSpecialistPermissionMode(parsedRuntime.permissionMode, true))) {
+        return { ok: false, error: 'Specialist delegation does not match the approved runtime.' };
+      }
       if (isolated !== Boolean(parsedRuntime?.project) || (isolated && (req.useWorktree || agent !== parsedRuntime?.engine))) {
         return { ok: false, error: 'Invalid isolated specialist dispatch.' };
       }
       let targetDir = isolated ? specialistWorkspace(parsedRuntime, configuration.lmcHomeDir).projectDir : baseDir;
-      if (isolated && parsedRuntime) parsedRuntime.metadata.path = targetDir;
+      let worktree: CreateWorktreeResult | undefined;
       let dispatched = false;
       if (req.useWorktree) {
         try {
           const wt = await createManagedWorktree({
             repoDir: baseDir,
             name: `specialist-${specialistId.slice(-6)}`,
+            launchId: runId + ':' + (parsedRuntime?.sessionId ?? randomUUID()),
           });
+          worktree = wt;
           targetDir = wt.worktreePath;
         } catch (err) {
           // Fail closed when worktree isolation was explicitly configured so we never touch baseDir.
@@ -1885,6 +1900,7 @@ export async function startDaemon(): Promise<void> {
       let runtimeFile: string | null = null;
       try {
         if (parsedRuntime) {
+          parsedRuntime.metadata.path = targetDir;
           const folder = join(configuration.lmcHomeDir, 'shared-runtimes');
           await fs.mkdir(folder, { recursive: true, mode: 0o700 });
           runtimeFile = join(folder, `${randomUUID()}.json`);
@@ -1939,11 +1955,16 @@ export async function startDaemon(): Promise<void> {
           }
         }
         dispatched = true;
-        return { ok: true, sessionId, directory: targetDir };
+        return { ok: true, sessionId, directory: targetDir,
+          ...(worktree ? { worktreeBranch: worktree.branch, worktreeHeadSha: worktree.headSha } : {}) };
       } finally {
-        if (!dispatched && isolated && parsedRuntime?.specialistMemberRun) {
-          await cleanupSpecialistWorkspace(specialistId, runId, configuration.lmcHomeDir)
-            .catch(() => logger.warn('[DAEMON] Failed to clean up an unsuccessful specialist launch'));
+        if (!dispatched && worktree) {
+          await rollbackManagedWorktree(worktree).catch(() => logger.warn('[DAEMON] Specialist launch worktree rollback failed'));
+        }
+        // A child shares the lead's run. Its own failure never owns the run cleanup.
+        if (!dispatched && !child && isolated && (parsedRuntime?.specialistMemberRun || parsedRuntime?.allowChildWorkers)) {
+          await cleanupQueue.enqueue(specialistId, runId)
+            .catch(() => logger.warn('[DAEMON] Could not persist unsuccessful specialist cleanup'));
         }
         if (runtimeFile) {
           await fs.unlink(runtimeFile).catch(() => {});
@@ -1954,8 +1975,10 @@ export async function startDaemon(): Promise<void> {
     apiMachine.registerDeviceHandler('specialist-dispatch', params => dispatchSpecialist(params, false));
     apiMachine.registerDeviceHandler('specialist-worker-dispatch', params => dispatchSpecialist(params, true));
 
+    if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-isolated-worker-dispatch', params => dispatchSpecialist(params, true, true));
     if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-isolated-dispatch', params => dispatchSpecialist(params, false, true));
-    const continueSpecialist = async (params: unknown, isolated: boolean) => {
+    type ReuseAttempt = { wrapper?: TrackedSession; previousPid?: number };
+    const continueSpecialist = async (params: unknown, isolated: boolean, reuse?: ReuseAttempt) => {
       const req = (params && typeof params === 'object' ? params : {}) as {
         sessionId?: string;
         prompt?: string;
@@ -1995,10 +2018,21 @@ export async function startDaemon(): Promise<void> {
       const allowedItems = Array.isArray(req.allowedMarketplaceItemIds)
         ? req.allowedMarketplaceItemIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(id.trim()))
         : [];
-      if (isolated !== Boolean(parsedRuntime?.project)) {
+      if (isolated !== Boolean(parsedRuntime?.project) || !validSpecialistDelegation(parsedRuntime, false, isolated)) {
         return { ok: false, error: 'Invalid specialist isolation context.' };
       }
       let live = findLiveSession(sessionId);
+      if (reuse) {
+        // Never send a fresh order through an old wrapper: its credentials and report binding
+        // still belong to the previous run. Resume only with a real provider conversation.
+        const resumeId = parsedRuntime && resumableSpecialistHistory(parsedRuntime, configuration.lmcHomeDir);
+        if (!resumeId || isolated) return { ok: false, error: 'Specialist resume unavailable.' };
+        const processes = await listSessionProcesses();
+        reuse.previousPid = live?.pid
+          ?? await findOrphanedSessionPid(sessionIdToFinishedSession.get(sessionId), async () => processes, sessionBoot(sessionId))
+          ?? findProviderSessionPid(processes, resumeId) ?? findLiveSession(sessionId)?.pid;
+        if (reuse.previousPid) return { ok: false, error: 'Specialist still active.' };
+      }
       if (isolated && parsedRuntime) {
         const cwd = specialistWorkspace(parsedRuntime, configuration.lmcHomeDir).projectDir;
         parsedRuntime.metadata.path = cwd;
@@ -2027,6 +2061,7 @@ export async function startDaemon(): Promise<void> {
         }
       }
       let runtimeFile: string | null = null;
+      let deliveredReuse = false;
       try {
         if (!live) {
           if (parsedRuntime) {
@@ -2069,7 +2104,7 @@ export async function startDaemon(): Promise<void> {
                   },
                 }
                 : {}),
-            });
+            }, reuse ? tracked => { reuse.wrapper = tracked; } : undefined);
             if (woken.type !== 'success') {
               return {
                 ok: false,
@@ -2077,7 +2112,7 @@ export async function startDaemon(): Promise<void> {
               };
             }
             if (woken.sessionId !== sessionId) {
-              stopSession(woken.sessionId);
+              if (!reuse) stopSession(woken.sessionId);
               return { ok: false, error: 'Specialist resume identity mismatch.' };
             }
             if (isolated && !recordIsolatedLaunch(parsedRuntime, resumeDir)) {
@@ -2114,15 +2149,49 @@ export async function startDaemon(): Promise<void> {
         if (!delivered.ok) {
           return { ok: false, error: delivered.error };
         }
+        deliveredReuse = !!reuse;
         return { ok: true, sessionId };
       } finally {
-        if (runtimeFile) {
-          await fs.unlink(runtimeFile).catch(() => {});
+        if (runtimeFile) await fs.unlink(runtimeFile).catch(() => {});
+        const reuseWrapper = reuse?.wrapper;
+        if (!deliveredReuse && reuseWrapper?.childProcess && reuseWrapper.startedBy === 'daemon'
+            && reuseWrapper.happySessionMetadataFromLocalWebhook?.specialist?.runId === runId
+            && findLiveSession(sessionId) === reuseWrapper && !engineConcurrency.isBusy(reuseWrapper.pid)) {
+          const child = reuseWrapper.childProcess;
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGTERM');
+            for (let i = 0; i < 50 && isProcessAlive(reuseWrapper.pid); i++) {
+              await new Promise(resolve => setTimeout(resolve, 100));
+            }
+          }
         }
       }
     };
     apiMachine.registerDeviceHandler('specialist-continue', params => continueSpecialist(params, false));
     const isolatedContinuations = new Set<string>();
+    const reuseReceipts = specialistReuseReceipts();
+    apiMachine.registerDeviceHandler('specialist-reuse-status', async params => {
+      const { sessionId, runId } = params ?? {};
+      if (!sessionId || isolatedContinuations.has(sessionId)) return { ok: false };
+      return reuseReceipts.check(runId, sessionId, async pid => {
+        // A registration timeout can leave a live child without a session ID.
+        if ((pid && isProcessAlive(pid)) || findLiveSession(sessionId)) return false;
+        const orphan = await findOrphanedSessionPid(findTrackedSessionById(sessionId), listSessionProcesses, sessionBoot(sessionId));
+        return !orphan && !findLiveSession(sessionId) && !isolatedContinuations.has(sessionId);
+      });
+    });
+    apiMachine.registerDeviceHandler('specialist-reuse', async params => {
+      const id = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
+      if (!id || isolatedContinuations.has(id) || !/^sr_[a-z0-9]{10,32}$/.test(params?.reuseRunId)
+          || !/^sr_[a-z0-9]{10,32}$/.test(params?.runId) || params.reuseRunId === params.runId) return { ok: false, error: 'Invalid or busy continuation.' };
+      isolatedContinuations.add(id);
+      const attempt: ReuseAttempt = {};
+      try {
+        const result = await continueSpecialist(params, Boolean(params.specialistRuntime?.project), attempt);
+        reuseReceipts.record(params.runId, id, result.ok, attempt.wrapper?.pid ?? attempt.previousPid);
+        return result;
+      } finally { isolatedContinuations.delete(id); }
+    });
     if (isolationAvailable) apiMachine.registerDeviceHandler('specialist-isolated-continue', async params => {
       const id = typeof params?.sessionId === 'string' ? params.sessionId.trim() : '';
       if (!id || isolatedContinuations.has(id)) return { ok: false, error: 'Missing or busy specialist session.' };
@@ -2139,10 +2208,8 @@ export async function startDaemon(): Promise<void> {
       if (!parsed.success) return { ok: false, error: 'Invalid specialist run.' };
       // Match the server's terminal token flush window. Never stop the session from a cleanup RPC.
       const { specialistId, runId } = parsed.data;
-      setTimeout(() => {
-        void cleanupSpecialistWorkspace(specialistId, runId, configuration.lmcHomeDir)
-          .catch(() => logger.warn('[DAEMON] Failed to clean up a terminal specialist workspace'));
-      }, 10_000).unref();
+      try { await cleanupQueue.enqueue(specialistId, runId); }
+      catch { return { ok: false, error: 'Cannot persist specialist cleanup.' }; }
       return { ok: true };
     });
 
@@ -2647,6 +2714,8 @@ export async function startDaemon(): Promise<void> {
         touchPersistedSession(id);
       }
     } catch (error) { logger.warn('[DAEMON] Live session adoption deferred', error); }
+    if (isolationAvailable) await cleanupQueue.restore()
+      .catch(() => logger.warn('[DAEMON] Could not restore pending specialist cleanups'));
     const startupRecovery = new StartupSessionRecovery({
       journal: activeSessionJournal, machineId,
       stopping: () => shuttingDown,
@@ -3214,6 +3283,7 @@ export async function startDaemon(): Promise<void> {
 
     // Setup signal handlers
     const cleanupAndShutdown = async (source: 'happy-app' | 'happy-cli' | 'os-signal' | 'exception', errorMessage?: string) => {
+      cleanupQueue.stop();
       logger.debug(`[DAEMON RUN] Starting proper cleanup (source: ${source}, errorMessage: ${errorMessage})...`);
 
       // Clear health check interval

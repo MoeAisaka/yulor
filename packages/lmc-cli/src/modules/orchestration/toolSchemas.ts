@@ -16,10 +16,10 @@ export const spawnWorkerSchema = {
     agent: z.enum(['claude', 'codex', 'agy']).optional().describe('Engine: claude (Claude Code, default), codex, or agy (Antigravity). Check list_machines / get_quota_status first to pick a healthy CLI with quota headroom.'),
     model: z.string().trim().min(1).describe('Explicit execution model ID from the target machine\'s modelCatalogs (via list_machines / get_quota_status); no inherited/default model. DIRECT is the default route.'),
     effort: z.string().trim().min(1).describe('Explicit reasoning effort supported by the chosen model (from modelCatalogs / effortsByModel).'),
-    permission_mode: z.string().optional().describe('Permission mode for the worker, e.g. bypassPermissions (Claude) or yolo (Codex). Default: the engine\'s own default, which will stop to ask.'),
+    permission_mode: z.string().optional().describe('Permission mode for the worker, e.g. bypassPermissions (Claude) or yolo (Codex). Default: the engine\'s own default, which reports blocked to the hub when approval is needed.'),
     machine: z.string().optional().describe('Target machine id from list_machines (preferred) or machine name. Omit for this machine. Cross-machine workers are launched directly via the Yulor server onto the target machine daemon (works headless without any open web/app client, including worktree isolation and archived-worker wake).'),
     isolation: z.enum(['shared', 'worktree']).optional().describe('Directory isolation mode: "shared" (default, reuses directory) or "worktree" (creates an isolated Git worktree branch automatically so parallel workers never collide on uncommitted files).'),
-    worktree_branch: z.string().max(120).optional().describe('Optional Git branch name when isolation="worktree" (defaults to "lmc/wt/<slug>").'),
+    worktree_branch: z.string().max(120).optional().describe('Optional Git branch name when isolation="worktree" (defaults to "lmc/wt/<slug>-<launch-id>").'),
     force: z.boolean().optional().describe('Start another worker even though one with this duty already exists. Normally unnecessary: workers are a standing team, reused task after task.'),
 };
 
@@ -31,7 +31,7 @@ export const assignTaskSchema = {
     attempt: z.number().int().min(1).max(2).optional().describe('One initial attempt and at most one return. Cannot reset or skip.'),
     stage: z.enum(TASK_STAGES).optional().describe('build, review, verify or deploy.'),
     goal: z.string().min(1).describe('What done looks like, for the worker.'),
-    scope: z.string().trim().min(1).describe('Explicit execution scope and allowed paths.'),
+    scope: z.string().trim().min(1).describe('Explicit execution scope and allowed paths, up to 1200 characters. On the single allowed return each task field is limited to 1200 characters.'),
     acceptance: z.string().min(1).describe('Checks that decide pass or fail, one per line. Commands the hub can run go here verbatim, e.g. `npx vitest run sources/sync`.'),
     constraints: z.string().optional(),
     deliver: z.string().optional().describe('Where the work should land, e.g. branch task/lmc-42 pushed to remote lmc.'),
@@ -48,9 +48,22 @@ export const configureWorkerSchema = {
     permission_mode: z.string().optional().describe('New permission mode.'),
 };
 
+export const MAX_REPORT_WAIT_SEC = 600;
+export function reportWaitMs(seconds: unknown): number {
+    const requested = typeof seconds === 'number' && Number.isFinite(seconds) ? Math.trunc(seconds) : 120;
+    return Math.max(1, Math.min(MAX_REPORT_WAIT_SEC, requested)) * 1000;
+}
+
+/** Leave transport time for the HTTP response after the in-turn wait ends. */
+export function orchestrationBridgeTimeout(name: string, args: Record<string, unknown>) {
+    if (name === 'await_report') return { timeout: reportWaitMs(args.timeout_seconds) + 5_000 };
+    if (name === 'assign_task' || name === 'spawn_worker') return { timeout: 180_000 };
+    return undefined;
+}
+
 export const awaitReportSchema = {
     id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional().describe('Dispatched task id to wait for; omit to wake as soon as any currently dispatched worker task reports.'),
-    timeout_seconds: z.number().int().min(1).max(600).optional().describe('Maximum seconds to wait before returning if still dispatched (default 120, max 600). Returns within seconds as soon as a report arrives.'),
+    timeout_seconds: z.number().int().min(1).max(MAX_REPORT_WAIT_SEC).optional().describe('Maximum seconds to wait before returning if still dispatched (default 120, max 600). Returns within seconds as soon as a report arrives.'),
 };
 
 export const reportTaskSchema = {
@@ -81,7 +94,7 @@ export const reviewReportSchema = {
 export const ORCHESTRATION_TOOL_DEFS: Record<OrchestrationToolName, { title: string; description: string; inputSchema: Record<string, z.ZodTypeAny> }> = {
     spawn_worker: {
         title: 'Start Or Wake A Worker Session',
-        description: 'Get a bound worker session for the given duty (titled 【duty】name). Every user session is a Hub by default. Inspect `list_machines` / `get_quota_status` first to check concurrency headroom alongside `allowedEngines`, `cliAvailability` (`claude`/`codex`/`agy`), exact catalog `model`, supported `effort`, quota headroom, and `workerDispatchCapabilities` / `accountModelPolicy` for all engines and models authorized for execution nodes. Prefer reusing/waking existing workers, avoid spawning redundant parallel workers when concurrency slots or headroom are tight, and close completed tasks promptly with `review_report(accepted)` so workers auto-archive (45s after accepted review, or 3m idle after report_task) and release concurrency slots/RAM. CLI-aware wake-first reuse matches the requested `agent`; switching CLI for the same duty wakes or spawns a worker on the requested CLI instead of reusing a different-CLI live worker. Pass force: true only when you intentionally need an additional parallel worker of the same duty and CLI.',
+        description: 'Get a bound worker session for the given duty (titled 【duty】name). Every user session is a Hub by default. Inspect `list_machines` / `get_quota_status` first to check concurrency headroom alongside `allowedEngines`, `cliAvailability` (`claude`/`codex`/`agy`), exact catalog `model`, supported `effort`, quota headroom, and `workerDispatchCapabilities` / `accountModelPolicy` for all engines and models authorized for execution nodes. Prefer reusing/waking existing workers, avoid spawning redundant parallel workers when concurrency slots or headroom are tight, and close completed tasks promptly with `review_report(accepted)` so workers auto-archive (15s after acceptance, 60s after report_task, or 5m unused. Direct specialist workers stay available for review and rework) and release concurrency slots/RAM. CLI-aware wake-first reuse matches the requested `agent`; switching CLI for the same duty wakes or spawns a worker on the requested CLI instead of reusing a different-CLI live worker. Pass force: true only when you intentionally need an additional parallel worker of the same duty and CLI.',
         inputSchema: spawnWorkerSchema,
     },
     assign_task: {

@@ -20,9 +20,10 @@
  *   updated in place with cleared buttons and the final verdict.
  */
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { SpecialistRun } from '../../specialists/types';
 import type { AccountRole } from '../policy';
 import { parseDingtalkCardCallback, type DingtalkGroupAllowlistRequest } from './botBridge';
 import { createAndDeliverInteractiveCard, updateInteractiveCard } from './botReply';
@@ -43,6 +44,7 @@ export type DingtalkApprovalCardKind =
     | 'resource_hub'
     | 'session_permission'
     | 'session_question'
+    | 'specialist_publish'
     | 'specialist';
 
 export interface ApprovalCardButtonSpec {
@@ -67,6 +69,7 @@ export interface ApprovalCardRecord {
     accountId: string;
     corpId: string;
     botScope: 'company' | 'personal';
+    robotCode?: string;
     personalOwnerAccountId?: string;
     title: string;
     body: string;
@@ -124,13 +127,15 @@ export interface ApprovalCardActionOutcome {
 export interface ApprovalCardManagerDeps {
     storePath?: string;
     fetch: FetchLike;
-    resolveDeliveryChannel: (accountId: string) => Promise<ApprovalCardDeliveryChannel | null>;
+    signApproval?: (data: string) => string;
+    resolveDeliveryChannel: (accountId: string, staffId: string) => Promise<ApprovalCardDeliveryChannel | null>;
     resolveCardToken: (record: Pick<ApprovalCardRecord, 'botScope' | 'personalOwnerAccountId'>) => Promise<(() => Promise<string>) | null>;
     verifyActor: (input: {
         accountId: string;
         staffId: string;
         corpId: string;
         botScope: 'company' | 'personal';
+        robotCode?: string;
     }) => Promise<VerifiedApprovalActor | null>;
     executeAction: (input: {
         record: ApprovalCardRecord;
@@ -196,6 +201,23 @@ function isValidRecord(raw: unknown): raw is ApprovalCardRecord {
 }
 
 export type DingtalkApprovalCardManager = ReturnType<typeof createDingtalkApprovalCardManager>;
+
+// The template echoes outTrackId. Bind its nonce to the exact server-side grant, including
+// recipient, tenant, source robot, decision slots and revision. Never accept decisions in a group.
+function requiresSignature(record: ApprovalCardRecord) {
+    return ['dingtalk_group', 'specialist', 'specialist_publish'].includes(record.kind);
+}
+
+function approvalData(r: ApprovalCardRecord, nonce: string) {
+    return JSON.stringify([nonce, r.kind, r.targetKey, r.accountId, r.staffId, r.corpId, r.botScope,
+        r.personalOwnerAccountId, r.robotCode, r.createdAt, r.expiresAt, r.slots, r.meta]);
+}
+
+export function selectApprovalChannel(corpId: string, company: ApprovalCardDeliveryChannel | null,
+    personal: ApprovalCardDeliveryChannel | null) {
+    const eligible = [company, personal].filter((c): c is ApprovalCardDeliveryChannel => !!c && !!corpId && c.corpId === corpId);
+    return eligible.find(c => c.cardTemplateId) ?? eligible[0] ?? null;
+}
 
 export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps) {
     const now = deps.now ?? Date.now;
@@ -355,11 +377,11 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         if (input.descriptor.buttons.length === 0 || input.descriptor.buttons.length > APPROVAL_CARD_BUTTON_SLOTS) {
             return false;
         }
-        const channel = await deps.resolveDeliveryChannel(input.accountId).catch(() => null);
+        const channel = await deps.resolveDeliveryChannel(input.accountId, input.staffId).catch(() => null);
         if (input.descriptor.isPending && !input.descriptor.isPending()) return false;
         if (!channel || !channel.cardTemplateId || !channel.robotCode) return false;
 
-        const outTrackId = `yulor-appr-${randomUUID()}`;
+        let outTrackId = `yulor-appr-${randomUUID()}`;
         const slots: Record<string, ApprovalCardSlotRecord> = {};
         input.descriptor.buttons.slice(0, APPROVAL_CARD_BUTTON_SLOTS).forEach((btn, idx) => {
             slots[`b${idx}`] = {
@@ -379,14 +401,19 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
             accountId: input.accountId,
             corpId: channel.corpId,
             botScope: channel.botScope,
+            robotCode: channel.robotCode,
             ...(channel.personalOwnerAccountId ? { personalOwnerAccountId: channel.personalOwnerAccountId } : {}),
             title: input.descriptor.title.trim().slice(0, 120),
             body: input.descriptor.body.trim(),
             slots,
-            meta: input.descriptor.meta,
+            meta: structuredClone(input.descriptor.meta),
             createdAt,
             expiresAt: createdAt + ttlMs,
         };
+        if (deps.signApproval && requiresSignature(pendingRecord)) {
+            outTrackId += '.' + deps.signApproval(approvalData(pendingRecord, outTrackId));
+            pendingRecord.outTrackId = outTrackId;
+        }
         // Register before delivery so concurrent Web resolution during HTTP flight is captured.
         records.set(outTrackId, pendingRecord);
 
@@ -414,6 +441,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         }
         if (deliveredId !== outTrackId) {
             records.delete(outTrackId);
+            if (deps.signApproval && requiresSignature(pendingRecord)) return false;
             pendingRecord.outTrackId = deliveredId;
             records.set(deliveredId, pendingRecord);
         }
@@ -445,7 +473,7 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         const click = parseDingtalkCardCallback(payload);
         if (!click.outTrackId) return false;
         const record = records.get(click.outTrackId);
-        if (!record) return false;
+        if (!record) return click.outTrackId.startsWith('yulor-appr-');
 
         // Cross-bot replay guard.
         if (record.botScope !== context.botScope) return true;
@@ -458,6 +486,32 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
         if (click.userId !== record.staffId) return true;
         if (click.corpId && record.corpId && click.corpId !== record.corpId) return true;
 
+        if (deps.signApproval && (requiresSignature(record) || click.outTrackId.includes('.'))) {
+            if (!click.corpId || click.corpId !== record.corpId || click.spaceType !== 'im_robot') return true;
+            if (!click.outTrackId.includes('.')) {
+                // A pre-upgrade card cannot grant anything. Only update the bound recipient's card.
+                if (!record.resolved) {
+                    record.resolved = { statusLine: '旧版审批卡已失效，请重发审批申请或前往 Yulor 网页端处理。',
+                        decidedByAccountId: null, decidedAt: now() };
+                    // Release only the reservation that predates this card, never a newer request.
+                    if (record.kind === 'dingtalk_group'
+                        && (groupCooldowns.get(record.targetKey) ?? Infinity) <= record.createdAt + 12 * 60 * 60_000) {
+                        groupCooldowns.delete(record.targetKey);
+                    }
+                    persist();
+                }
+                await pushCardUpdate(record, buildApprovalCardParamMap({
+                    title: record.title, body: appendStatusToBody(record.body, record.resolved.statusLine),
+                    buttons: [],
+                }));
+                return true;
+            }
+            const [nonce, signature, extra] = click.outTrackId.split('.');
+            if (!nonce || !signature || extra !== undefined) return true;
+            const expected = Buffer.from(deps.signApproval(approvalData(record, nonce)));
+            const supplied = Buffer.from(signature);
+            if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return true;
+        }
         const slotKey = typeof click.params.slot === 'string' ? click.params.slot : null;
         if (!slotKey || !/^b(?:[0-9]|1[01])$/.test(slotKey)) return true;
         const slot = record.slots[slotKey];
@@ -514,9 +568,10 @@ export function createDingtalkApprovalCardManager(deps: ApprovalCardManagerDeps)
                 staffId: click.userId,
                 corpId: record.corpId,
                 botScope: record.botScope,
+                robotCode: record.robotCode,
             }).catch(() => null);
             if (record.resolved) return true; // Web approved while live actor verification ran.
-            if (!actor) {
+            if (!actor || actor.accountId !== record.accountId || now() > record.expiresAt) {
                 record.resolved = {
                     statusLine: '当前账号状态或钉钉绑定已变更，操作未执行',
                     decidedByAccountId: null,
@@ -759,6 +814,47 @@ function escapeCardMd(value: string): string {
 export function dingtalkGroupTargetKey(ownerAccountId: string | null, conversationId: string): string {
     const scope = ownerAccountId === null ? 'company' : `personal:${ownerAccountId}`;
     return `dingtalk_group:${scope}:${conversationId}`;
+}
+
+/** Only a live, named dispatch can produce a one-click group authorization. Never trust a nickname. */
+export function groupAuthorization(run: Pick<SpecialistRun, 'dingtalkGroupReplyTarget' | 'triggeredByAccountId' | 'pendingApproval' | 'id'>) {
+    const target = run.dingtalkGroupReplyTarget;
+    if (!target?.turnId || !target.senderStaffId || !run.triggeredByAccountId || !run.pendingApproval?.id
+        || (target.personalOwnerAccountId && target.personalOwnerAccountId !== run.triggeredByAccountId)) return null;
+    return JSON.stringify([run.id, run.pendingApproval.id, target.conversationId, target.turnId, target.personalOwnerAccountId,
+        run.triggeredByAccountId, target.senderStaffId]);
+}
+
+export function namedGroupApproval(descriptor: ApprovalCardDescriptor, run: SpecialistRun): ApprovalCardDescriptor | null {
+    const grant = groupAuthorization(run);
+    if (!grant || descriptor.kind !== 'specialist' || descriptor.meta.runId !== run.id
+        || descriptor.meta.approvalId !== run.pendingApproval?.id) return null;
+    const name = escapeCardMd(cleanCardLine(run.triggeredByName, 64)).replace(/@/g, '＠');
+    return {
+        ...descriptor,
+        title: '群任务实名授权 · ' + cleanCardLine(run.specialistName, 40),
+        body: '群任务申请人：' + name + '\n\n' + descriptor.body,
+        meta: { ...descriptor.meta, groupAuthorization: grant },
+    };
+}
+
+export function buildSpecialistPublishCard(input: {
+    id: string; updatedAt: number; name: string; role: string; duty: string; requesterName: string;
+}): ApprovalCardDescriptor {
+    const safe = (value: string, n: number) => escapeCardMd(cleanCardLine(value, n)).replace(/@/g, '＠');
+    return {
+        kind: 'specialist_publish',
+        targetKey: 'specialist_publish:' + input.id + ':rev:' + input.updatedAt,
+        title: '待审批公开 · ' + safe(input.name, 60),
+        body: [
+            safe(input.requesterName, 40) + ' 申请将「' + safe(input.name, 60) + '」设为全员公开。',
+            '岗位：' + safe(input.role, 64),
+            '职责：' + safe(input.duty, 240),
+            '批准后全员可见。完整配置请在自动化中心核对。',
+        ].join('\n\n'),
+        buttons: [{ action: 'approve', label: '批准公开', primary: true }, { action: 'reject', label: '退回申请' }],
+        meta: { specialistId: input.id, updatedAt: input.updatedAt },
+    };
 }
 
 export function buildDingtalkGroupApprovalCardDescriptor(input: DingtalkGroupAllowlistRequest & {

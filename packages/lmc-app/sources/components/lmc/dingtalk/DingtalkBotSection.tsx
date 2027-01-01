@@ -349,6 +349,13 @@ export function DingtalkBotSection({ config, busy, onSave }: {
                             <GroupChips
                                 ids={groups}
                                 names={groupNames}
+                                departments={config.botGroupDepartments}
+                                onDepartment={config.botGroupDepartments ? (id, department) => {
+                                    const bindings = { ...config.botGroupDepartments };
+                                    if (department) bindings[id] = department;
+                                    else delete bindings[id];
+                                    void save('groups', { botGroupDepartments: bindings });
+                                } : undefined}
                                 testIDPrefix="dingtalk-bot"
                                 disabled={busy}
                                 onRemove={(id) => void save('groups', { botAllowedGroups: groups.filter((entry) => entry !== id) })}

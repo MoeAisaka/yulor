@@ -1330,7 +1330,7 @@ interface ResolvedUpstreamMcpTarget extends RefreshableUpstreamTarget {
     readOnlyNmemSpace?: string;
     groupMemory?: boolean;
     specialistSpaces?: { spaces: NmemMemberSpaces; writable: boolean };
-    verifySpecialistMemory?: () => Promise<boolean>;
+    verifyRestrictedMemory?: () => Promise<boolean>;
     /** When set, calls are confined to the member's own Space, plus reads of the shared one. */
     memberNmemSpaces?: NmemMemberSpaces;
     /** Optional unified multi-tier Nowledge Mem lookup deadline (ms). */
@@ -1518,7 +1518,7 @@ async function proxyGuardedNmemRequest(
     const verdict = route.guard(rawBody);
     if (!verdict.ok) {
         sendJson(res, verdict.status, verdict.payload);
-    } else if (target.verifySpecialistMemory && (!await target.verifySpecialistMemory().catch(() => false) || target.revoked)) {
+    } else if (target.verifyRestrictedMemory && (!await target.verifyRestrictedMemory().catch(() => false) || target.revoked)) {
         sendJson(res, 403, { error: 'specialist_memory_not_authorized' });
     } else if (verdict.sharedLookups && verdict.sharedLookups.length > 0) {
         await relayCombinedNmemLookup(req, res, target, engine, verdict, verdict.sharedLookups);
@@ -2482,10 +2482,20 @@ export async function startSharedAccountPolicyRuntime(
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
     // Double lock: the center's bundle and this host's policy must name exactly the same shared Space.
-    const restrictedSharedSpaceId = nmemAutoProvision?.sharedAllSpaceId !== undefined
+    const resolveGroupSpace = (bundle: MarketplaceRuntimeBundle | null | undefined) => {
+        if (bundle?.groupSafeOnly !== true || !nmemAutoProvision) return undefined;
+        const dept = bundle.groupSafeTopDeptId;
+        if (dept === undefined) return bundle.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId
+            ? nmemAutoProvision.sharedAllSpaceId : undefined;
+        if (bundle.groupSafeSharedMemorySpace !== undefined || typeof dept !== 'string'
+            || dept === '1' || !/^[A-Za-z0-9_-]{1,64}$/.test(dept)) return undefined;
+        return resolveMemberDeptSpaceId(nmemAutoProvision.deptSpaceIdTemplate, dept,
+            nmemAutoProvision.spaceIdTemplate ?? DEFAULT_SPACE_ID_TEMPLATE, nmemAutoProvision.sharedAllSpaceId ?? 'shared-all');
+    };
+    const restrictedSharedSpaceId = groupSafeOnly ? resolveGroupSpace(opts.marketplaceBundle)
+        : nmemAutoProvision?.sharedAllSpaceId !== undefined
         && (
-            (groupSafeOnly && opts.marketplaceBundle?.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
-            || (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
+            (quickAskOnly && opts.marketplaceBundle?.quickAskSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (confidentialOnly && opts.marketplaceBundle?.confidentialSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId)
             || (specialistServiceOnly && nmemAutoProvision.sharedAllSpaceId === 'shared-all'
                 && opts.marketplaceBundle?.specialistServiceOnly === true && opts.marketplaceBundle.specialistSharedMemorySpace === 'shared-all')
@@ -2845,7 +2855,7 @@ export async function startSharedAccountPolicyRuntime(
                 const nextMemoryEnabled = !isPersonalMemoryOff(nextBundle);
                 const restrictedMemoryOffered = restrictedSharedSpaceId !== undefined
                     && (
-                        (nextBundle?.groupSafeOnly === true && nextBundle.groupSafeSharedMemorySpace === restrictedSharedSpaceId)
+                        (groupSafeOnly && resolveGroupSpace(nextBundle) === restrictedSharedSpaceId)
                         || (nextBundle?.quickAskOnly === true && nextBundle.quickAskSharedMemorySpace === restrictedSharedSpaceId)
                         || (nextBundle?.confidentialOnly === true && nextBundle.confidentialSharedMemorySpace === restrictedSharedSpaceId)
                         || (nextBundle?.specialistServiceOnly === true && nextBundle.specialistSharedMemorySpace === restrictedSharedSpaceId)
@@ -3188,11 +3198,16 @@ export async function startSharedAccountPolicyRuntime(
         JSON.stringify(specialistSpacesFor(bundle, safeAccountId, opts.accountUsername)) === JSON.stringify(memoryTarget?.specialistSpaces);
     // The normal capability refresh is best-effort. For live sessions, check the server again
     // before any extended memory access, including lookups spanning multiple spaces.
-    if (memoryTarget?.specialistSpaces && memoryTarget.specialistSpaces.spaces.memberSpaceId !== 'shared-all' && opts.getAuthToken) {
-        memoryTarget.verifySpecialistMemory = async () => {
+    const extendedGroup = groupSafeOnly && opts.marketplaceBundle?.groupSafeTopDeptId !== undefined;
+    if (memoryTarget && (extendedGroup || (memoryTarget.specialistSpaces
+        && memoryTarget.specialistSpaces.spaces.memberSpaceId !== 'shared-all')) && opts.getAuthToken) {
+        memoryTarget.verifyRestrictedMemory = async () => {
             const token = opts.getAuthToken?.();
             if (!token) return false;
-            if (opts.fetchMarketplaceBundle) return sameSpecialistGrant(await opts.fetchMarketplaceBundle(token));
+            if (opts.fetchMarketplaceBundle) {
+                const refreshed = await opts.fetchMarketplaceBundle(token);
+                return extendedGroup ? resolveGroupSpace(refreshed) === restrictedSharedSpaceId : sameSpecialistGrant(refreshed);
+            }
             const current = await fetchMarketplaceRevisions(token, { timeoutMs: 2500 });
             return current.status === 'ok' && current.revisions.mcpRevision === opts.marketplaceBundle?.mcpRevision;
         };
@@ -3202,7 +3217,8 @@ export async function startSharedAccountPolicyRuntime(
         if (nextBundle) {
             identityRefresher.applyBundle(nextBundle);
         }
-        if (memoryTarget?.specialistSpaces && !sameSpecialistGrant(nextBundle)) {
+        if (memoryTarget && ((memoryTarget.specialistSpaces && !sameSpecialistGrant(nextBundle))
+            || (groupSafeOnly && resolveGroupSpace(nextBundle) !== restrictedSharedSpaceId))) {
             memoryTarget.revoked = true;
         }
         prevSyncMarketplaceRules(nextBundle);

@@ -543,7 +543,8 @@ export async function streamAiCard(deps: { fetch: FetchLike; getAppToken: () => 
         content,
         isFull: true,
         isFinalize: input.isFinalize,
-        isError: input.isError === true,
+        // DingTalk replaces the entire final text with a generic error when this is true.
+        isError: input.isError === true && !(input.isFinalize && content.trim()),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
     return parseDingtalkSendResponse(result).ok;
 }
@@ -609,8 +610,8 @@ export function createBotReplySession(deps: {
     /** Card writes run one after another so an older text can never overwrite a newer one. */
     let chain: Promise<void> = Promise.resolve();
 
-    const wrappedSuffix = input.suffix ? wrapDingtalkExternalLinks(input.suffix) : '';
-    const suffixReserve = wrappedSuffix ? Array.from(wrappedSuffix).length + 2 : 0;
+    let wrappedSuffix = input.suffix ? wrapDingtalkExternalLinks(input.suffix) : '';
+    let suffixReserve = wrappedSuffix ? Array.from(wrappedSuffix).length + 2 : 0;
     const boundOneMessage = (rawText: string, streaming: boolean): string => {
         const wrapped = wrapDingtalkExternalLinks(rawText, { streaming });
         // If wrapping links would force truncation while raw text fits intact, keep raw text (suffix stays wrapped).
@@ -657,6 +658,10 @@ export function createBotReplySession(deps: {
 
     return {
         mode: () => mode,
+        setSuffix(suffix: string) {
+            wrappedSuffix = wrapDingtalkExternalLinks(suffix);
+            suffixReserve = wrappedSuffix ? Array.from(wrappedSuffix).length + 2 : 0;
+        },
         /** The delivered AI Card, or null when the reply runs on Markdown. */
         outTrackId: () => outTrackId,
         async start(initialText: string): Promise<void> {

@@ -68,6 +68,13 @@ export class SpecialistIsolationJournal {
         } catch { return null; }
     }
 
+    belongsToRun(tracked: TrackedSession, machineId: string, specialistId: string, runId: string): boolean {
+        const binding = this.restore(tracked, machineId);
+        if (!binding) return false;
+        const [, owner, run] = JSON.parse(binding);
+        return owner === specialistId && run === runId;
+    }
+
     confirms(tracked: TrackedSession, runtime: Runtime, cwd: string) {
         return tracked.happySessionId === runtime.sessionId
             && this.restore(tracked, runtime.machineId) === this.binding(runtime, cwd);

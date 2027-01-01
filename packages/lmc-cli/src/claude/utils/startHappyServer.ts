@@ -864,7 +864,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         }
         try {
             const res = await axios.post<{ sessionId?: string }>(
-                `${configuration.serverUrl.replace(/\/$/, '')}/v1/lmc/machines/${encodeURIComponent(host.machineId)}/runs`,
+                `${configuration.serverUrl.replace(/\/$/, '')}/v1/lmc/machines/${encodeURIComponent(sharedRuntimeInfo?.machineId ?? host.machineId)}/runs`,
                 {
                     requestId: randomUUID(),
                     engine: options.agent,
@@ -991,7 +991,6 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
                 const code = typeof data?.code === 'string' ? data.code : undefined;
                 if (
                     (status === 404 && !code)
-                    || (status === 403 && !code && isSharedRuntime)
                     || (status === 409 && code === 'account_key_unavailable')
                 ) {
                     const msg = typeof data?.error === 'string' ? data.error : error.message;
@@ -1020,6 +1019,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
 
     const orchestration: OrchestrationPort | null = mail && host ? {
         selfId: client.sessionId,
+        sharedRuntime: isSharedRuntime,
         specialistLead: readSpecialistBirthFromEnv()?.allowChildWorkers === true,
         specialistPermissionMode: readSpecialistBirthFromEnv()?.permissionMode,
         metadata: () => client.getMetadata(),
@@ -1046,7 +1046,17 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         ...(host.onReportDone ? { onReportDone: host.onReportDone } : {}),
         sendMail: (sessionId, text) => mail.send(sessionId, text, 1),
         transcript: (opts) => client.readTranscript(opts),
-        listPeers: async () => (await mail.list()).map((entry) => ({ sessionId: entry.sessionId, title: entry.descriptor.title })),
+        listPeers: async () => {
+            const directory = await mail.listChecked();
+            if (!directory.ok) throw new Error('Worker directory unavailable');
+            return directory.entries.map(entry => ({ sessionId: entry.sessionId, title: entry.descriptor.title }));
+        },
+        workerPresence: async id => {
+            const directory = await mail.listChecked({ includeInactive: true });
+            if (directory.ok && directory.retiredSessionIds?.includes(id)) return 'offline';
+            const worker = directory.ok && directory.entries.find(entry => entry.sessionId === id);
+            return worker ? (worker.active === false ? 'offline' : 'online') : 'unknown';
+        },
         pollMail: host.pollMail,
         takeQueuedReportBody: host.takeQueuedReportBody,
         consumeQueuedReport: host.consumeQueuedReport,

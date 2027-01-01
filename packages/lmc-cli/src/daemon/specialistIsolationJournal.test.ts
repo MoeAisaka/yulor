@@ -32,6 +32,8 @@ describe('specialist isolation across daemon handoff', () => {
         const adopted: TrackedSession = { pid: session.pid, startedBy: 'adopted', happySessionId: runtime.sessionId };
         const journal = new SpecialistIsolationJournal(root, stamp);
         expect(journal.restore(adopted, runtime.machineId)).toBeTruthy();
+        expect(journal.belongsToRun(adopted, runtime.machineId, runtime.specialistId, runtime.specialistRunId)).toBe(true);
+        expect(journal.belongsToRun(adopted, runtime.machineId, runtime.specialistId, 'another')).toBe(false);
         expect(adopted.isSharedRuntime).toBe(true);
         expect(journal.confirms(adopted, runtime, cwd)).toBe(true);
         for (const patch of [{ machineId: 'other' }, { sessionId: 'other' }, { accountId: 'other' },

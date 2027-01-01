@@ -213,7 +213,7 @@ export function extractGroupSafeAutoAllowMcpServers(
  * host proxy to have mounted the read-only route and the bundle to still offer it.
  */
 export function resolveGroupSafeMcpAccess(
-    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers' | 'groupSafeSharedMemorySpace'> | null | undefined,
+    bundle: Pick<MarketplaceRuntimeBundle, 'groupSafeOnly' | 'mcpServers' | 'groupSafeSharedMemorySpace' | 'groupSafeTopDeptId'> | null | undefined,
     mounted: {
         serverNames: Iterable<string>;
         directSqlServerNames?: Iterable<string>;
@@ -225,7 +225,7 @@ export function resolveGroupSafeMcpAccess(
     return {
         mcpServers: [...new Set(mounted.serverNames)].filter((name) => attested.has(name)),
         directSqlServers: registeredSql.every((name) => attested.has(name)) ? registeredSql : [],
-        ...(bundle?.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace && mounted.groupSafeReadOnlyNmemMounted === true
+        ...(bundle?.groupSafeOnly === true && (bundle.groupSafeSharedMemorySpace || bundle.groupSafeTopDeptId) && mounted.groupSafeReadOnlyNmemMounted === true
             ? { groupSafeReadOnlyNmem: true as const }
             : {}),
     };
@@ -367,6 +367,8 @@ export interface MarketplaceRuntimeBundle {
      * the host policy names exactly the same Space (`nmemAutoProvision.sharedAllSpaceId`).
      */
     groupSafeSharedMemorySpace?: string;
+    /** Server attestation. Resolve only through the local department template. */
+    groupSafeTopDeptId?: string;
     /** Set by the center for a Reading Room Quick Ask session: lightweight, isolated, zero host personal memory. */
     quickAskOnly?: boolean;
     /** Shared company memory Space the center lets a Reading Room Quick Ask session read (double-locked by host policy). */
@@ -891,7 +893,7 @@ export function renderMarketplaceCatalogPromptBlock(
         | 'activeSpecialistsDigest'
         | 'builtinRequiredMcps'
         | 'groupSafeOnly'
-        | 'groupSafeSharedMemorySpace'
+        | 'groupSafeSharedMemorySpace' | 'groupSafeTopDeptId'
         | 'quickAskOnly'
         | 'quickAskSharedMemorySpace'
         | 'confidentialOnly'
@@ -908,7 +910,7 @@ export function renderMarketplaceCatalogPromptBlock(
     // A group, quick-ask, confidential, or specialist session with shared company memory is told about it in the managed rules block instead.
     const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
         || bundle.builtinRequiredMcps.includes('nowledge-mem')
-        || Boolean(bundle.groupSafeOnly === true && bundle.groupSafeSharedMemorySpace)
+        || Boolean(bundle.groupSafeOnly === true && (bundle.groupSafeSharedMemorySpace || bundle.groupSafeTopDeptId))
         || Boolean(bundle.quickAskOnly === true && bundle.quickAskSharedMemorySpace)
         || Boolean(bundle.confidentialOnly === true && bundle.confidentialSharedMemorySpace)
         || Boolean(bundle.specialistServiceOnly === true && bundle.specialistSharedMemorySpace);
@@ -1022,7 +1024,7 @@ export function renderMarketplaceSessionPromptBlocks(
         | 'aiPersonalization'
         | 'builtinRequiredMcps'
         | 'groupSafeOnly'
-        | 'groupSafeSharedMemorySpace'
+        | 'groupSafeSharedMemorySpace' | 'groupSafeTopDeptId'
         | 'quickAskOnly'
         | 'quickAskSharedMemorySpace'
         | 'confidentialOnly'
@@ -1046,7 +1048,7 @@ export type MarketplaceCatalogFingerprintInput = Partial<Pick<
     | 'builtinRequiredMcps'
     | 'contexts'
     | 'aiPersonalization'
-    | 'groupSafeSharedMemorySpace'
+    | 'groupSafeSharedMemorySpace' | 'groupSafeTopDeptId'
     | 'quickAskOnly'
     | 'quickAskSharedMemorySpace'
     | 'confidentialOnly'
@@ -1121,6 +1123,7 @@ export function computeMarketplaceCatalogFingerprint(bundle: MarketplaceCatalogF
             contexts,
             ...(activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             ai,
+            ...(bundle.groupSafeTopDeptId ? { groupSafeTopDeptId: bundle.groupSafeTopDeptId } : {}),
             ...(bundle.groupSafeSharedMemorySpace ? { groupSafeSharedMemorySpace: bundle.groupSafeSharedMemorySpace } : {}),
             ...(bundle.quickAskOnly ? { quickAskOnly: true } : {}),
             ...(bundle.quickAskSharedMemorySpace ? { quickAskSharedMemorySpace: bundle.quickAskSharedMemorySpace } : {}),

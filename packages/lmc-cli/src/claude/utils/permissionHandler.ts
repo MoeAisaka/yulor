@@ -5,6 +5,7 @@
  * Handles tool permission requests, responses, and state management.
  */
 
+import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { logger } from "@/lib";
 import type { CanCallToolOptions, PermissionResult } from "../sdk/types";
 import { Session } from "../session";
@@ -146,7 +147,7 @@ export class PermissionHandler {
             const descriptor = getToolDescriptor(pending.toolName);
             const worker = this.session.client.getMetadata()?.orchestration;
             if (pending.toolName === 'AskUserQuestion' || descriptor.exitPlan) {
-                if (worker?.role === 'worker' && worker.hub.autonomy === true) {
+                if (isBackgroundWorker(worker)) {
                     if (descriptor.exitPlan && isClaudeBypassEquivalent(this.permissionMode)) this.finishPending(id, pending, { id, approved: true });
                     else this.referPendingToHub(id, pending);
                 }
@@ -162,7 +163,9 @@ export class PermissionHandler {
 
     private referPendingToHub(id: string, pending: PendingRequest): void {
         void this.session.client.requestHubDecision?.(id, pending.toolName, pending.input).then(sent => {
-            if (sent && !pending.settled) this.finishPending(id, pending, { id, approved: false, reason: this.hubReferralMessage() });
+            if (!pending.settled && (sent || isBackgroundWorker(this.session.client.getMetadata()?.orchestration))) {
+                this.finishPending(id, pending, { id, approved: false, reason: sent ? this.hubReferralMessage() : 'Blocked. Notify your hub.' });
+            }
         });
     }
 
@@ -363,9 +366,10 @@ export class PermissionHandler {
         toolUseId: string
     ): Promise<PermissionResult> {
         const worker = this.session.client.getMetadata()?.orchestration;
-        if (worker?.role === 'worker' && worker.hub.autonomy === true
-            && this.session.client.requestHubDecision && await this.session.client.requestHubDecision(id, toolName, input)) {
-            return { behavior: 'deny', message: this.hubReferralMessage() };
+        if (isBackgroundWorker(worker)) {
+            const sent = await this.session.client.requestHubDecision?.(id, toolName, input);
+            return { behavior: 'deny', message: sent ? this.hubReferralMessage()
+                : 'This action is blocked. Report blocked to your hub because the decision request was not confirmed.' };
         }
         return new Promise<PermissionResult>((resolve, reject) => {
             // Set up abort signal handling

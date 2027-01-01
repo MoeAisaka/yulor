@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.236` · `Agent 1.2.376`** — DingTalk bots can safely recover missing sessions and send reports and code as ZIP files. The hub routes tasks to matching on-duty specialists first.
+> **`v2.10.237` · `Agent 1.2.377`** — Authorized specialists can assign two direct workers. Follow-up orders can resume a previous session. DingTalk retries interrupted deliveries.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

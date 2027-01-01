@@ -22,7 +22,7 @@
  * `fetch`, the stream factory), so the whole flow is tested offline.
  */
 
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findBestSameFamilyUpgrade } from 'lmc-wire';
@@ -33,7 +33,7 @@ import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from '
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
 import type { DingtalkGroupReplyTarget } from '../../specialists/types';
 import { missionStore } from '../../missions/store';
-import { createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, sendProactiveGroupMessage, boundBotReplyText, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
+import { type BotReplySession, createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, sendProactiveGroupMessage, boundBotReplyText, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
 import { botErrorText, botSessionError, caughtBotSessionFailure, createBotSessionNoticeReader, readBotSessionFailure, type BotSessionFailure } from './botSessionFailure';
 import { mobileAnswer, reportLink, deliverNativeFile } from './botPresentation';
 import type { TurnAsset } from './botAssets';
@@ -44,6 +44,7 @@ import type { DingtalkBlockedGroupEntry, DingtalkBotControl, DingtalkBotStatus }
 import { clearActiveBotTurnChannel, getActiveBotTurnChannel, markBotTurnAttributionEnded, markBotTurnChannelEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from './botTurnAttribution';
 import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_USER_ID_RE } from './service';
+import type { DeliveryJournal } from './durableQueue';
 import { createDingtalkStreamClient, streamErrorText, type DingtalkStreamClient, type DingtalkStreamStatus } from './streamClient';
 
 export const BOT_SENT_FROM_DM = 'dingtalk-dm';
@@ -125,7 +126,7 @@ export const BOT_SILENT_TURN_NOTE = '（工具已执行完毕，但这一轮没�
  * Group framing. Everything personal stays off limits; the one memory source a group turn may read
  * is the shared company knowledge space the runtime bundle names in `groupSafeSharedMemorySpace`.
  */
-export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题，但只限该共享空间：不得查询或引用任何个人空间，也不得新增或改动任何记忆；可以用 resource_hub_sync(search/read) 查阅公开已审报告。公司统一机器人可用 team_specialist(list/dispatch) 唤起公开业务专员，派单成功后只需简短回复「已派给某某，完成后自动发回本群」，请填入实际专员名。仅可派发适合在本群公开的任务。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
+export const BOT_GROUP_PREFIX = '[Yulor 消息来源：钉钉群聊 · 企业公开群通道]\n仅本条消息来自企业钉钉群聊：请先给结论、简洁得体、响应快、高情商且专业；当前回复将直接发送到企业群聊，严禁读取或提及任何个人私有记忆、本机文件或敏感配置。若消息开头包含「[引用消息...]」，请优先以该引用内容作为上下文直接回应当前「[群成员：...]」，避免混淆群内不同成员的发言。若本会话挂载了 nowledge-mem，可以检索公司共享的只读知识空间（shared-all）来回答公司公共问题；如管理员已为本群绑定部门受众，只可检索该部门的只读知识空间。不得查询或引用任何个人空间，也不得新增或改动任何记忆；可以用 resource_hub_sync(search/read) 查阅公开已审报告。群聊可用 team_specialist(list/dispatch) 唤起公开业务专员，派单成功后只需简短回复「已派给某某，完成后自动发回本群」，请填入实际专员名。仅可派发适合在本群公开的任务。禁止输出 yulor-recommend、lmc-ui 代码块或 <span data-tone> 等网页专有标签。' + BOT_COMPLETION_GUARD + '\n---\n';
 
 /** Fast, well-mannered models tried in order when the admin has not fixed one. */
 export const BOT_PREFERRED_MODELS: Record<DingtalkBotEngine, readonly string[]> = {
@@ -140,6 +141,8 @@ const EFFORT_FALLBACK = ['medium', 'low', 'high'] as const;
 // ---------------------------------------------------------------------------------------------
 
 export type BotInbound = {
+    deliveryId?: string;
+    journal?: DeliveryJournal;
     senderStaffId: string;
     senderNick: string | null;
     senderCorpId: string;
@@ -541,7 +544,7 @@ export function buildBotUserRecord(input: {
 
 /** `/sessions`, `/switch`, `/use ...`, `/model ...`, `/effort ...` and `/mission ...`: commands that exist in single chat only. */
 export function isDmOnlyCommand(command: string): boolean {
-    return command === '/staff' || command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use|mission)(?:\s|$)/.test(command);
+    return command === '/sessions' || command === '/switch' || /^\/(?:effort|model|use|mission)(?:\s|$)/.test(command);
 }
 
 /** `0`-`8` when that is the whole message (full-width digits included), otherwise null. */
@@ -763,6 +766,50 @@ export function extractAgentTurnSignal(decrypted: unknown): AgentTurnSignal {
     return { texts, toolHints, done };
 }
 
+// A failure classifier can match one line of a longer answer. Automatic replay
+// needs a much narrower match: the entire payload must be a missing-session notice.
+function onlyMissingSession(value: unknown): boolean {
+    const error = record(value);
+    if (error && Object.keys(error).some(k => k !== 'code' && k !== 'message')) return false;
+    const text = error?.message ?? value;
+    if (typeof text !== 'string' || text.length > 2048 || /[\r\n]/.test(text.trim())) return false;
+    const detail = text.trim().replace(/^(?:(?:Antigravity|Codex|Claude(?: Code)?)(?: error| did not complete the turn)?|Error)\s*[:：]\s*/i, '');
+    return detail === botSessionError('session_invalid').message
+        || /^(?:conversation|session|thread) not found\.?$/i.test(detail)
+        || /^(?:no conversation found with session ID|no rollout found for thread id):?\s+[\w.-]+(?: \(code=-?\d+\))?$/i.test(detail)
+        || /^failed to read session(?:\s+["']?[\w.-]+["']?)?(?:; (?:retry, or )?load it with session\/load)?\.?$/i.test(detail)
+        || /^(?:Antigravity )?conversation not found on this machine(?: or belongs to another app)?(?: \([^()\r\n]*\))?(?:\. Start a new session(?: or verify your Antigravity account)?\.)?$/i.test(detail);
+}
+
+// Only known, passive frames can precede a replay. In particular, never infer
+// inactivity from the display parser ignoring a legacy tool update or result.
+function passiveReplayFrame(message: Record<string, unknown> | null, signal: AgentTurnProgress): boolean {
+    const content = record(message?.content);
+    if (!content || signal.toolCalls || (message?.role !== 'session' && message?.role !== 'agent')) return false;
+    const data = record(content.data);
+    const only = (frame: Record<string, unknown>, ...fields: string[]) => Object.keys(frame).every(k => fields.includes(k));
+    if (!only(message, 'role', 'content', 'meta', 'turnId')) return false;
+    if ((message.role !== 'session' || content.type === 'session') && !only(content, 'id', 'type', 'data', 'turnId')) return false;
+    if (message.role === 'session' || content.type === 'session') {
+        const envelope = content.type === 'session' ? data : content;
+        const ev = record(envelope?.ev);
+        if (envelope?.role !== 'agent' || envelope.subagent || !ev
+            || !only(envelope, 'role', 'id', 'time', 'turn', 'turnId', 'ev', 'claudeUuid', 'codexItemId', 'usage')) return false;
+        if (ev.t === 'turn-start') return only(ev, 't');
+        if (ev.t === 'text') return ev.thinking !== true && typeof ev.text === 'string' && only(ev, 't', 'text', 'thinking');
+        if (ev.t !== 'turn-end' || !only(ev, 't', 'status', 'error', 'message')) return false;
+        if (ev.status === 'completed') return ev.error === undefined && ev.message === undefined;
+        return ev.status === 'failed' && !(ev.error && ev.message) && onlyMissingSession(ev.error ?? ev.message);
+    }
+    if (!data) return false;
+    if (content.type === 'event' && data.type === 'ready') return only(data, 'type', 'turnId');
+    if (signal.failure !== 'session_invalid') return false;
+    if (content.type === 'output') return data.type === 'result' && data.is_error === true
+        && only(data, 'type', 'is_error', 'result', 'uuid', 'session_id', 'subtype', 'turnId') && onlyMissingSession(data.result);
+    return only(data, 'type', 'error', 'message', 'turnId') && !(data.error && data.message)
+        && onlyMissingSession(data.error ?? data.message);
+}
+
 /** `extractAgentTurnSignal` plus what the silent-ending guard needs: tool calls, and whether text came after them. */
 export function extractAgentTurnProgress(decrypted: unknown): AgentTurnProgress {
     const out: AgentTurnProgress = { texts: [], toolHints: [], done: false, toolCalls: 0, textAfterTool: false };
@@ -841,6 +888,7 @@ export function extractAgentTurnProgress(decrypted: unknown): AgentTurnProgress 
 // ---------------------------------------------------------------------------------------------
 
 export type BotSessionEntry = {
+    groupTopDeptId?: string;
     sessionId: string;
     engine: DingtalkBotEngine;
     updatedAt: number;
@@ -867,6 +915,7 @@ function readEntryOptions(entry: Record<string, unknown>): Partial<BotSessionEnt
     const native = record(entry.native);
     const restore = record(entry.restore);
     return {
+        ...(typeof entry.groupTopDeptId === 'string' ? { groupTopDeptId: entry.groupTopDeptId } : {}),
         ...(entry.attached === true ? { attached: true as const } : {}),
         ...(entry.landing === true ? { landing: true as const } : {}),
         ...(model ? { model } : {}),
@@ -1028,7 +1077,7 @@ export interface DingtalkBotBackend {
         role: AccountRole;
         routing: BotRouting;
         title: string;
-        botContext: { mode: 'dm' | 'group'; conversationId: string };
+        botContext: import('../runtimeScope').SharedRunBotContext;
         /** Unified group session: scheduled on the shared pool, not on the host's own. */
         sharedGroup?: true;
         /** Single chat only: the engine's autonomous mode. Never set for a group session. */
@@ -1058,8 +1107,10 @@ export interface DingtalkBotBackend {
     listAllowedModels?(accountId: string, role: AccountRole, engine: DingtalkBotEngine, sessionId?: string): Promise<BotAllowedModel[]>;
     /** The account's own most recent sessions that can be continued from a single chat, running or ended, newest first. */
     readTurnAsset?(input: TurnAsset & { groupId?: string }): Promise<BotMediaFile | null>;
-    listStaff?(accountId: string, role: AccountRole): Promise<string>;
+    listStaff?(accountId: string, role: AccountRole, group?: boolean): Promise<string>;
     listRecentSessions?(accountId: string, limit: number): Promise<BotRecentSession[]>;
+    findLegacyDelivery?(deliveryId: string): Promise<{ accountId: string; sessionId: string } | null>;
+    hasPostedDelivery?(accountId: string, sessionId: string, deliveryId: string): Promise<boolean>;
     /** Encrypts, runs message governance, then stores and announces the message. Throws AccessError when refused. */
     postUserMessage(input: {
         accountId: string;
@@ -1133,6 +1184,7 @@ export function createDingtalkBotBridge(deps: {
     handleCardCallback: (payload: Record<string, unknown>) => Promise<void>;
     stop: () => void;
     activeTurns: () => number;
+    groupTopDeptId(sessionId: string): string | undefined;
     resolveDingtalkGroupReplyTarget(sessionId: string): DingtalkGroupReplyTarget | null;
     registerDingtalkGroupReceipt(sessionId: string, expected: DingtalkGroupReplyTarget): boolean;
     sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
@@ -1169,10 +1221,10 @@ export function createDingtalkBotBridge(deps: {
     // even if the old and new bindings are both empty or have identical timestamps.
     let turnEpoch = 0;
     type TurnSlot = { turnId: string; epoch: number; staff: string; cancelled: boolean; reset: boolean; closed: boolean;
-        stop?: () => void; receiptRequested?: boolean; receiptFingerprint?: string };
+        invalidBinding?: AccessError; retried?: boolean; stop?: () => void | Promise<void>; receiptRequested?: boolean; receiptFingerprint?: string };
     const turns = new Map<string, TurnSlot>();
-    const beginTurn = (key: string, staff: string): TurnSlot => {
-        const slot = { turnId: randomUUID(), epoch: ++turnEpoch, staff, cancelled: false, reset: false, closed: false };
+    const beginTurn = (key: string, staff: string, deliveryId?: string): TurnSlot => {
+        const slot = { turnId: deliveryId ?? randomUUID(), epoch: ++turnEpoch, staff, cancelled: false, reset: false, closed: false };
         turns.set(key, slot);
         return slot;
     };
@@ -1203,7 +1255,7 @@ export function createDingtalkBotBridge(deps: {
                 log('DingTalk robot stage=stop code=receipt_write_failed');
             }
         }
-        slot.stop?.();
+        await slot.stop?.();
         await say(inbound, '已停止本轮回复。');
     }
     // Only a live, serialized company turn may designate a receipt recipient.
@@ -1214,36 +1266,54 @@ export function createDingtalkBotBridge(deps: {
     const groupTargets = new Map<string, DingtalkGroupReplyTarget>();
     // Keep the mention-capable reply channel in memory only. Never store it on runs or in prompts.
     const replyChannels = new Map<string, { webhook: unknown; until: number }>();
-    function companyGroupRuntime(id: string) {
+    function allowedGroupRuntime(id: string) {
         const current = deps.runtime();
-        return !personal && !bridgeStopped && current.botActive && current.credentials && current.botAllowGroup
+        return !bridgeStopped && current.botActive && current.credentials && current.botAllowGroup
             && current.botAllowedGroups.includes(id) ? current : null;
     }
 
+    const boundDepartment = (runtime: DingtalkRuntime, id: string) => !personal && runtime.botGroupDepartments
+        && Object.prototype.hasOwnProperty.call(runtime.botGroupDepartments, id) ? runtime.botGroupDepartments[id] : undefined;
+    const receiptKey = (id: string) => personal
+        ? (deps.sessionKeyPrefix ?? '') + groupSessionKey(id, personal.ownerAccountId) : unifiedGroupSessionKey(id);
+
     function activeGroupTurn(sessionId: string) {
         const target = groupTargets.get(sessionId);
-        if (!target || !companyGroupRuntime(target.conversationId)) return null;
-        const key = unifiedGroupSessionKey(target.conversationId);
+        if (!target) return null;
+        const runtime = allowedGroupRuntime(target.conversationId);
+        const key = receiptKey(target.conversationId);
+        if (!runtime || sessions.get(key)?.groupTopDeptId !== boundDepartment(runtime, target.conversationId)) return null;
         const slot = turns.get(key);
         if (!slot || slot.turnId !== target.turnId || slot.cancelled || slot.reset || slot.closed || !slot.receiptFingerprint) return null;
         return { target, key, slot, fingerprint: slot.receiptFingerprint };
     }
 
     function receiptFingerprint(app: string, corp: string, id: string, turn: string, staff: string, account: string | null) {
-        return createHash('sha256').update(JSON.stringify([app, corp, id, turn, staff, account])).digest('hex');
+        const dept = boundDepartment(deps.runtime(), id);
+        return createHash('sha256').update(JSON.stringify([app, corp, id, turn, staff, account, ...(dept ? [dept] : [])])).digest('hex');
     }
 
     async function sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean> {
         const { conversationId: id, turnId, senderStaffId: staff } = target;
-        const key = unifiedGroupSessionKey(id);
-        const { appKey, corpId } = companyGroupRuntime(id)?.credentials ?? {};
+        if (target.personalOwnerAccountId !== personal?.ownerAccountId || (personal && !turnId)) return false;
+        const key = receiptKey(id);
+        const { appKey, corpId: configuredCorp } = allowedGroupRuntime(id)?.credentials ?? {};
+        const owner = personal ? await deps.backend.findOwner?.(personal.ownerAccountId) : null;
+        const corpId = configuredCorp || owner?.corpId;
         if (!appKey || !corpId || !staff || !DINGTALK_USER_ID_RE.test(staff)) return false;
         const permitted = () => {
-            const current = companyGroupRuntime(id)?.credentials;
-            return current?.appKey === appKey && current.corpId === corpId;
+            const current = allowedGroupRuntime(id)?.credentials;
+            return current?.appKey === appKey && current.corpId === configuredCorp;
         };
         const recipientCurrent = async () => {
-            const sender = await deps.backend.findSender(corpId, staff);
+            const boundOwner = personal ? await deps.backend.findOwner?.(personal.ownerAccountId) : null;
+            if (personal) {
+                if (!boundOwner || boundOwner.accountId !== personal.ownerAccountId || boundOwner.approvalPending
+                    || boundOwner.userId !== staff || boundOwner.corpId !== corpId) return false;
+                const access = await deps.backend.resolveAccess(boundOwner.accountId, boundOwner.role);
+                if (boundOwner.role !== 'admin' && !access.policy.dingtalkBotAccess?.personalBot) return false;
+            }
+            const sender = boundOwner ?? await deps.backend.findSender(corpId, staff);
             const validTurn = () => {
                 // Pre-upgrade receipts and quick-action notices have only an explicit group and staff ID.
                 if (!turnId) return true;
@@ -1255,7 +1325,7 @@ export function createDingtalkBotBridge(deps: {
             };
             if (!validTurn() || !permitted()) return false;
             if (sender) {
-                if (!sender.enabled || sender.offboardedAt) return false;
+                if (!sender.enabled || sender.offboardedAt || sender.approvalPending) return false;
                 if (sender.role !== 'admin') {
                     const live = await deps.backend.memberStatus(staff, sender.unionId);
                     if (live.kind !== 'active' || live.userId !== staff) return false;
@@ -1285,12 +1355,14 @@ export function createDingtalkBotBridge(deps: {
         return sent.ok;
     }
     type QueuedGroupTurn = {
+        settled?: () => void;
         inbound: BotInbound;
         speaker: BotGroupSpeaker;
         text: string;
         enqueuedAt: number;
     };
     type GroupExchangeRecord = {
+        groupTopDeptId?: string;
         outTrackId: string | null;
         speakerName: string | null;
         question: string;
@@ -1400,6 +1472,7 @@ export function createDingtalkBotBridge(deps: {
     async function authenticateOwner(inbound: BotInbound, ownerAccountId: string, configuredCorpId: string): Promise<BotSender | null> {
         const owner = deps.backend.findOwner ? await deps.backend.findOwner(ownerAccountId) : null;
         const isOwner = owner !== null
+            && owner.accountId === ownerAccountId
             && inbound.senderStaffId === owner.userId
             && inbound.senderCorpId === owner.corpId
             && (!configuredCorpId || inbound.senderCorpId === configuredCorpId);
@@ -1502,12 +1575,18 @@ export function createDingtalkBotBridge(deps: {
     }
 
     function handleSessionFailure(key: string, sessionId: string, isGroup: boolean, failure: BotSessionFailure): AccessError {
+        const error = botSessionError(failure);
         if (failure === 'session_invalid') {
+            // Only an error from an actual binding probe may trigger the outer
+            // preflight retry. A create or post failure can have an unknown outcome.
+            const slot = turns.get(key);
+            if (slot && (sessions.get(key)?.sessionId === sessionId
+                || (!isGroup && sessions.get(landingSessionKey(key))?.sessionId === sessionId))) slot.invalidBinding = error;
             sessions.deleteMatching(isGroup ? [key] : [key, landingSessionKey(key)], sessionId);
             if (!isGroup && !sessions.get(key)) setBounded(skipPickerOnce, key, Number.POSITIVE_INFINITY);
         }
         log(`DingTalk robot stage=session status=409 code=${failure}`);
-        return botSessionError(failure);
+        return error;
     }
 
     /** A turn in a group chat of a personal robot. */
@@ -1517,7 +1596,9 @@ export function createDingtalkBotBridge(deps: {
             await say(inbound, BOT_NO_ENGINE_TEXT);
             return;
         }
-        await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, sessionKeyOf(inbound, sender.accountId), null);
+        await runRoutedTurn(inbound, { accountId: sender.accountId, role: sender.role }, runtime, text, routing, sessionKeyOf(inbound, sender.accountId), {
+            accountId: sender.accountId, staffId: inbound.senderStaffId, name: inbound.senderNick, department: null,
+        });
     }
 
     /**
@@ -1877,35 +1958,54 @@ export function createDingtalkBotBridge(deps: {
         speaker: BotGroupSpeaker | null,
         /** Single chat: the session already chosen for this turn, or null for a new one. Absent: looked up here. */
         chosen?: BotSessionEntry | null,
+        previousReply?: BotReplySession,
     ): Promise<void> {
         const slot = turns.get(key);
         if (!slot || !turnCurrent(key)) return;
         // Autonomous in single chat only; a group session of any robot never gets it.
         const permissionMode = speaker ? undefined : botPermissionMode(inbound.isGroup, routing.engine);
-        const expected = sessions.get(key);
+        let expected = sessions.get(key);
         const expectedLanding = inbound.isGroup ? null : sessions.get(landingSessionKey(key));
         const unchanged = () => turnCurrent(key) && turns.get(key) === slot && sessions.get(key) === expected
             && (inbound.isGroup || sessions.get(landingSessionKey(key)) === expectedLanding);
         const botAppKey = runtime.credentials?.appKey;
+        const department = (settings: DingtalkRuntime) => inbound.isGroup ? boundDepartment(settings, inbound.conversationId) : undefined;
+        const groupTopDeptId = department(runtime);
         let selected = chosen?.sessionId ?? null;
-        if (chosen === undefined) {
+        if (chosen === undefined && !slot.retried) {
             const stored = rememberedSession(key);
-            if (stored && isolatedGroups.get(key) !== stored.sessionId && stored.engine === routing.engine) {
+            if (stored && stored.groupTopDeptId === groupTopDeptId && isolatedGroups.get(key) !== stored.sessionId && stored.engine === routing.engine) {
                 const live = await isLive(stored, sender.accountId, key, inbound.isGroup, undefined, inbound.conversationId);
                 if (live || await wakeGroupSession(inbound, sender.accountId, stored.sessionId, key, stored.engine)) selected = stored.sessionId;
             }
         }
         if (!unchanged()) return;
+        const resumedSession = !!selected;
         if (!selected) {
+            const original = expected;
+            const beforeGroupDispatch = (sessionId: string) => {
+                const current = allowedGroupRuntime(inbound.conversationId);
+                if (!unchanged() || !current || department(current) !== groupTopDeptId || current.credentials?.appKey !== botAppKey
+                    || current.credentials?.corpId !== inbound.senderCorpId) throw botSessionError('session_retry');
+                sessions.set(key, { sessionId, engine: routing.engine, updatedAt: now(), groupTopDeptId });
+                expected = sessions.get(key);
+            };
             const created = await deps.backend.createSession({
                 accountId: sender.accountId,
                 role: sender.role,
                 routing,
                 title: ((personal ? '个人机器人 · ' : '') + (inbound.isGroup ? `钉钉群聊 · ${inbound.conversationTitle ?? inbound.conversationId.slice(-8)}` : '钉钉单聊 · 默认承接')).slice(0, 80),
-                botContext: { mode: inbound.isGroup ? 'group' : 'dm', conversationId: inbound.conversationId },
-                ...(speaker ? { sharedGroup: true as const } : {}),
+                botContext: {
+                    mode: inbound.isGroup ? 'group' : 'dm', conversationId: inbound.conversationId,
+                    ...(groupTopDeptId ? { beforeGroupDispatch } : {}),
+                },
+                ...(speaker && !personal ? { sharedGroup: true as const } : {}),
                 ...(permissionMode ? { permissionMode } : {}),
             }).catch((error: unknown) => {
+                if (expected !== original && sessions.get(key) === expected) {
+                    if (original) sessions.set(key, original);
+                    else sessions.delete(key);
+                }
                 const failure = caughtBotSessionFailure(error);
                 throw failure ? botSessionError(failure) : error;
             });
@@ -1916,7 +2016,7 @@ export function createDingtalkBotBridge(deps: {
             if (deps.backend.isRunnerOnline && !(await deps.backend.isRunnerOnline(sender.accountId, sessionId, true))) {
                 // Keep the just-created binding for recovery instead of posting into an empty session.
                 if (!unchanged()) return;
-                const entry = { sessionId, engine: routing.engine, updatedAt: now() };
+                const entry = { sessionId, engine: routing.engine, updatedAt: now(), ...(groupTopDeptId ? { groupTopDeptId } : {}) };
                 if (inbound.isGroup) sessions.set(key, entry);
                 else saveDirectSession(key, { ...entry, landing: true });
                 throw new AccessError(409, 'session_starting', '会话仍在启动，请稍等片刻再试。');
@@ -1924,8 +2024,17 @@ export function createDingtalkBotBridge(deps: {
         }
         if (!turnCurrent(key) || (!chosen && !unchanged())) return;
         const sessionId = selected;
+        // Recovery can race the previous process's completed DB insert. Never start a second turn.
+        if (inbound.deliveryId && await deps.backend.hasPostedDelivery?.(sender.accountId, sessionId, inbound.deliveryId)) {
+            if (inbound.journal) {
+                inbound.journal.checkpoint({ accountId: sender.accountId, sessionId, posted: true });
+                await recoverDelivery(inbound, runtime);
+            } else await say(inbound, '上一条指令已投递，未重复执行，请核对执行结果。');
+            return;
+        }
+        if (!turnCurrent(key) || (!chosen && !unchanged())) return;
         if (chosen === undefined) {
-            sessions.set(key, { sessionId, engine: routing.engine, updatedAt: now() });
+            sessions.set(key, { sessionId, engine: routing.engine, updatedAt: now(), ...(groupTopDeptId ? { groupTopDeptId } : {}) });
         } else if (chosen) {
             // A choice made while this turn was being prepared is already stored: keep it for the next one.
             const latest = asDirectSession(sessions.get(key));
@@ -1938,11 +2047,11 @@ export function createDingtalkBotBridge(deps: {
 
         const mayReplyToGroup = () => {
             const current = deps.runtime();
-            return !bridgeStopped && current.botActive && current.botAllowGroup && current.botAllowedGroups.includes(inbound.conversationId)
+            return !bridgeStopped && department(current) === groupTopDeptId && current.botActive && current.botAllowGroup && current.botAllowedGroups.includes(inbound.conversationId)
                 && !!current.credentials && current.credentials.appKey === botAppKey
                 && (current.credentials.corpId || (personal ? inbound.senderCorpId : '')) === inbound.senderCorpId;
         };
-        const reply = createBotReplySession({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken, timers, now, log,
+        const reply = previousReply ?? createBotReplySession({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken, timers, now, log,
             ...(inbound.isGroup ? { allowGroupSend: mayReplyToGroup } : {}) }, {
             sessionWebhook: inbound.sessionWebhookExpiredTime !== undefined && inbound.sessionWebhookExpiredTime <= now() ? null : inbound.sessionWebhook,
             title: 'Yulor',
@@ -1958,6 +2067,7 @@ export function createDingtalkBotBridge(deps: {
             extraParams: { dmBar: inbound.isGroup ? '0' : '1', progressHeader: '正在思考…' },
         });
 
+        if (previousReply && !speaker) reply.setSuffix(`[在 Yulor 中查看](${origin}/session/${sessionId})`);
         const texts: string[] = [];
         const publications = new Set<string>();
         const images: BotMediaFile[] = [];
@@ -2007,7 +2117,7 @@ export function createDingtalkBotBridge(deps: {
                 settled = true;
                 receiving = false;
                 retireProviderTurn();
-                if (outcome === 'stopped' || (inbound.isGroup && outcome === 'timeout')) isolate();
+                if ((outcome === 'stopped' && !bridgeStopped) || (inbound.isGroup && outcome === 'timeout')) isolate();
                 resolve(outcome);
             };
         });
@@ -2037,11 +2147,14 @@ export function createDingtalkBotBridge(deps: {
         };
         let reader: { decrypt: (ciphertext: string) => unknown; close: () => void } | null = null;
         let turnFailure: BotSessionFailure | null = null;
+        let replaySafe = resumedSession && !slot.retried && !inbound.media.length;
+        let confirmedInvalidEnd = false;
         const sessionNotices = createBotSessionNoticeReader();
         const onEvent = (event: SessionObserverEvent) => {
             if (!receiving || turns.get(key) !== slot || event.sessionId !== sessionId || slot.cancelled) return;
             if (postedSeq === null) {
                 if (early.length < 500) early.push(event);
+                else replaySafe = false;
                 return;
             }
             if (event.type === 'activity') {
@@ -2059,7 +2172,12 @@ export function createDingtalkBotBridge(deps: {
             }
             const seq = event.message.seq;
             const ciphertext = event.message.content?.c;
-            if (typeof seq !== 'number' || seq <= postedSeq || typeof ciphertext !== 'string' || !reader) return;
+            if (typeof seq === 'number' && seq <= postedSeq) return;
+            if (!Number.isSafeInteger(seq) || typeof ciphertext !== 'string' || !reader) {
+                replaySafe = false;
+                return;
+            }
+            let terminalResult = false;
             let signal: AgentTurnProgress;
             try {
                 const message = record(reader.decrypt(ciphertext));
@@ -2083,13 +2201,33 @@ export function createDingtalkBotBridge(deps: {
                     armWatchdog();
                 }
                 signal = extractAgentTurnProgress(message);
+                replaySafe &&= passiveReplayFrame(message, signal);
+                terminalResult = content?.type === 'output' && record(content.data)?.type === 'result';
             } catch {
+                replaySafe = false;
                 return;
             }
             const failure = signal.failure ?? sessionNotices.read(signal.texts.join('\n\n'));
-            if (failure) {
-                receiving = false;
-                turnFailure = failure;
+            if (turnFailure || failure) {
+                if (turnFailure) {
+                    // After a notice only the terminal boundary is still expected.
+                    replaySafe &&= signal.done && (!failure || failure === turnFailure);
+                } else {
+                    turnFailure = failure;
+                    if (replaySafe && failure === 'session_invalid') {
+                        const parts = [...texts, ...signal.texts];
+                        replaySafe = signal.failure ? !parts.length
+                            : onlyMissingSession(parts.join('')) || onlyMissingSession(parts.join(' '));
+                    }
+                }
+                if (replaySafe && turnFailure === 'session_invalid' && !signal.done && !terminalResult) {
+                    // A text delta alone is not a turn boundary. Idle/timeout may
+                    // close the card with an error but can never authorize replay.
+                    sawAgent = true;
+                    armGrace();
+                    return;
+                }
+                confirmedInvalidEnd = replaySafe && turnFailure === 'session_invalid' && (signal.done || terminalResult);
                 settle('done');
                 return;
             }
@@ -2116,6 +2254,7 @@ export function createDingtalkBotBridge(deps: {
             const streamed = agentText(texts, { streaming: true, isGroup: inbound.isGroup });
             const phase = toolHint && /specialist|collab[_-]?room|专员/i.test(toolHint)
                 ? '数字专员协作中…' : signal.toolCalls || toolHint ? '正在运行工具…' : '正在整理回复…';
+            if (streamed.trim()) replaySafe = false;
             reply.update(streamed, phase);
         };
 
@@ -2138,7 +2277,9 @@ export function createDingtalkBotBridge(deps: {
             if (submitted && !settled) interruptRunner();
             abort();
         };
-        let replyOpen = false;
+        let retry = false;
+        let replyOpen = !!previousReply;
+        let replyDelivered = false;
         let channelTracked = false;
         try {
             unsubscribe = deps.backend.subscribe(sessionId, onEvent);
@@ -2185,10 +2326,11 @@ export function createDingtalkBotBridge(deps: {
             channelTracked = true;
             // Usage reported from here on belongs to the speaker, not to the host account.
             if (speaker) {
-                if (!personal && inbound.isGroup && botAppKey && mayReplyToGroup()) {
+                if (inbound.isGroup && botAppKey && mayReplyToGroup()) {
                     slot.receiptFingerprint = receiptFingerprint(botAppKey, inbound.senderCorpId, inbound.conversationId,
                         slot.turnId, speaker.staffId, speaker.accountId);
                     groupTargets.set(sessionId, {
+                        ...(personal ? { personalOwnerAccountId: personal.ownerAccountId } : {}),
                         turnId: slot.turnId,
                         conversationId: inbound.conversationId, senderStaffId: speaker.staffId,
                         ...(speaker.name ? { senderNick: speaker.name } : {}),
@@ -2210,6 +2352,9 @@ export function createDingtalkBotBridge(deps: {
                 });
             }
             // Governance runs inside: a refused message is never stored, and no card is opened for it.
+            // Persist the target before the insert so even a changed binding cannot lose it.
+            const target = { accountId: sender.accountId, sessionId };
+            inbound.journal?.checkpoint({ ...target, posted: false });
             const posted = await deps.backend.postUserMessage({
                 accountId: sender.accountId,
                 sessionId,
@@ -2223,6 +2368,7 @@ export function createDingtalkBotBridge(deps: {
                 }),
                 ...(speaker ? { strictReview: { text: turnText, engine: routing.engine } } : {}),
             });
+            inbound.journal?.checkpoint({ ...target, posted: true });
             if (!receiving) {
                 if (stopByUser && !bridgeStopped) interruptRunner();
                 return;
@@ -2232,7 +2378,7 @@ export function createDingtalkBotBridge(deps: {
             replyOpen = true;
             submitted = true;
             armWatchdog(true);
-            await reply.start('正在思考…');
+            if (!previousReply) await reply.start('正在思考…');
             // A single-chat AI Card carries the quick-action bar: its clicks are bound to this sender.
             const aiOutTrackId = !inbound.isGroup && !speaker ? reply.outTrackId() : null;
             if (aiOutTrackId) {
@@ -2309,17 +2455,21 @@ export function createDingtalkBotBridge(deps: {
                     : body || (publications.size ? '文件已保存，可在 Yulor 会话中查看。' : '（这一轮没有可显示的文字回复，详情请到 Yulor 网页端查看。）'))
                 + (mediaNote ? `\n\n> 附件提示：${mediaNote}。` : '');
             const track = reply.outTrackId();
-            const quick = track && outcome !== 'timeout' && runtime.credentials && (!inbound.isGroup || groupLive())
+            const quick = !(personal && inbound.isGroup) && track && outcome !== 'timeout' && runtime.credentials && (!inbound.isGroup || groupLive())
                 ? { sessionId, key, appKey: runtime.credentials.appKey, speakerId: speaker ? speaker.accountId : sender.accountId } : null;
             // AI template footer: bind replyReportUrl as a URL, and send replyAction=follow|summon
             // with the matching replyFollowToken/replySummonToken as replyToken via STREAM.
             const report = reportLink(body, origin);
             const footer = quick && track ? {
-                replyFollow: '继续追问', replyFollowToken: signAction(track, inbound.senderStaffId, sessionId, 'follow'),
-                replySummon: '召唤公开专员', replySummonToken: signAction(track, inbound.senderStaffId, sessionId, 'summon'),
+                replyFollow: '继续追问', replyFollowToken: signAction(track, inbound.senderStaffId, inbound.senderCorpId, inbound.conversationId, quick, 'follow'),
+                replySummon: '召唤公开专员', replySummonToken: signAction(track, inbound.senderStaffId, inbound.senderCorpId, inbound.conversationId, quick, 'summon'),
                 replyReport: report ? '打开报告' : '', replyReportUrl: report,
             } : undefined;
             const channel = await reply.finish(finalText, { footer });
+            if (channel) {
+                replyDelivered = true;
+                inbound.journal?.replied();
+            }
             if (channel === 'card' && track && quick) {
                 registerCard(track, { staffId: inbound.senderStaffId, accountId: sender.accountId, corpId: inbound.senderCorpId,
                     conversationId: inbound.conversationId, isGroup: inbound.isGroup, kind: 'ai', slots: {}, quick, updatedAt: now() });
@@ -2365,6 +2515,7 @@ export function createDingtalkBotBridge(deps: {
             if (!channel) log('DingTalk robot reply could not be delivered');
             if (inbound.isGroup && speaker && channel && outcome !== 'timeout' && groupLive() && body.trim()) {
                 recordGroupExchange(inbound.conversationId, {
+                    groupTopDeptId,
                     outTrackId: reply.outTrackId(),
                     speakerName: speaker.name,
                     question: inbound.typed,
@@ -2403,32 +2554,84 @@ export function createDingtalkBotBridge(deps: {
         } catch (error) {
             receiving = false;
             if (slot.cancelled || bridgeStopped) return;
-            slot.closed = true;
             const failure = caughtBotSessionFailure(error);
+            const bound = sessions.get(key)?.sessionId === sessionId;
             if (failure) error = handleSessionFailure(key, sessionId, inbound.isGroup, failure);
-            if (!replyOpen) throw error;
-            // The card (if any) is already on screen: close it with the outcome instead of leaving it spinning.
-            if (!failure) log('DingTalk robot turn failed');
-            await reply.finish(botErrorText(error), { isError: true });
+            // Replaying after a tool, publication or visible output could repeat side effects.
+            retry = failure === 'session_invalid' && confirmedInvalidEnd && !slot.retried && !sawTool && !publications.size
+                && !slot.receiptRequested && bound && turnCurrent(key) && (!inbound.isGroup || mayReplyToGroup());
+            if (!retry) {
+                slot.closed = true;
+                if (!replyOpen) throw error;
+                if (!failure) log('DingTalk robot turn failed');
+                if (await reply.finish(botErrorText(error), { isError: true })) {
+                    replyDelivered = true;
+                    inbound.journal?.replied();
+                }
+            }
         } finally {
             receiving = false;
-            slot.closed = true;
+            slot.closed = !retry;
+            // Until the replacement subscribes, there is a card but no runner to interrupt.
+            slot.stop = retry && replyOpen ? async () => {
+                if (!bridgeStopped && reply.outTrackId()) await reply.finish('已停止本轮回复。').catch(() => {});
+                try { inbound.journal?.replied(); } catch { /* idempotent stop */ }
+            } : undefined;
             if (watchdog !== null) timers.clearTimeout(watchdog);
             cancelGrace();
             aborts.delete(abort);
             unsubscribe?.();
             reader?.close();
-            if (stopByUser && !bridgeStopped && replyOpen && reply.outTrackId()) {
-                await reply.finish('本轮回复已停止。');
+            try {
+                if (stopByUser && !replyDelivered && !bridgeStopped && replyOpen && reply.outTrackId()) {
+                    await reply.finish('本轮回复已停止。').catch(() => {});
+                }
+                if (stopByUser && !replyDelivered && !bridgeStopped) {
+                    try { inbound.journal?.replied(); } catch { /* idempotent stop */ }
+                }
+                await interrupted;
+            } finally {
+                if (speaker) {
+                    groupTargets.delete(sessionId);
+                    markBotTurnAttributionEnded(sessionId);
+                }
+                if (channelTracked) {
+                    if (replyOpen) markBotTurnChannelEnded(sessionId);
+                    else clearActiveBotTurnChannel(sessionId);
+                }
             }
-            await interrupted;
-            if (speaker) {
-                groupTargets.delete(sessionId);
-                markBotTurnAttributionEnded(sessionId);
-            }
-            if (channelTracked) {
-                if (replyOpen) markBotTurnChannelEnded(sessionId);
-                else clearActiveBotTurnChannel(sessionId);
+        }
+        if (retry && turnCurrent(key) && turns.get(key) === slot) {
+            slot.retried = true;
+            try {
+                if (await deps.backend.isSessionBusy?.(sessionId).catch(() => true)) throw botSessionError('session_invalid');
+                if (slot.cancelled || bridgeStopped) return;
+                skipPickerOnce.delete(key);
+                const current = deps.runtime();
+                const defaults = { defaultEngine: current.botDefaultEngine, defaultModel: current.botDefaultModel,
+                    defaultEffort: current.botDefaultEffort };
+                let fresh: BotRouting | null;
+                if (inbound.isGroup && !personal) {
+                    const host = await deps.backend.resolveGroupHost?.();
+                    fresh = host?.accountId === sender.accountId
+                        ? selectGroupBotRouting({ ...defaults, availableEngines: host.availableEngines }) : null;
+                } else {
+                    const access = await deps.backend.resolveAccess(sender.accountId, sender.role);
+                    const permitted = sender.role === 'admin' || (personal ? access.policy.dingtalkBotAccess?.personalBot
+                        : access.policy.dingtalkBotAccess?.companyBot);
+                    fresh = permitted ? selectBotRouting({ ...defaults, ...access, role: sender.role,
+                        ...(inbound.isGroup ? {} : { dm: { effort: effortChoices.get(key) } }) }) : null;
+                }
+                if (!fresh) throw new AccessError(409, 'no_engine', BOT_NO_ENGINE_TEXT);
+                if (!turnCurrent(key) || turns.get(key) !== slot || sessions.get(key)
+                    || !current.botActive || current.credentials?.appKey !== botAppKey
+                    || (inbound.isGroup && !mayReplyToGroup())) throw botSessionError('session_retry');
+                await runRoutedTurn(inbound, sender, current, text, fresh, key, speaker,
+                    inbound.isGroup ? undefined : null, replyOpen ? reply : undefined);
+            } catch (error) {
+                if (slot.cancelled || bridgeStopped) return;
+                if (!replyOpen) throw error;
+                if (await reply.finish(botErrorText(error), { isError: true })) inbound.journal?.replied();
             }
         }
     }
@@ -2449,8 +2652,9 @@ export function createDingtalkBotBridge(deps: {
     };
     const cardInstances = new Map<string, CardEntry>();
     const actionKey = randomBytes(32);
-    const signAction = (track: string, staff: string, session: string, action: string) =>
-        createHmac('sha256', actionKey).update(JSON.stringify([track, staff, session, action])).digest('base64url');
+    const signAction = (track: string, staff: string, corp: string, chat: string, quick: NonNullable<CardEntry['quick']>, action: string) =>
+        createHmac('sha256', actionKey).update(JSON.stringify([track, staff, corp, chat, quick.sessionId, quick.speakerId,
+            quick.key, quick.appKey, action])).digest('base64url');
     const cardEntry = (outTrackId: string | null): CardEntry | null => {
         if (!outTrackId) return null;
         const entry = cardInstances.get(outTrackId);
@@ -2676,9 +2880,12 @@ export function createDingtalkBotBridge(deps: {
             if (bridgeStopped || !original || !quick || !click.outTrackId || (action !== 'follow' && action !== 'summon')
                 || click.corpId !== original.corpId || runtime.credentials.appKey !== quick.appKey
                 || (runtime.credentials.corpId && runtime.credentials.corpId !== original.corpId)
-                || click.params.replyToken !== signAction(click.outTrackId, original.staffId, quick.sessionId, action)) return;
+                || typeof click.params.replyToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(click.params.replyToken)) return;
+            const expected = signAction(click.outTrackId, original.staffId, original.corpId, original.conversationId, quick, action);
+            if (!timingSafeEqual(Buffer.from(expected), Buffer.from(click.params.replyToken))) return;
+            if (original.isGroup && sessions.get(quick.key)?.groupTopDeptId !== boundDepartment(runtime, original.conversationId)) return;
             if (original.isGroup ? (click.spaceType !== 'im_group' || click.spaceId !== original.conversationId
-                || !companyGroupRuntime(original.conversationId) || activeGroups.has(original.conversationId))
+                || !allowedGroupRuntime(original.conversationId) || activeGroups.has(original.conversationId))
                 : (click.spaceType !== 'im_robot' || (click.spaceId !== original.staffId && click.spaceId !== original.conversationId))) return;
             if (!entry || rememberedSession(quick.key)?.sessionId !== quick.sessionId) {
                 delete original.quick;
@@ -2742,7 +2949,7 @@ export function createDingtalkBotBridge(deps: {
             '**Yulor 机器人**',
             '- 直接发送文字即可提问，回复会同步保存在你的 Yulor 会话中。',
             isGroup ? '- `/new` 开启新的会话上下文' : '- `/new` 另开一个全新的默认承接会话',
-            ...(isGroup ? (personal ? [] : ['- 可发送截图、PDF、Office 文档和文本，单个最多 20MB，合计最多 30MB。请只发送群内可公开的内容。']) : [
+            ...(isGroup ? ['- 可发送截图、PDF、Office 文档和文本，单个最多 20MB，合计最多 30MB。请只发送群内可公开的内容。'] : [
                 '- 单聊中可直接发送图片和文件，机器人会把任务做完并在这里完整回复。',
                 '- `/sessions` 查看最近的会话并切换，`/use 编号` 直接切换，`/use 0` 回到默认承接会话',
                 '- `/model` 查看可用模型，`/model 名称` 切换，`/model reset` 恢复默认',
@@ -2751,7 +2958,7 @@ export function createDingtalkBotBridge(deps: {
                 '- 也可以单独发送「切换模型」「切到 模型名」「切换思考层级为 高」',
                 '- `/status` 查看当前会话、引擎、模型和思考深度',
             ]),
-            ...(!isGroup ? ['- `/staff` 查看可召唤的数字员工'] : []),
+            isGroup ? '- `/staff` 查看可召唤的公开数字员工' : '- `/staff` 查看可召唤的数字员工',
             '- 发送 `/stop` 或「停止」中止自己当前的任务',
             '- `/help` 查看本说明',
         ].join('\n');
@@ -3029,6 +3236,7 @@ export function createDingtalkBotBridge(deps: {
         const at = now();
         const existing = (groupRecentExchanges.get(groupId) ?? []).filter((item) => at - item.at < BOT_GROUP_RECENT_EXCHANGE_TTL_MS);
         existing.push({
+            groupTopDeptId: entry.groupTopDeptId,
             outTrackId: entry.outTrackId,
             speakerName: entry.speakerName,
             question: entry.question.slice(0, 300),
@@ -3048,7 +3256,9 @@ export function createDingtalkBotBridge(deps: {
         const meta = inbound.quoteMeta;
         if (!meta || meta.hasText) return text;
         const at = now();
-        const history = (groupRecentExchanges.get(inbound.conversationId) ?? []).filter((item) => at - item.at < BOT_GROUP_RECENT_EXCHANGE_TTL_MS);
+        const department = boundDepartment(deps.runtime(), inbound.conversationId);
+        const history = (groupRecentExchanges.get(inbound.conversationId) ?? []).filter((item) =>
+            item.groupTopDeptId === department && at - item.at < BOT_GROUP_RECENT_EXCHANGE_TTL_MS);
         if (history.length === 0) return text;
         let matched: GroupExchangeRecord | undefined;
         if (meta.msgId) {
@@ -3121,13 +3331,47 @@ export function createDingtalkBotBridge(deps: {
         return allowed() ? hydrated : null;
     }
 
+    // Check the original target, before admission or session selection. A process may
+    // have exited after committing the message but before recording the posted phase.
+    async function recoverDelivery(inbound: BotInbound, runtime: DingtalkRuntime): Promise<boolean> {
+        const journal = inbound.journal;
+        if (!journal || !inbound.deliveryId) return false;
+        if (journal.legacy && !journal.target && deps.backend.findLegacyDelivery) {
+            const prior = await deps.backend.findLegacyDelivery(inbound.deliveryId);
+            if (prior) journal.checkpoint({ ...prior, posted: true });
+        }
+        const target = journal.target;
+        const posted = target && (target.posted || !deps.backend.hasPostedDelivery
+            || await deps.backend.hasPostedDelivery(target.accountId, target.sessionId, inbound.deliveryId));
+        const expired = inbound.isGroup && now() - journal.created >= BOT_GROUP_QUEUE_TTL_MS;
+        if (!posted && !expired) return false;
+        if (posted && !target.posted) journal.checkpoint({ ...target, posted: true });
+        const allowed = () => !bridgeStopped && deps.runtime().credentials?.appKey === runtime.credentials?.appKey
+            && (!inbound.isGroup || !!allowedGroupRuntime(inbound.conversationId));
+        if (!allowed()) return true;
+        const notice = createBotReplySession({ fetch: deps.fetch, getAppToken: deps.backend.getAppToken,
+            timers, now, log, allowGroupSend: allowed }, {
+            sessionWebhook: (inbound.sessionWebhookExpiredTime ?? Infinity) > now() ? inbound.sessionWebhook : null,
+            title: 'Yulor', isGroup: inbound.isGroup, conversationId: inbound.conversationId,
+            senderStaffId: inbound.senderStaffId, robotCode: runtime.credentials?.appKey ?? '',
+            cardTemplateId: null, cardContentKey: runtime.botCardContentKey,
+        });
+        const sent = await notice.finish(posted
+            ? '上一条指令已投递，回复中断。为避免重复执行，未再次投递，请先核对执行结果。'
+            : '排队等待时间较长，本条消息已过期，请重新 @ 我提问。');
+        if (!sent) throw new Error('Delivery notice unavailable');
+        journal.replied();
+        return true;
+    }
+
     /** Company robot in an allowlisted group: one shared session, serialized via per-group FIFO queue. */
     async function handleUnifiedGroupMessage(inbound: BotInbound, runtime: DingtalkRuntime, corpId: string, quick?: CardEntry['quick']): Promise<void> {
         const observedEpoch = turnEpoch;
         const speaker = await authenticateGroupSpeaker(inbound, corpId);
         if (!speaker) return;
+        if (inbound.journal && await recoverDelivery(inbound, runtime)) return;
         if (quick && (speaker.accountId !== quick.speakerId || rememberedSession(quick.key)?.sessionId !== quick.sessionId
-            || activeGroups.has(inbound.conversationId) || !companyGroupRuntime(inbound.conversationId))) return;
+            || activeGroups.has(inbound.conversationId) || !allowedGroupRuntime(inbound.conversationId))) return;
         const who = `staff:${speaker.staffId}`;
         const groupId = inbound.conversationId;
         if (stopRequested(inbound)) return stopCurrent(inbound, unifiedGroupSessionKey(groupId), observedEpoch);
@@ -3143,6 +3387,10 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
         const command = inbound.typed.toLowerCase();
+        if (command === '/staff') {
+            if (once('staff:' + who, 1000)) await say(inbound, await deps.backend.listStaff?.(speaker.accountId ?? '', 'member', true) || '暂无可召唤的数字员工');
+            return;
+        }
         if (isDmOnlyCommand(command)) {
             await notice(inbound, `dm-only:${who}`, BOT_DM_ONLY_COMMAND_TEXT);
             return;
@@ -3195,11 +3443,13 @@ export function createDingtalkBotBridge(deps: {
             groupWindows.delete(groupId);
             groupWindows.set(groupId, window);
             trim(groupWindows);
-            queue.push({ inbound, speaker, text: inbound.text, enqueuedAt: at });
+            let settled: (() => void) | undefined;
+            const completion = inbound.deliveryId ? new Promise<void>(resolve => { settled = resolve; }) : undefined;
+            queue.push({ inbound, speaker, text: inbound.text, enqueuedAt: inbound.journal?.created ?? at, settled });
             setBounded(groupQueues, groupId, queue);
             const ahead = queue.length;
             await say(inbound, `已加入本群排队（前方还有 ${ahead} 条），轮到你时会自动回复。`);
-            return;
+            return completion;
         }
 
         if (totalInFlight() >= runtime.botMaxConcurrent) {
@@ -3215,20 +3465,30 @@ export function createDingtalkBotBridge(deps: {
         groupWindows.set(groupId, window);
         trim(groupWindows);
 
-        let current: QueuedGroupTurn | undefined = { inbound, speaker, text: inbound.text, enqueuedAt: at };
+        let current: QueuedGroupTurn | undefined = { inbound, speaker, text: inbound.text, enqueuedAt: inbound.journal?.created ?? at };
         let currentRuntime: DingtalkRuntime = runtime;
         try {
             while (current && !bridgeStopped) {
                 const key = unifiedGroupSessionKey(groupId);
-                const slot = beginTurn(key, current.speaker.staffId);
+                const slot = beginTurn(key, current.speaker.staffId, current.inbound.deliveryId);
                 try {
                     const turnText = await groupQuestion(current.inbound, currentRuntime, key, current.text);
-                    if (turnText && turnCurrent(key)) await runGroupTurn(current.inbound, current.speaker, currentRuntime, turnText);
+                    if (turnText && turnCurrent(key)) {
+                        try {
+                            await runGroupTurn(current.inbound, current.speaker, currentRuntime, turnText);
+                        } catch (error) {
+                            if (!slot.invalidBinding || error !== slot.invalidBinding || slot.closed || slot.retried
+                                || !turnCurrent(key) || sessions.get(key)) throw error;
+                            slot.retried = true;
+                            await runGroupTurn(current.inbound, current.speaker, currentRuntime, turnText);
+                        }
+                    }
                 } catch (error) {
                     await say(current.inbound, botErrorText(error));
                     if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
                 } finally {
                     if (turns.get(key) === slot) turns.delete(key);
+                    current.settled?.();
                 }
                 if (bridgeStopped) break;
                 const queue = groupQueues.get(groupId);
@@ -3238,7 +3498,6 @@ export function createDingtalkBotBridge(deps: {
                 }
                 const latestRuntime = deps.runtime();
                 if (!latestRuntime.botActive || !latestRuntime.credentials || !(latestRuntime.botAllowGroup && latestRuntime.botAllowedGroups.includes(groupId))) {
-                    groupQueues.delete(groupId);
                     break;
                 }
                 currentRuntime = latestRuntime;
@@ -3248,16 +3507,19 @@ export function createDingtalkBotBridge(deps: {
                     if (bridgeStopped) break;
                     const candidate = queue.shift()!;
                     if (now() - candidate.enqueuedAt > BOT_GROUP_QUEUE_TTL_MS) {
+                        candidate.settled?.();
                         await say(candidate.inbound, '排队等待时间较长，本条消息已过期，请重新 @ 我提问。');
                         continue;
                     }
                     if (candidate.inbound.senderCorpId !== latestCorpId) {
+                        candidate.settled?.();
                         continue;
                     }
                     // Re-verify account status, employment, and department on dequeue so accounts
                     // disabled or offboarded while queued can never run with stale credentials.
                     const freshSpeaker = await authenticateGroupSpeaker(candidate.inbound, latestCorpId);
                     if (!freshSpeaker) {
+                        candidate.settled?.();
                         continue;
                     }
                     current = { ...candidate, speaker: freshSpeaker };
@@ -3266,30 +3528,33 @@ export function createDingtalkBotBridge(deps: {
                 if (queue.length === 0) groupQueues.delete(groupId);
             }
         } finally {
+            for (const item of groupQueues.get(groupId) ?? []) item.settled?.();
             groupQueues.delete(groupId);
             activeGroups.delete(groupId);
         }
     }
 
-    async function handleMessage(payload: Record<string, unknown>): Promise<void> {
-        await processMessage(payload, null);
+    async function handleMessage(payload: Record<string, unknown>, deliveryId?: string, journal?: DeliveryJournal): Promise<void> {
+        await processMessage(payload, null, deliveryId, journal);
     }
 
-    async function processMessage(payload: Record<string, unknown>, cardOrigin: CardOrigin | null): Promise<void> {
+    async function processMessage(payload: Record<string, unknown>, cardOrigin: CardOrigin | null, deliveryId?: string, journal?: DeliveryJournal): Promise<void> {
         const state: { switched: PanelRun | null } = { switched: null };
         try {
-            await processMessageInner(payload, cardOrigin, state);
+            await processMessageInner(payload, cardOrigin, state, deliveryId, journal);
         } finally {
             // A session picked on a card: its panel follows whatever that pick ran.
             if (state.switched) await deliverPanel(state.switched, cardOrigin);
         }
     }
 
-    async function processMessageInner(payload: Record<string, unknown>, cardOrigin: CardOrigin | null, state: { switched: PanelRun | null }): Promise<void> {
+    async function processMessageInner(payload: Record<string, unknown>, cardOrigin: CardOrigin | null, state: { switched: PanelRun | null }, deliveryId?: string, journal?: DeliveryJournal): Promise<void> {
         const runtime = deps.runtime();
         if (!runtime.botActive || !runtime.credentials) return;
         const inbound = parseBotInbound(payload);
         if (!inbound) return;
+        if (deliveryId) inbound.deliveryId = deliveryId;
+        if (journal) inbound.journal = journal;
         // A click is never a group message, whatever its payload says.
         if (cardOrigin && inbound.isGroup) return;
         // Only our own organisation: both the sender and (when stated) the robot's tenant. A personal
@@ -3365,6 +3630,7 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
 
+        if (inbound.journal && await recoverDelivery(inbound, runtime)) return;
         const bindingKey = sessionKeyOf(inbound, sender.accountId);
         const turnKey = personal ? bindingKey : sender.accountId;
         if (stopRequested(inbound)) return stopCurrent(inbound, bindingKey, observedEpoch);
@@ -3388,7 +3654,7 @@ export function createDingtalkBotBridge(deps: {
                 return;
             }
             activeVoiceTranscriptions.add(turnKey);
-            const voiceSlot = beginTurn(bindingKey, inbound.senderStaffId);
+            const voiceSlot = beginTurn(bindingKey, inbound.senderStaffId, inbound.deliveryId);
             try {
                 const audioRobotCode = inbound.robotCode ?? runtime.credentials?.appKey ?? '';
                 const downloadedAudio = await downloadBotInboundAudio(
@@ -3430,12 +3696,8 @@ export function createDingtalkBotBridge(deps: {
             }
         }
 
-        // Personal robot groups cannot use the company group attachment channel.
-        if (inbound.isGroup && inbound.media.length > 0) {
-            await notice(inbound, `group-media:${sender.accountId}`, BOT_GROUP_MEDIA_TEXT, BOT_GROUP_REJECTION_COOLDOWN_MS);
-            if (!inbound.text) return;
-        }
-        const hasMedia = !inbound.isGroup && inbound.media.length > 0;
+        const hasMedia = inbound.media.length > 0;
+        if (inbound.isGroup && hasMedia && !inbound.text) inbound.text = BOT_MEDIA_ONLY_TEXT;
         if (!inbound.isGroup && inbound.quoteMeta && !inbound.quoteMeta.hasText) {
             await say(inbound, missingQuote);
             if (!inbound.typed && !hasMedia) return;
@@ -3455,8 +3717,8 @@ export function createDingtalkBotBridge(deps: {
         }
         let command = inbound.typed.toLowerCase();
         if (command === '/staff') {
-            if (!inbound.isGroup && once('staff:' + sender.accountId, 1000)) {
-                await say(inbound, await deps.backend.listStaff?.(sender.accountId, sender.role) || '暂无可召唤的数字员工');
+            if (once('staff:' + sender.accountId, 1000)) {
+                await say(inbound, await deps.backend.listStaff?.(sender.accountId, sender.role, inbound.isGroup) || '暂无可召唤的数字员工');
             }
             return;
         }
@@ -3562,7 +3824,7 @@ export function createDingtalkBotBridge(deps: {
             return;
         }
         activeUsers.add(turnKey);
-        const slot = beginTurn(bindingKey, inbound.senderStaffId);
+        const slot = beginTurn(bindingKey, inbound.senderStaffId, inbound.deliveryId);
         lastTurnAt.delete(turnKey);
         lastTurnAt.set(turnKey, at);
         trim(lastTurnAt);
@@ -3572,6 +3834,7 @@ export function createDingtalkBotBridge(deps: {
             groupWindows.set(inbound.conversationId, window);
             trim(groupWindows);
         }
+        let groupText: string | null = null;
         try {
             const onBeforeStashedTurn = state.switched
                 ? async (noticeText: string) => {
@@ -3583,15 +3846,27 @@ export function createDingtalkBotBridge(deps: {
                 }
                 : undefined;
             if (inbound.isGroup) {
-                const question = await groupQuestion(inbound, runtime, bindingKey, text);
-                if (question && turnCurrent(bindingKey)) await runTurn(inbound, sender, runtime, question, access);
+                groupText = await groupQuestion(inbound, runtime, bindingKey, text);
+                if (groupText && turnCurrent(bindingKey)) await runTurn(inbound, sender, runtime, groupText, access);
             } else if (!(await runDirectMessage(inbound, sender, runtime, text, access, onBeforeStashedTurn))) {
                 // Nothing ran: the answer to a list, or the message after a switch, is not "too fast".
                 if (previous === undefined) lastTurnAt.delete(turnKey);
                 else lastTurnAt.set(turnKey, previous);
             }
         } catch (error) {
-            // AccessError messages are written for end users; anything else stays internal.
+            // An invalid binding may also be detected during the preflight probe.
+            if (slot.invalidBinding && error === slot.invalidBinding && !slot.closed && !slot.retried
+                && turnCurrent(bindingKey) && !sessions.get(bindingKey)) {
+                slot.retried = true;
+                skipPickerOnce.delete(bindingKey);
+                try {
+                    if (inbound.isGroup) {
+                        if (!groupText) throw error;
+                        await runTurn(inbound, sender, runtime, groupText, access);
+                    } else await startLanding(inbound, sender, runtime, access, bindingKey, text);
+                    return;
+                } catch (second) { error = second; }
+            }
             await say(inbound, botErrorText(error));
             if (!(error instanceof AccessError)) log('DingTalk robot turn failed');
         } finally {
@@ -3652,7 +3927,8 @@ export function createDingtalkBotBridge(deps: {
         stream = createStream({
             credentials: { clientId: credentials.appKey, clientSecret: credentials.appSecret },
             fetch: deps.fetch,
-            onChatbotMessage: (payload) => handleMessage(payload),
+            journalScope: JSON.stringify([personal?.ownerAccountId ?? null, credentials.corpId, credentials.appKey]),
+            onChatbotMessage: (payload, context) => handleMessage(payload, context?.deliveryId, context?.journal),
             onCardCallback: (payload) => handleCardCallback(payload),
             log,
         });
@@ -3675,10 +3951,20 @@ export function createDingtalkBotBridge(deps: {
         /** Closes the connection and releases every waiting turn; no timer survives. */
         stop(): void {
             bridgeStopped = true;
+            for (const queue of groupQueues.values()) for (const item of queue) item.settled?.();
             groupQueues.clear();
             groupRecentExchanges.clear();
             stopStream();
             for (const abort of [...aborts]) abort();
+        },
+        groupTopDeptId(sessionId) {
+            const current = deps.runtime();
+            if (personal || bridgeStopped || !current.botActive || !current.botAllowGroup || !current.credentials) return;
+            for (const [id, dept] of Object.entries(current.botGroupDepartments ?? {})) {
+                if (!current.botAllowedGroups.includes(id)) continue;
+                const bound = sessions.get(unifiedGroupSessionKey(id));
+                if (bound?.sessionId === sessionId && bound.groupTopDeptId === dept) return dept;
+            }
         },
         resolveDingtalkGroupReplyTarget(sessionId) {
             const active = activeGroupTurn(sessionId);
@@ -3688,7 +3974,7 @@ export function createDingtalkBotBridge(deps: {
             const active = activeGroupTurn(sessionId);
             if (!active) return false;
             const { target, key, slot, fingerprint } = active;
-            if (target.turnId !== expected.turnId
+            if (target.personalOwnerAccountId !== expected.personalOwnerAccountId || target.turnId !== expected.turnId
                 || target.conversationId !== expected.conversationId
                 || target.senderStaffId !== expected.senderStaffId) return false;
             if (!slot.receiptRequested) {

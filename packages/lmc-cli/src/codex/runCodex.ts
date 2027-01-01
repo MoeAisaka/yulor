@@ -1,3 +1,4 @@
+import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
@@ -64,7 +65,6 @@ import {
 import { deriveRoutineCoalesceKey } from '@/modules/yulor/routines';
 import { MessageQueue2, type PendingAttachment } from '@/utils/MessageQueue2';
 import { attachQueuePublisher, bindQueuedReportConsumer } from '@/utils/sessionQueueControl';
-import { readMessageIntent } from '@/utils/queueControlRequest';
 import { projectPath } from '@/projectPath';
 import { join } from 'node:path';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
@@ -91,7 +91,7 @@ import {
     resumeExistingThread, sendWithThreadRecovery, updateCodexThreadBinding,
 } from './resumeExistingThread';
 import { emitReadyIfIdle } from './emitReadyIfIdle';
-import { enqueueCodexUserText, isCodexClearText } from './codexClearCommand';
+import { codexMessageRouting, enqueueCodexUserText, isCodexClearText } from './codexClearCommand';
 import { downloadCodexFileEventAttachment } from './utils/attachmentEvents';
 import { prepareCodexImageInputItems } from './utils/imageInput';
 import { steerCodexPrompt } from './steerPrompt';
@@ -631,7 +631,7 @@ export async function runCodex(opts: {
             effort: modeResolution.effort,
             fastMode: modeResolution.fastMode,
         };
-        const intent = readMessageIntent(message.meta);
+        const { taskMail, intent } = codexMessageRouting(metadata?.orchestration?.role === 'worker', message.content.text, message.meta);
         const queueKey = message.localKey;
         doneNotifier.cancel();
         const turnRunning = activeTurnModeHash !== null || thinking || hasActiveCodexTurn(client);
@@ -694,7 +694,7 @@ export async function runCodex(opts: {
             queue: messageQueue,
             attachments: attachmentsForThisMessage,
             key: queueKey,
-            isolate: isMissionMsg,
+            isolate: isMissionMsg || taskMail,
             coalesceKey: routineCoalesceKey,
         });
         if (intent === 'steer' && turnRunning && enqueueResult === 'queued') {
@@ -1438,7 +1438,8 @@ export async function runCodex(opts: {
     let nudgeSessionMissionLoop: (() => void) | undefined;
     // Digital Specialists never inherit LMC-sandbox auto-bypass; read client.sandboxEnabled lazily
     // because connect() populates it after setup, keeping ordinary sandbox sessions unchanged.
-    const codexSandboxManagedByLmc = () => !specialistBirth && Boolean(client.sandboxEnabled);
+    const codexSandboxManagedByLmc = () => !specialistBirth && !isBackgroundWorker(session.getMetadata()?.orchestration)
+        && Boolean(client.sandboxEnabled);
     if (missionBirth) {
         liveMissionRuntime = await attachLiveMissionRuntime({
             missionId: missionBirth.missionId,
@@ -1810,6 +1811,7 @@ export async function runCodex(opts: {
     }, {
         isBusy: () => thinking,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        onWorkerBlocked: () => unreportedTurnGuard?.markExplicitReport(),
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
@@ -2427,6 +2429,7 @@ export async function runCodex(opts: {
                 messageBuffer.addMessage(message.message, 'user');
             }
             failures?.observeTurnPrompt(message.message);
+            agentMail.observeTurnPrompt(message.message);
             unreportedTurnGuard?.observeTurnPrompt(message.message);
             await dynamicMission?.onTurnStart(message.message);
 
@@ -2700,6 +2703,7 @@ export async function runCodex(opts: {
         }
 
     } catch (error) {
+        if (!ownershipLost && !refreshHandoff) await failures?.onFailure('Codex worker crashed', true);
         if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {
             const report = await reportSessionRefreshFailure(error, updater => session.updateMetadata(updater));
             if (report !== 'reported') logger.debug(`[codex]: Session refresh failure reporting ${report}; continuing cleanup`);

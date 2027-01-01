@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.236` · `Agent 1.2.376`** — DingTalk-Bots können verlorene Sitzungen sicher wiederherstellen und Berichte sowie Code als ZIP-Dateien senden. Der Hub vergibt Aufgaben zuerst an verfügbare Fachkräfte mit dem passenden Aufgabenbereich.
+> **`v2.10.237` · `Agent 1.2.377`** — Autorisierte Spezialisten können zwei direkte Aufgaben an Worker vergeben. Folgeaufträge können eine Sitzung fortsetzen. DingTalk wiederholt unterbrochene Zustellungen.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

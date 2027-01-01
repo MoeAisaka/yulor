@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AccessError } from '../access/policy';
 import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistPermissionMode, type SpecialistRun } from './types';
 
@@ -34,9 +35,24 @@ export async function isAdminExclusive(
     return account?.enabled === true && (account.storedRole ?? account.role) === 'admin';
 }
 
+export function sharedLeadAudience(audience: DigitalSpecialist['audience']) {
+    return audience.mode === 'all' || audience.deptIds.length > 0;
+}
+
+// Explicit fields keep the digest stable across a store reload and exclude webhook credentials.
+export function executionDigest(spec: DigitalSpecialist) {
+    const e = spec.execution;
+    return createHash('sha256').update(JSON.stringify([
+        spec.id, spec.ownerAccountId, spec.approverAccountIds, spec.audience.mode, spec.audience.deptIds,
+        spec.audience.accountIds, spec.audience.excludeAccountIds, spec.memoryScope, spec.boundContextSessionIds ?? [],
+        spec.isHrSpecialist === true, spec.slug, e.machineId, e.directory, e.useWorktree, e.agent, e.model, e.effort,
+        e.permissionMode, e.allowChildWorkers === true, e.allowedMarketplaceItemIds, e.systemInstructions,
+    ])).digest('hex');
+}
+
 export function matchesLeadSnapshot(current: DigitalSpecialist, run: SpecialistRun): boolean {
     const snapshot = run.executionSnapshot;
-    return snapshot?.allowChildWorkers === true && current.enabled && current.execution.allowChildWorkers === true
+    return snapshot?.allowChildWorkers === true && snapshot.executionDigest === executionDigest(current) && current.enabled && current.execution.allowChildWorkers === true
         && current.id === run.specialistId && snapshot.leadOwnerId === current.ownerAccountId
         && snapshot.machineId === current.execution.machineId && snapshot.leadDirectory === current.execution.directory
         && snapshot.leadWorktree === current.execution.useWorktree
@@ -54,7 +70,7 @@ export function canUseChildMachine(
 }
 
 export function invalidLead() {
-    return new AccessError(400, 'lead_specialist_admin_exclusive_only', '仅启用中的主管理员本人专属的数字员工可调度执行节点');
+    return new AccessError(400, 'lead_specialist_admin_exclusive_only', '仅主管理员专属或经主管理员授权的公开、部门集群专员可调度执行节点');
 }
 
 export function childSlots(parent: string): string[] {

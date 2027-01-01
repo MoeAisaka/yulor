@@ -6,6 +6,12 @@ import { AccessError } from './policy';
 
 let io: Server | undefined;
 export function initSharedExecution(server: Server) { io = server; }
+export async function hasLiveWorkerRunner(accountId: string, sessionId: string): Promise<boolean> {
+    if (!io) throw new Error('Runner presence unavailable');
+    const sockets = await io.in(`user:${accountId}:session:${sessionId}`).timeout(3000).fetchSockets();
+    return sockets.some(s => s.data.userId === accountId && s.data.clientType === 'session-scoped' && s.data.authKind !== 'web');
+}
+
 export async function sharedMachineTarget(ownerId: string, machineId: string) {
     const sockets = io ? await io.in(`rpc:${ownerId}:${machineId}:shared-runtime`).timeout(3000).fetchSockets() : [];
     const targets = sockets.filter(socket => socket.data.userId === ownerId && socket.data.machineId === machineId && socket.data.clientType === 'machine-scoped' && socket.data.authKind === 'device' && socket.data.collaborationProtocol === 1);

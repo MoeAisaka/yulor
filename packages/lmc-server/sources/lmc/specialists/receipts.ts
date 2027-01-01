@@ -10,6 +10,7 @@ type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserM
         sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
     };
     ownsSession(accountId: string, sessionId: string): Promise<boolean>;
+    acceptExisting?: boolean;
     alreadyDelivered(sessionId: string, localId: string): Promise<boolean>;
 };
 
@@ -40,7 +41,8 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
     if (pending.has(localKey)) return false;
     pending.add(localKey);
     try {
-        if (!await port.ownsSession(accountId, sessionId) || await port.alreadyDelivered(sessionId, localKey)) return false;
+        if (!await port.ownsSession(accountId, sessionId)) return false;
+        if (await port.alreadyDelivered(sessionId, localKey)) return port.acceptExisting === true;
         // Only the first line is a routing header. Do not let a display name add a second header.
         const name = run.specialistName.replace(/[\[\]\p{C}\p{Z}·]+/gu, ' ').trim() || 'Specialist';
         const summary = approval ? [approval.reason, approval.proposedAction].join('\n')

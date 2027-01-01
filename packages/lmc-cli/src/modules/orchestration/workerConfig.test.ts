@@ -95,6 +95,20 @@ describe('worker config', () => {
         stop();
     });
 
+    it('rechecks pending permissions on a background binding without granting autonomy', () => {
+        const events = new EventEmitter();
+        const metadata = { flavor: 'claude', permissionMode: 'default' };
+        const apply = vi.fn();
+        const stop = watchSessionConfiguration(Object.assign(events, { getMetadata: () => metadata, sendSessionEvent: vi.fn() }) as any, 'claude', apply);
+        apply.mockClear();
+        const bound = { ...metadata, orchestration: { role: 'worker', hub: { sessionId: 'H', boundAt: 2, by: 'auto' } } };
+        events.emit('metadata', bound);
+        events.emit('metadata', bound);
+        expect(apply).toHaveBeenCalledOnce();
+        expect(apply).toHaveBeenCalledWith({ permissionMode: 'default' });
+        stop();
+    });
+
     it('still falls back to the engine default when a worker loses its derived mode', () => {
         const events = new EventEmitter();
         const state = new CodexRemoteModeState({ permissionMode: 'yolo', model: 'gpt-6-astra', effort: 'medium' });

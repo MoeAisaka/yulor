@@ -27,7 +27,7 @@ const MAX_BODY = 128 * 1024;
 
 const bearer = (request: FastifyRequest) => request.headers.authorization?.replace(/^Bearer /, '') || '';
 
-async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null; groupBot: boolean; parent?: string; peers?: string[] } | null> {
+async function agentAccount(request: FastifyRequest): Promise<{ accountId: string; scopedSessionId: string | null; groupBot: boolean; parent?: string; peers?: string[]; leadSince?: number } | null> {
     const verified = await lmcAuth.verifyToken(bearer(request));
     if (!verified) return null;
     if (verified.kind === 'device') {
@@ -37,11 +37,12 @@ async function agentAccount(request: FastifyRequest): Promise<{ accountId: strin
         const scope = parseRuntimeScope(verified.extras);
         if (!scope) return null;
         if (scope.specialistService) {
-            const { parent } = await requireLeadRun(scope, verified.userId);
+            const { parent, run } = await requireLeadRun(scope, verified.userId);
             const peers = scope.specialistChildWorker ? [parent] : (await db.session.findMany({
                 where: { accountId: verified.userId, tag: { in: childSlots(parent) } }, select: { id: true },
             })).map(row => row.id);
-            return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: false, parent, peers };
+            return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: false, parent, peers,
+                ...(scope.allowChildWorkers ? { leadSince: run.createdAt } : {}) };
         }
         return { accountId: verified.userId, scopedSessionId: scope.sessionId, groupBot: scope.botMode === 'group' };
     }
@@ -90,6 +91,14 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         const query = z.object({ includeInactive: z.enum(['1', 'true', '0', 'false']).optional() }).safeParse(request.query ?? {});
         if (!query.success) return reply.code(400).send({ error: 'Invalid request' });
         const includeInactive = query.data.includeInactive === '1' || query.data.includeInactive === 'true';
+        // A retired child no longer has a slot and cannot receive mail. Expose only its
+        // terminal presence to this order, even if the runner crashed before publishing.
+        const retired = includeInactive && auth.parent && auth.leadSince !== undefined
+            ? await db.session.findMany({
+                where: { accountId: auth.accountId, active: false, tag: { startsWith: 'closed-worker:' + auth.parent + ':' },
+                    createdAt: { gte: new Date(auth.leadSince) } },
+                select: { id: true, tag: true },
+            }) : [];
         const entries = await db.agentDirectoryEntry.findMany({
             where: { accountId: auth.accountId, ...(auth.peers ? { sessionId: { in: auth.peers } } : {}) },
             select: { sessionId: true, body: true, updatedAt: true },
@@ -107,6 +116,8 @@ export function lmcAgentMailRoutes(app: FastifyInstance<any, any, any, any>) {
         // earlier work), each marked with `active` so a caller can tell them apart. Reflect the
         // newer of directory vs session activity timestamp so recent work never drops out of recaps.
         return {
+            ...(retired.length ? { retiredSessionIds: retired.filter(row =>
+                row.tag === 'closed-worker:' + auth.parent + ':' + row.id).map(row => row.id) } : {}),
             entries: entries
                 .filter((entry) => {
                     const info = sessions.get(entry.sessionId);

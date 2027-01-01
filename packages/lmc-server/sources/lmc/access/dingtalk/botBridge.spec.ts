@@ -1,3 +1,4 @@
+import type { DeliveryJournal } from './durableQueue';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import {
     BOT_CONTINUATION_NUDGE,
     BOT_CONTINUATION_NUDGE_DISPLAY,
     BOT_DM_HARD_TIMEOUT_MS,
+    BOT_FLUSH_GRACE_MS,
     BOT_DM_ONLY_COMMAND_TEXT,
     BOT_DM_PREFIX,
     BOT_GROUP_PREFIX,
@@ -171,6 +173,7 @@ function world(opts: {
         createSession: async (input) => {
             created.push(input);
             const sessionId = `sess-${created.length}`;
+            input.botContext.beforeGroupDispatch?.(sessionId);
             usable.add(sessionId);
             return { sessionId };
         },
@@ -248,6 +251,8 @@ function world(opts: {
         return { status, ok: status === 200, json: async () => ({ errcode: 0 }) };
     };
     const pending: Array<{ fn: () => void; ms: number; cleared: boolean; fired: boolean }> = [];
+    type StreamOptions = Parameters<typeof import('./streamClient').createDingtalkStreamClient>[0];
+    let onMessage: StreamOptions['onChatbotMessage'] | undefined;
     const streams: Array<{ started: number; stopped: number; reconnected: number; clientId: string }> = [];
     const sessions = createBotSessionStore(opts.sessionFile ?? join(dataDir, `sessions-${fileCounter += 1}.json`));
     const bridge = createDingtalkBotBridge({
@@ -267,7 +272,8 @@ function world(opts: {
             setTimeout: (fn, ms) => { const entry = { fn, ms, cleared: false, fired: false }; pending.push(entry); return entry; },
             clearTimeout: (handle) => { (handle as { cleared: boolean }).cleared = true; },
         },
-        createStream: ((options: { credentials: { clientId: string } }) => {
+        createStream: ((options: StreamOptions) => {
+            onMessage = options.onChatbotMessage;
             const record = { started: 0, stopped: 0, reconnected: 0, clientId: options.credentials.clientId };
             streams.push(record);
             let state: 'stopped' | 'connected' = 'stopped';
@@ -314,6 +320,7 @@ function world(opts: {
         group, employees, departments, attached, writes, recent, attach, catalog, groupResumes,
         proactive: () => http.filter((call) => call.url === DINGTALK_PROACTIVE_DM_URL).map((call) => call.body as { robotCode: string; userIds: string[]; msgKey: string; msgParam: string }),
         emit, activity, live, fireTimer, turn,
+        receive: (payload: Record<string, unknown>, deliveryId: string, journal?: DeliveryJournal) => onMessage!(payload, { messageId: 'dt-msg', deliveryId, journal }),
         advance: (ms: number) => { clock += ms; },
         now: () => clock,
     };
@@ -406,6 +413,28 @@ describe('company group specialist receipts', () => {
     const conversationId = 'cidGROUP0001';
     const target = { conversationId, senderStaffId: 'staff001', senderNick: 'Alice' };
     const runtime = { botAllowGroup: true, botAllowedGroups: [conversationId] };
+
+    it('resolves only the bound group session and starts fresh after a department change', async () => {
+        const w = world({ runtime: { ...runtime, botGroupDepartments: { [conversationId]: '42' } } });
+        w.member('staff001');
+        const onLaunch: Array<string | undefined> = [];
+        w.backend.isRunnerOnline = async (_, id) => {
+            onLaunch.push(w.bridge.groupTopDeptId(id));
+            return true;
+        };
+        await w.turn(group('部门资料'));
+        expect(onLaunch).toContain('42');
+        expect(w.bridge.groupTopDeptId('sess-1')).toBe('42');
+        expect(w.sessions.get('group:' + conversationId)?.groupTopDeptId).toBe('42');
+        expect(w.bridge.groupTopDeptId('forged')).toBeUndefined();
+        w.runtime.botGroupDepartments = { [conversationId]: '77' };
+        expect(w.bridge.groupTopDeptId('sess-1')).toBeUndefined();
+        w.advance(6000);
+        await w.turn(group('新部门资料'));
+        expect(w.bridge.groupTopDeptId('sess-2')).toBe('77');
+        w.runtime.botAllowedGroups = [];
+        expect(w.bridge.groupTopDeptId('sess-2')).toBeUndefined();
+    });
 
     it('keeps repeated marketplace identity lookups read-only and refuses an unregistered receipt', async () => {
         const sessionFile = join(dataDir, 'marketplace-read-only.json');
@@ -917,6 +946,69 @@ describe('reading the answer', () => {
 });
 
 describe('status and lifecycle', () => {
+    it('uses the journal id for the posted turn and skips replay after a committed insert', async () => {
+        const w = world();
+        const actor = w.member('staff001');
+        w.bridge.reconcile();
+        const deliveryId = '5d1373cf-375d-4466-8752-e12d696931ca';
+        const seen = vi.fn(async (_actor: string, sessionId: string, id: string) =>
+            w.posted.some(p => p.sessionId === sessionId && p.record.localKey === id));
+        w.backend.hasPostedDelivery = seen;
+        const message = dm('请整理会议纪要');
+        const first = w.receive(message, deliveryId);
+        await settle();
+        expect(w.posted[0].record.localKey).toBe(deliveryId);
+        w.emit('sess-1', turnEnd);
+        await first;
+        w.advance(6000);
+        await w.receive(message, deliveryId);
+        expect(seen).toHaveBeenCalledTimes(2);
+        expect(seen).toHaveBeenLastCalledWith(actor.accountId, 'sess-1', deliveryId);
+        expect(w.posted).toHaveLength(1);
+        w.bridge.stop();
+    });
+
+    it('retains the posted group binding at shutdown and recovers by original target after a switch', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        w.bridge.reconcile();
+        const journal: DeliveryJournal = { created: w.now(), replied: vi.fn(), checkpoint(next) { this.target = next; } };
+        const pending = w.receive(group('一次'), 'stable', journal);
+        await settle();
+        expect(journal.target).toMatchObject({ posted: true, sessionId: 'sess-1' });
+        w.bridge.stop();
+        await pending;
+        expect(journal.replied).not.toHaveBeenCalled();
+        expect(w.sessions.get('group:cidGROUP0001')?.sessionId).toBe('sess-1');
+        const next = world({ runtime: unifiedRuntime });
+        next.member('staff001');
+        next.bridge.reconcile();
+        next.sessions.set('group:cidGROUP0001', { sessionId: 'other', engine: 'agy', updatedAt: next.now() });
+        journal.target!.posted = false;
+        next.backend.hasPostedDelivery = vi.fn(async (_, sessionId, id) => sessionId === 'sess-1' && id === 'stable');
+        await next.receive(group('一次'), 'stable', journal);
+        expect(next.posted).toHaveLength(0);
+        expect(next.replies().at(-1)).toContain('已投递');
+        expect(journal.replied).toHaveBeenCalledOnce();
+        next.bridge.stop();
+    });
+
+    it('checks legacy deliveries across bindings and expires unposted groups by original intake time', async () => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        w.bridge.reconcile();
+        w.backend.findLegacyDelivery = async id => id === 'old' ? { sessionId: 'gone', accountId: 'host' } : null;
+        for (const id of ['old', 'expired']) {
+            const journal: DeliveryJournal = { created: w.now() - BOT_GROUP_QUEUE_TTL_MS, legacy: true,
+                replied: vi.fn(), checkpoint(next) { this.target = next; } };
+            await w.receive(group('一次'), id, journal);
+            expect(w.replies().at(-1)).toContain(id === 'old' ? '已投递' : '已过期');
+            expect(journal.replied).toHaveBeenCalledOnce();
+        }
+        expect(w.created).toHaveLength(0);
+        w.bridge.stop();
+    });
+
     it('always reports every status field, runs only while active and stops cleanly', async () => {
         const w = world();
         w.member('staff001');
@@ -1416,13 +1508,13 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         expect(free.posted[0].record.meta.effort).toBe('high');
     });
 
-    it('/staff is a DM-only roster and never dispatches a task', async () => {
+    it('/staff in a direct chat uses the member roster and never dispatches a task', async () => {
         const w = world();
         const sender = w.member('staff001');
         w.backend.listStaff = async accountId => accountId === sender.accountId ? '#7 Guide · Support' : '';
         await w.turn(dm('/staff'));
         expect(w.replies().pop()).toContain('#7 Guide');
-        expect(isDmOnlyCommand('/staff')).toBe(true);
+        expect(isDmOnlyCommand('/staff')).toBe(false);
     });
 
     it('/sessions lists the sender\'s own recent sessions, running and ended', async () => {
@@ -1465,7 +1557,11 @@ describe('single chat: continuation framing, effort and its own commands', () =>
         await w.turn(group('/effort high'));
         expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
         w.advance(31_000);
-        for (const command of ['/staff', '/sessions', '/switch', '/use 1', '/model', '/model neon']) {
+        w.backend.listStaff = vi.fn(async () => '公开专员');
+        await w.turn(group('/staff'));
+        expect(w.backend.listStaff).toHaveBeenCalledWith(expect.any(String), 'member', true);
+        expect(w.replies().pop()).toBe('公开专员');
+        for (const command of ['/sessions', '/switch', '/use 1', '/model', '/model neon']) {
             await w.turn(group(command));
             expect(w.replies().pop()).toBe(BOT_DM_ONLY_COMMAND_TEXT);
             w.advance(31_000);
@@ -1701,6 +1797,35 @@ describe('inbound pictures, files, rich text and voice', () => {
         expect(w.posted).toHaveLength(0);
         await w.turn(request('valid'));
         expect(w.attached[0].files[0]).toMatchObject({ name: 'report.pdf', mimeType: 'application/pdf' });
+    });
+
+    it('binds personal group media and receipts only to the live owner and the personal app', async () => {
+        const owner = 'owner-test';
+        const w = world({ personal: { ownerAccountId: owner }, runtime: unifiedRuntime,
+            policy: policyOf({ dingtalkBotAccess: { personalBot: true, companyBot: false } }),
+            files: { doc: { bytes: pdfBytes() } } });
+        const bound = { ...w.member('staff001', { accountId: owner }), corpId: CORP, userId: 'staff001' };
+        w.backend.findOwner = async id => id === owner ? bound : null;
+        const file = { msgtype: 'file', text: undefined, content: { fileName: 'report.pdf', downloadCode: 'doc' } };
+        await w.turn(group('', { ...file, senderStaffId: 'staff002' }));
+        await w.turn(group('', { ...file, conversationId: 'cidBLOCKED' }));
+        expect(w.http.some(c => c.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)).toBe(false);
+        const expected = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', personalOwnerAccountId: owner, turnId: '' };
+        await w.turn(group('', file), id => {
+            expected.turnId = w.posted[0].record.localKey;
+            expect(getActiveGroupSpeakerAccountId(id)).toBe(owner);
+            expect(w.bridge.resolveDingtalkGroupReplyTarget(id)).toMatchObject(expected);
+            expect(w.bridge.registerDingtalkGroupReceipt(id, { ...expected, personalOwnerAccountId: 'other' })).toBe(false);
+            expect(w.bridge.registerDingtalkGroupReceipt(id, expected)).toBe(true);
+            w.emit(id, turnEnd);
+        });
+        expect(w.attached[0]).toMatchObject({ accountId: owner, companyGroup: { conversationId: expected.conversationId } });
+        expect(w.created[0].sharedGroup).toBeUndefined();
+        expect(w.http.find(c => c.url === DINGTALK_MESSAGE_FILE_DOWNLOAD_URL)?.body.robotCode).toBe('dingTESTAPPKEY01');
+        expect(await w.bridge.sendGroupMarkdown(expected, '完成', '结果')).toBe(true);
+        expect(await w.bridge.sendGroupMarkdown({ ...expected, personalOwnerAccountId: undefined }, '完成', '结果')).toBe(false);
+        bound.userId = 'staff002';
+        expect(await w.bridge.sendGroupMarkdown(expected, '完成', '结果')).toBe(false);
     });
 
     it('binds company group images to the group session and rejects unapproved groups before download', async () => {
@@ -3342,6 +3467,12 @@ describe('AI reply card and native delivery', () => {
         const click = (spaceId: string) => w.bridge.handleCardCallback({ outTrackId: track, userId: 'staff001',
             corpId: CORP, spaceType: 'IM_GROUP', spaceId, content: JSON.stringify({ cardPrivateData: { params } }) });
         await click('cidOTHER0001');
+        const signed = params.replyToken;
+        params.replyToken = 'x'.repeat(43);
+        await click('cidGROUP0001');
+        params.replyToken = signed;
+        await w.bridge.handleCardCallback({ outTrackId: track, userId: 'staff002', corpId: CORP,
+            spaceType: 'IM_GROUP', spaceId: 'cidGROUP0001', content: { cardPrivateData: { params } } });
         expect(w.posted).toHaveLength(1);
         const next = click('cidGROUP0001');
         await settle();
@@ -3472,6 +3603,13 @@ describe('DingTalk engine session recovery', () => {
     const lost = 'Antigravity conversation not found on this machine or belongs to another app (private diagnostic). Start a new session.';
     const retry = '重新发送刚才的消息';
     const stored = (sessionId: string) => ({ sessionId, engine: 'agy' as const, updatedAt: 10_000_000 });
+    const resumed = (isGroup = false) => {
+        const w = world({ runtime: { ...unifiedRuntime, botCardTemplateId: 'card' } });
+        w.member('staff001');
+        w.sessions.set(isGroup ? groupKey : dmKey, stored('old'));
+        w.usable.add('old');
+        return w;
+    };
 
     it('recognizes a localized missing-session notice without misreading a recovery announcement', async () => {
         const w = world();
@@ -3483,13 +3621,180 @@ describe('DingTalk engine session recovery', () => {
         });
         expect(w.sessions.get(dmKey)?.sessionId).toBe('sess-1');
         w.advance(w.runtime.botUserCooldownSec * 1000);
-        await w.turn(dm('下一步'), sid => {
+        await w.turn(dm('下一步'), async sid => {
             w.emit(sid, agentText('原会话已无法继续，请重新发送刚才的消息。'));
             w.emit(sid, turnEnd);
+            await settle();
+            w.emit('sess-2', agentText('已恢复'));
+            w.emit('sess-2', turnEnd);
         });
-        expect(w.posted).toHaveLength(2);
+        expect(w.posted).toHaveLength(3);
+        expect(w.sessions.get(dmKey)?.sessionId).toBe('sess-2');
+        expect(w.replies().at(-1)).toContain('已恢复');
+    });
+
+    it.each([true, false])('replays the original on a fresh session using one card (group=%s)', async isGroup => {
+        const w = resumed(isGroup);
+        await w.turn((isGroup ? group : dm)('原问题'), async sid => {
+            w.emit(sid, agentText('Antigravity conver'));
+            w.emit(sid, agentText(lost.slice('Antigravity conver'.length)));
+            expect(w.observers.has(sid)).toBe(true);
+            w.emit(sid, turnEnd);
+            await settle();
+            expect(w.observers.has(sid)).toBe(false);
+            w.emit('sess-1', agentText('恢复成功'));
+            w.emit('sess-1', turnEnd);
+        });
+        expect(w.posted.map(p => p.sessionId)).toEqual(['old', 'sess-1']);
+        expect(w.posted[1].record.localKey).toBe(w.posted[0].record.localKey);
+        expect(JSON.stringify(w.posted[1].record)).toContain('原问题');
+        expect(w.http.filter(c => c.url === DINGTALK_CARD_CREATE_URL)).toHaveLength(1);
+        const final = w.http.filter(c => c.url === DINGTALK_CARD_STREAM_URL && c.body.isFinalize);
+        expect(final).toHaveLength(1);
+        expect(final[0].body).toMatchObject({ isError: false, content: expect.stringContaining('恢复成功') });
+        if (!isGroup) expect(final[0].body.content).toContain('sess-1');
+    });
+
+    const legacy = (type: string, data: object) => ({ role: 'agent', content: { type, data } });
+    const invalidEnd = { role: 'session', content: { role: 'agent', ev: { t: 'turn-end', status: 'failed', error: { message: 'session not found' } } } };
+    it.each([
+        ['body before notice', [agentText('正文\n' + lost)]],
+        ['body after notice', [agentText(lost + '\n正文')]],
+        ['inline suffix', [agentText(lost + ' 正文')]],
+        ['held prefix with body', [agentText('正文\nAntigravity conver'), agentText(lost.slice('Antigravity conver'.length))]],
+        ['body after notice in next chunk', [agentText(lost), agentText('正文')]],
+        ['tool after notice', [agentText(lost), toolStart()]],
+        ['legacy mixed blocks', [legacy('output', { type: 'assistant', message: { content: [
+            { type: 'text', text: lost }, { type: 'tool_use', name: 'Read' }] } })]],
+        ['legacy tool result', [legacy('codex', { type: 'tool-call-result' }), invalidEnd]],
+        ['legacy tool update', [legacy('acp', { type: 'tool-call-update' }), invalidEnd]],
+        ['legacy inline tool', [legacy('event', { type: 'error', message: lost, toolCalls: [{}] })]],
+        ['outer tool payload', [{ role: 'agent', content: { type: 'event', data: { type: 'error', message: lost }, tool_use: {} } }]],
+        ['terminal event with output', [{ role: 'session', content: { role: 'agent',
+            ev: { t: 'turn-end', status: 'failed', message: 'session not found', text: '正文' } } }]],
+        ['cancelled end', [agentText(lost), { role: 'session', content: { role: 'agent', ev: { t: 'turn-end', status: 'cancelled' } } }]],
+        ['tool completion', [{ role: 'session', content: { role: 'agent', ev: { t: 'tool-call-end' } } }, invalidEnd]],
+        ['unreadable frame', [{ role: 'agent', content: {} }, invalidEnd]],
+    ] as const)('refuses replay for %s', async (_label, events) => {
+        const w = resumed();
+        await w.turn(dm('继续'), async sid => {
+            for (const event of events) w.emit(sid, event);
+            w.emit(sid, turnEnd);
+            await settle();
+            w.emit('sess-1', turnEnd);
+        });
+        expect(w.posted).toHaveLength(1);
+        expect(w.created).toHaveLength(0);
+        const final = w.http.filter(c => c.url === DINGTALK_CARD_STREAM_URL && c.body.isFinalize);
+        expect(final).toHaveLength(1);
+        expect(final[0].body.content).toContain(retry);
+    });
+
+    it('does not infer a safe end from a notice followed by silence', async () => {
+        const w = resumed();
+        await w.turn(dm('继续'), async sid => {
+            w.emit(sid, agentText(lost));
+            await settle();
+            expect(w.created).toHaveLength(0);
+            w.fireTimer(BOT_FLUSH_GRACE_MS);
+        });
+        expect(w.posted).toHaveLength(1);
         expect(w.sessions.get(dmKey)).toBeNull();
-        expect(w.replies().at(-1)).toContain(retry);
+    });
+
+    it.each(['busy', 'unavailable'])('rejects replay when the runner check is %s', async status => {
+        const w = resumed();
+        w.backend.isSessionBusy = async () => {
+            if (status === 'busy') return true;
+            throw new Error('no status');
+        };
+        await w.turn(dm('继续'), async sid => {
+            w.emit(sid, invalidEnd);
+            await settle();
+            w.emit('sess-1', turnEnd);
+        });
+        expect(w.created).toHaveLength(0);
+        expect(w.posted).toHaveLength(1);
+    });
+
+    it.each([true, false])('does not retry an ambiguous initial creation (group=%s)', async isGroup => {
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        const create = vi.fn(async () => { throw new Error('session not found'); });
+        w.backend.createSession = create;
+        await w.turn((isGroup ? group : dm)('开始'));
+        expect(create).toHaveBeenCalledOnce();
+        expect(w.posted).toHaveLength(0);
+    });
+
+    it('does not repeat a post whose outcome is unknown', async () => {
+        const w = resumed();
+        const post = w.backend.postUserMessage;
+        w.backend.postUserMessage = async input => {
+            await post(input);
+            throw new Error('session not found');
+        };
+        await w.turn(dm('继续'));
+        expect(w.posted).toHaveLength(1);
+        expect(w.created).toHaveLength(0);
+    });
+
+    it('does not recreate a brand new session after a missing-session error', async () => {
+        const w = world();
+        w.member('staff001');
+        await w.turn(dm('继续'), async sid => {
+            w.emit(sid, invalidEnd);
+            await settle();
+            w.emit('sess-2', turnEnd);
+        });
+        expect(w.created).toHaveLength(1);
+        expect(w.posted).toHaveLength(1);
+    });
+
+    it('resolves a new default instead of reusing the picked session engine and model', async () => {
+        const w = resumed();
+        w.sessions.set(dmKey, { ...stored('old'), attached: true, engine: 'claude', model: 'old-model' });
+        await w.turn(dm('继续'), async sid => {
+            w.runtime.botDefaultEngine = 'codex';
+            w.runtime.botDefaultModel = 'gpt-5';
+            w.emit(sid, invalidEnd);
+            await settle();
+            w.emit('sess-1', turnEnd);
+        });
+        expect(w.created[0].routing).toMatchObject({ engine: 'codex', model: 'gpt-5' });
+        expect(w.sessions.get(dmKey)).toMatchObject({ landing: true, engine: 'codex' });
+        expect(JSON.stringify(w.posted[1])).not.toContain('old-model');
+    });
+
+    it.each([true, false])('closes the card immediately on stop during rebuild (group=%s)', async isGroup => {
+        const w = resumed(isGroup);
+        const payload = isGroup ? group : dm;
+        const abort = vi.fn(async () => {});
+        w.backend.abortTurn = abort;
+        let reject!: (error: Error) => void;
+        w.backend.createSession = () => new Promise((_resolve, fail) => { reject = fail; });
+        const running = w.bridge.handleMessage(payload('继续'));
+        await settle();
+        w.emit('old', invalidEnd);
+        await settle();
+        expect(reject).toBeDefined();
+        await w.bridge.handleMessage(payload('/stop'));
+        const finals = () => w.http.filter(c => c.url === DINGTALK_CARD_STREAM_URL && c.body.isFinalize);
+        const beforeRelease = finals();
+        reject(new Error('interrupted'));
+        await running;
+        expect(beforeRelease).toHaveLength(1);
+        expect(beforeRelease[0].body).toMatchObject({ isError: false, content: expect.stringContaining('已停止本轮回复。') });
+        expect(finals()).toHaveLength(1);
+        expect(w.replies().join('')).not.toMatch(/未确认|出了点问题/);
+        expect(abort).not.toHaveBeenCalled();
+        expect(w.posted).toHaveLength(1);
+    });
+
+    it('does not replay after body text', async () => {
+        const w = resumed();
+        await w.turn(dm('继续'), sid => { w.emit(sid, agentText('已经开始')); w.emit(sid, agentText(lost)); w.emit(sid, turnEnd); });
+        expect(w.posted).toHaveLength(1);
     });
 
     it.each([true, false])('intercepts a split runner notice before streaming, resets only the affected binding (group=%s)', async isGroup => {
@@ -3533,7 +3838,16 @@ describe('DingTalk engine session recovery', () => {
     ])('handles a terminal diagnostic in $content.type without relaying it to a DM', async event => {
         const w = world();
         w.member('staff001');
-        await w.turn(dm('继续'), sid => { w.emit(sid, event); w.emit(sid, turnEnd); });
+        w.sessions.set(dmKey, stored('old'));
+        w.usable.add('old');
+        await w.turn(dm('继续'), async sid => {
+            w.emit(sid, event);
+            w.emit(sid, turnEnd);
+            await settle();
+            w.emit('sess-1', event);
+            w.emit('sess-1', turnEnd);
+        });
+        expect(w.posted).toHaveLength(2);
         expect(w.replies().at(-1)).toContain(retry);
         expect(w.replies().join('')).not.toMatch(/session ID|rollout|session\/load/);
         expect(w.sessions.get(dmKey)).toBeNull();
@@ -3594,17 +3908,14 @@ describe('DingTalk engine session recovery', () => {
         expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1']);
     });
 
-    it('resets an invalid offline group without posting or replaying the failed request', async () => {
+    it('replaces an invalid offline group during the same turn', async () => {
         const w = world({ runtime: unifiedRuntime });
         w.member('staff001');
         await w.turn(group('第一轮'));
         w.usable.clear();
         w.groupResumes.result = new Error('Failed to read session abc-1; retry, or load it with session/load');
         await w.turn(group('第二轮'));
-        expect(w.replies().at(-1)).toContain(retry);
-        expect(w.sessions.get(groupKey)).toBeNull();
-        expect(w.posted).toHaveLength(1);
-        await w.turn(group('重发'));
+        expect(w.sessions.get(groupKey)?.sessionId).toBe('sess-2');
         expect(w.posted.map(p => p.sessionId)).toEqual(['sess-1', 'sess-2']);
     });
 
@@ -4004,11 +4315,11 @@ describe('DingTalk turn boundaries and recovery', () => {
         expect(w.http.map(r => r.url)).toEqual([WEBHOOK]);
     });
 
-    it('offers stop in both help screens and staff only in DM', async () => {
+    it('offers stop and the appropriate roster in both help screens', async () => {
         const w = both();
         await w.turn(group('/help'));
         expect(w.replies().at(-1)).toContain('/stop');
-        expect(w.replies().at(-1)).not.toContain('/staff');
+        expect(w.replies().at(-1)).toContain('/staff');
         await w.turn(dm('/help'));
         expect(w.replies().at(-1)).toContain('/staff');
     });
@@ -4020,6 +4331,30 @@ describe('admitted group voice, quotes, and user-visible errors', () => {
     // Narrowband AMR at 4.75 kbit/s. 9,000 frames reach exactly 180 seconds in under 120 KiB.
     const amr = (frames: number) => Buffer.concat([Buffer.from('#!AMR\n'), Buffer.alloc(13 * frames)]);
     const files = { clip: { bytes: amr(50) } };
+
+    it.each([true, false])('retains the personal group transcript on recovery (preflight=%s)', async preflight => {
+        const transcribeAudio = vi.fn(async () => '今天的结论');
+        const w = world({ runtime: unifiedRuntime, files, transcribeAudio, personal: { ownerAccountId: 'acct-staff001' } });
+        const owner = w.member('staff001', { role: 'admin' });
+        w.backend.findOwner = async () => ({ ...owner, corpId: CORP, userId: 'staff001' });
+        await w.turn(group('开始'));
+        if (preflight) {
+            w.usable.clear();
+            w.groupResumes.result = new Error('session not found');
+        }
+        await w.turn(clip(), async sid => {
+            if (!preflight) {
+                w.emit(sid, agentText('原会话已无法继续，请重新发送刚才的消息。'));
+                w.emit(sid, turnEnd);
+                await settle();
+            }
+            w.emit('sess-2', turnEnd);
+        });
+        expect(transcribeAudio).toHaveBeenCalledOnce();
+        expect(w.posted.at(-1)?.sessionId).toBe('sess-2');
+        expect(w.posted.at(-1)?.strictReview?.text).toBe('今天的结论');
+        expect(w.posted.at(-1)?.record.content.text).toContain('今天的结论');
+    });
 
     it('checks declared milliseconds before download and accepts the exact boundary', async () => {
         const transcribeAudio = vi.fn(async () => '时长合规');
@@ -4135,5 +4470,34 @@ describe('admitted group voice, quotes, and user-visible errors', () => {
         await w.turn(dm('测试'));
         expect(w.replies()[0]).toContain('重试');
         expect(w.replies()[0]).not.toContain('private-data');
+    });
+
+    it('keeps reply intact and cleans channel attribution when /stop arrives during post-reply attachment send', async () => {
+        let releaseAsset!: () => void;
+        const assetGate = new Promise<void>(resolve => { releaseAsset = resolve; });
+        const replied = vi.fn();
+        const w = world({ runtime: unifiedRuntime });
+        w.member('staff001');
+        w.bridge.reconcile();
+        w.backend.readTurnAsset = vi.fn(async () => {
+            await assetGate;
+            return null;
+        });
+        const journal: DeliveryJournal = { created: w.now(), legacy: false, checkpoint(next) { this.target = next; }, replied };
+        const running = w.receive(group('查报告'), 'del-att-1', journal);
+        await settle();
+        w.emit('sess-1', agentText('最终答复内容 /saved-files/11111111-2222-3333-4444-555555555555'));
+        w.emit('sess-1', turnEnd);
+        await settle();
+        expect(replied).toHaveBeenCalledTimes(1);
+        // Trigger /stop while post-reply attachment delivery is still pending.
+        await w.bridge.handleMessage(group('/stop'));
+        releaseAsset();
+        await running;
+        expect(replied).toHaveBeenCalledTimes(1);
+        expect(w.replies().some(t => t.includes('最终答复内容'))).toBe(true);
+        expect(w.replies().some(t => t.includes('本轮回复已停止'))).toBe(false);
+        expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toBeNull();
+        w.bridge.stop();
     });
 });

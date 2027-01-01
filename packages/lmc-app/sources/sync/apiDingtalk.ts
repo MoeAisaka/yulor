@@ -47,6 +47,7 @@ export type DingtalkConfig = {
     botActive?: boolean;
     botAllowGroup?: boolean;
     botAllowedGroups?: string[];
+    botGroupDepartments?: Record<string, string>;
     /** Display names of allowed groups, keyed by conversationId. Absent on older servers. */
     botAllowedGroupNames?: Record<string, string>;
     botCardTemplateId?: string | null;
@@ -72,6 +73,7 @@ export type DingtalkConfigPatch = {
     botEnabled?: boolean;
     botAllowGroup?: boolean;
     botAllowedGroups?: string[];
+    botGroupDepartments?: Record<string, string>;
     /** `null` clears a name. */
     botAllowedGroupNames?: Record<string, string | null>;
     botCardTemplateId?: string | null;

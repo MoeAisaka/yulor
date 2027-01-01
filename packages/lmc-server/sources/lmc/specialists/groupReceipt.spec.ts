@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDingtalkQueue } from '../access/dingtalk/durableQueue';
 import { describe, expect, it, vi } from 'vitest';
 import { deliverSpecialistReceipt } from './receipts';
 import { frameUntrustedSpecialistInput } from './inputFrame';
@@ -22,12 +26,44 @@ const run = {
 } as SpecialistRun;
 function setup() {
     const group = {
-        origin: 'https://example.com', isPublicReport: (id: string) => id === 'r_public',
+        origin: 'https://example.com', isPublicReport: (id: string): boolean => id === 'r_public',
         sendGroupMarkdown: vi.fn(async (_target: typeof target, _title: string, _text: string) => true),
     };
     return { group, postUserMessage: vi.fn(), attachOrResumeSession: vi.fn(), ownsSession: vi.fn(), alreadyDelivered: vi.fn() };
 }
 describe('specialist group delivery', () => {
+    it('retries across restart, rechecks report visibility and retains a delivery fence after success', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'ding-receipt-'));
+        vi.stubEnv('LMC_MASTER_KEY', 'ab'.repeat(32));
+        let at = 1;
+        const port = setup();
+        port.group.sendGroupMarkdown.mockResolvedValueOnce(false);
+        const create = () => createDingtalkQueue<{ runId: string }>('receipts', { now: () => at, directory });
+        const before = create();
+        const after = create();
+        const send = async ({ runId }: { runId: string }) => runId === run.id && deliverSpecialistReceipt(port, run);
+        try {
+            before.start(send);
+            await before.record(run.id, { runId: run.id })();
+            expect(port.group.sendGroupMarkdown.mock.calls[0][2]).toContain('/resources/r_public');
+            before.stop();
+            port.group.isPublicReport = () => false;
+            after.start(send);
+            await after.recover();
+            expect(port.group.sendGroupMarkdown).toHaveBeenCalledTimes(1);
+            at += 15_000;
+            await after.recover();
+            expect(port.group.sendGroupMarkdown.mock.calls[1][2]).not.toContain('/resources/r_public');
+            await after.record(run.id, { runId: run.id })();
+            expect(port.group.sendGroupMarkdown).toHaveBeenCalledTimes(2);
+        } finally {
+            before.stop();
+            after.stop();
+            vi.unstubAllEnvs();
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
     it.each(['审批被拒，审核人 reviewer，备注 private', '负责人 owner 主动取消'])('keeps cancellation private (%s)', async error => {
         const port = setup();
         expect(await deliverSpecialistReceipt(port, { ...run, error, status: 'cancelled' })).toBe(true);

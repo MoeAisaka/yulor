@@ -9,19 +9,25 @@ import {
     LiaisonClient,
     type LiaisonDigestInput,
 } from '@/modules/liaison/liaisonClient';
-import { relationTo } from '@/modules/orchestration/roles';
-import { boardOf, boardUpdate } from '@/modules/orchestration/board';
+import { extractTaskTargetFromPrompt, selectActiveDispatchedTask, type ActiveTaskTarget } from '@/modules/orchestration/activeTaskTarget';
+import { isBackgroundWorker, relationTo } from '@/modules/orchestration/roles';
+import { boardOf, boardUpdate, markLostWorker } from '@/modules/orchestration/board';
 import { formatReportEnvelope, parseEnvelope } from '@/modules/orchestration/envelope';
 import { applyWorkerConfig, configDirectives, hasConfig, isConfigMail, WorkerConfigValidationError, type WorkerConfig } from '@/modules/orchestration/workerConfig';
-import type { Metadata } from '@/api/types';
+import type { BoardEntry, Metadata } from '@/api/types';
 import { getSharedRuntime } from '@/daemon/sharedRuntime';
-import { acknowledgeProcessedMail, processReliableMail, type ReliableMailLifecycleEvent, type ReliableMailLifecycleMeta } from './reliableInbox';
+import { acknowledgeProcessedMail, InvalidReceiptError, processReliableMail, type ReliableMailLifecycleEvent, type ReliableMailLifecycleMeta } from './reliableInbox';
 import { createIdleSessionDetacher, createWorkerAutoArchive, type WorkerAutoArchiveController } from '@/modules/orchestration/workerAutoArchive';
 import { configuration } from '@/configuration';
 import { isConfidentialSessionMetadata } from '@/modules/security/confidentialCleanup';
 import { isSpecialistSessionEnv, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 
 const POLL_MS = 10_000;
+
+function isGroupSession(meta: Metadata | null | undefined): boolean {
+    const bot = meta as { dingtalkBot?: { mode?: string }; botMode?: string } | null | undefined;
+    return bot?.dingtalkBot?.mode === 'group' || bot?.botMode === 'group';
+}
 
 function isConfidentialOrQuickAskMeta(meta: Metadata | null | undefined, forMail = false): boolean {
     if (isConfidentialSessionMetadata(meta)) return true;
@@ -52,6 +58,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         isBusy?: () => boolean;
         hasActiveScheduledTask?: () => boolean | Promise<boolean>;
         onArchiveExit?: () => void;
+        onWorkerBlocked?: () => void;
         onTaskDelivered?: (task: { id: string; attempt?: number; dispatchId?: string }) => void;
         /** True for shared group-bot sessions so peers never treat them as personal collaborators. */
         isGroupBot?: boolean;
@@ -62,7 +69,16 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
             onIdleDetachExit: () => void;
         };
     }) {
-    const mail = new AgentMailClient(token, session.sessionId);
+    const warnings = new Map<string, number>();
+    const warn = (reason: 'forbidden' | 'receipt') => {
+        const now = Date.now();
+        if (now - (warnings.get(reason) ?? -Infinity) < 300_000) return;
+        warnings.set(reason, now);
+        session.sendSessionEvent({ type: 'message', message: reason === 'forbidden'
+            ? '执行节点通信暂时被拒绝（403），将自动重新验证。请检查会话授权。'
+            : '执行节点邮件回执异常，已保留去重记录并将在后续轮询中重新验证。' });
+    };
+    const mail = new AgentMailClient(token, session.sessionId, warn);
     const liaison = new LiaisonClient(token, session.sessionId);
     let publishedLiaison: string | null = null;
     let liaisonDigestRevoked = false;
@@ -85,6 +101,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         return {
             mail,
             autoArchive: noopAutoArchive,
+            observeTurnPrompt: (_text?: string | null) => {},
             pollNow: async () => {},
             stop: () => {},
         };
@@ -97,8 +114,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         token,
         serverUrl: configuration.serverUrl,
         // Specialist workers have no persistent routines or account KV access.
-        ...(readSpecialistBirthFromEnv()?.specialistChildWorker ? { hasEnabledRoutine: () => false } : {}),
-        isBusy: autoArchiveOptions?.isBusy,
+        ...(readSpecialistBirthFromEnv()?.specialistChildWorker ? { specialistChild: true, hasEnabledRoutine: () => false } : {}),
+        isBusy: () => Boolean(autoArchiveOptions?.isBusy?.() || autoArchiveOptions?.idleDetach?.hasQueuedMessages?.()),
         hasActiveScheduledTask: autoArchiveOptions?.hasActiveScheduledTask,
         onArchiveExit: autoArchiveOptions?.onArchiveExit,
     });
@@ -185,28 +202,67 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
     let lastHubCheck = 0;
     const HUB_CHECK_MS = 5 * 60_000;
     const HUB_LOST_AFTER_MS = 10 * 60_000;
+    let executing: ActiveTaskTarget | null | undefined;
     const decisions = new Map<string, Promise<boolean>>();
+    // Retry the same immutable report on subsequent mail polls. A changed
+    // binding, phase or attempt invalidates the pending report.
+    const retryDecisions = new Map<string, () => Promise<void>>();
     session.setHubRequestHandler?.(async (requestId, tool, input) => {
         const o = session.getMetadata()?.orchestration;
-        if (stopped || o?.role !== 'worker' || o.hub.autonomy !== true) return false;
-        const questions = JSON.stringify({ tool, input });
+        if (stopped || !isBackgroundWorker(o)) return false;
+        const rows = boardOf(o).filter(row => row.counterpart === o.hub.sessionId);
+        const task = executing === null ? null : selectActiveDispatchedTask(rows, { activeTask: executing });
+        // Do not forward shell arguments, patches or URLs to the hub.
+        const questions = JSON.stringify({ tool, ...(tool === 'AskUserQuestion' ? { input } : {}) }).slice(0, 1000);
         const digest = createHash('sha256').update(JSON.stringify([o.hub.sessionId, o.hub.boundAt, requestId, questions])).digest('hex');
-        const prior = decisions.get(digest);
+        const identity = task ? JSON.stringify([o.hub.sessionId, o.hub.boundAt, task.id, task.attempt, task.dispatchId]) : digest;
+        const prior = decisions.get(identity);
         if (prior) return prior;
-        const delivery = (async () => {
-            const text = formatReportEnvelope({ id: 'decision-' + digest.slice(0, 24), attempt: 1, status: 'blocked', fields: {
+        if (!task && (executing !== undefined || rows.length)) return false;
+        if (task) autoArchiveOptions?.onWorkerBlocked?.();
+        const deliver = async () => {
+            const text = formatReportEnvelope({ id: task?.id ?? 'decision-' + digest.slice(0, 24),
+                attempt: task?.attempt ?? 1, status: 'blocked', fields: {
+                dispatch: task?.dispatchId,
                 digest, summary: 'This worker needs a hub decision. No tool approval or answer was invented.',
                 questions, blocked: 'Resolve within the assigned scope, then send the worker a new task with the answer; change permission explicitly with configure_worker if needed. The worker does not wait for a person to click its permission card.',
             } });
             const sent = await mail.send(o.hub.sessionId, text, 1);
-            if (!sent.ok) return false;
+            if (!sent.ok) {
+                session.sendSessionEvent({ type: 'message', message: '权限拦截回报尚未送达，请检查执行节点连接。' });
+                return false;
+            }
+            if (task) {
+                const update = boardUpdate(text, o.hub.sessionId);
+                if (update) await session.updateMetadata(m => {
+                    const current = m.orchestration;
+                    return isBackgroundWorker(current) && current.hub.sessionId === o.hub.sessionId
+                        && current.hub.boundAt === o.hub.boundAt && selectActiveDispatchedTask(boardOf(current), { activeTask: task })
+                        ? update(m) : m;
+                }, { strict: true });
+                autoArchive.scheduleAfterReportDone(task.id);
+            }
             session.sendSessionEvent({ type: 'message', message: `[hub decision] ${tool} was sent to hub ${o.hub.sessionId}; awaiting its next instruction.` });
             return true;
-        })().catch(() => false);
-        decisions.set(digest, delivery);
+        };
+        const delivery = deliver().catch(() => false);
+        decisions.set(identity, delivery);
         if (decisions.size > 128) decisions.delete(decisions.keys().next().value!);
         const sent = await delivery;
-        if (!sent) decisions.delete(digest); // Safe to retry: the server keeps the report's identity.
+        if (!sent && task) {
+            retryDecisions.set(identity, async () => {
+                const current = session.getMetadata()?.orchestration;
+                if (stopped || !isBackgroundWorker(current) || current.hub.sessionId !== o.hub.sessionId
+                    || current.hub.boundAt !== o.hub.boundAt || !selectActiveDispatchedTask(boardOf(current), { activeTask: task })) {
+                    retryDecisions.delete(identity);
+                    decisions.delete(identity);
+                    return;
+                }
+                const retry = deliver().catch(() => false);
+                decisions.set(identity, retry);
+                if (await retry) retryDecisions.delete(identity);
+            });
+        } else if (!sent) decisions.delete(identity);
         return sent;
     });
 
@@ -220,22 +276,83 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         return await mail.supportsReceipts() || (metadata?.sessionConfigState !== 'queued' && metadata?.sessionConfigState !== 'refreshing');
     };
 
+    // A specialist lead normally ends its turn while children work. Only a
+    // terminal slot retirement followed by a confirmed empty inbox can wake
+    // that lead without a real report. Directory absence is inconclusive.
+    let retired = new Set<string>();
+    const lostNotices = new Map<string, BoardEntry>();
+    const flushLostNotices = async () => {
+        for (const [localId, row] of lostNotices) {
+            if (stopped || autoArchiveOptions?.isBusy?.()) return;
+            const current = session.getMetadata()?.orchestration;
+            if (current?.role === 'hub' && boardOf(current).some(item => item.id === row.id && item.state === 'failed'
+                && item.attempt === row.attempt && item.counterpart === row.counterpart && item.dispatchId === row.dispatchId)) {
+                await session.sendUserTextMessage(
+                    '[worker status] ' + row.id + ' attempt ' + row.attempt
+                    + ' failed. The worker was retired without a report. Inspect saved work and close the attempt with review_report.',
+                    undefined, { localId },
+                );
+            }
+            lostNotices.delete(localId);
+        }
+    };
+    const checkRetirements = async () => {
+        const o = session.getMetadata()?.orchestration;
+        const pending = boardOf(o).filter(row => row.state === 'dispatched' && row.counterpart);
+        if (o?.role !== 'hub' || !o.workers.length || !readSpecialistBirthFromEnv()?.allowChildWorkers
+            || autoArchiveOptions?.isBusy?.()) {
+            retired.clear();
+            return;
+        }
+        const result = await mail.listChecked({ includeInactive: true });
+        const previous = retired;
+        retired = new Set(result.ok ? result.retiredSessionIds : []);
+        for (const row of pending) {
+            if (stopped || !row.counterpart || !previous.has(row.counterpart) || !retired.has(row.counterpart)) continue;
+            let changed = false;
+            await session.updateMetadata(m => {
+                const updated = stopped || autoArchiveOptions?.isBusy?.() ? m : markLostWorker(m, row, Date.now());
+                changed = updated !== m;
+                return updated;
+            }, { strict: true });
+            if (!changed || stopped) continue;
+            const localId = 'worker-lost-' + createHash('sha256')
+                .update(JSON.stringify([row.counterpart, row.id, row.attempt, row.dispatchId])).digest('hex');
+            lostNotices.set(localId, row);
+        }
+        const confirmed = new Set(o.workers.filter(w => previous.has(w.sessionId) && retired.has(w.sessionId))
+            .map(w => w.sessionId));
+        if (stopped || !confirmed.size) return;
+        await session.updateMetadata(m => {
+            const hub = m.orchestration;
+            if (stopped || autoArchiveOptions?.isBusy?.() || hub?.role !== 'hub') return m;
+            const workers = hub.workers.filter(w => !confirmed.has(w.sessionId)
+                || hub.spawnRequests?.some(r => r.resumeSessionId === w.sessionId && ['pending', 'claimed'].includes(r.state))
+                || boardOf(hub).some(row => row.counterpart === w.sessionId && row.state === 'dispatched'));
+            // Preserve board and delegationLedger for review and attempt accounting.
+            return workers.length === hub.workers.length ? m : { ...m, orchestration: { ...hub, workers } };
+        }, { strict: true });
+    };
+
     const tickBody = async () => {
         if (stopped) return;
         try {
+            // The group scope denies all agent mail, including negotiation.
+            // Keep idle detach running independently of the mail timer.
+            if (autoArchiveOptions?.isGroupBot || isGroupSession(session.getMetadata())) return;
+            const rawDescriptor = describe();
+            if (rawDescriptor.role === 'group') return;
             if (await accepting() && !stopped) {
                 const reliable = await mail.supportsReceipts();
-                if (reliable) await acknowledgeProcessedMail(session, mail, () => !stopped);
-                const rawDescriptor = describe();
+                for (const retry of [...retryDecisions.values()]) await retry();
+                if (reliable) await acknowledgeProcessedMail(session, mail, () => !stopped, () => warn('receipt'));
                 const currentMeta = session.getMetadata();
                 const derivedRole: AgentDescriptor['role'] | undefined =
                     currentMeta?.orchestration?.role === 'worker'
                         ? 'worker'
-                        : autoArchiveOptions?.isGroupBot === true
-                            ? 'group'
-                            : currentMeta?.isSideChat === true
-                                ? 'sidechat'
-                                : rawDescriptor.role;
+                        : currentMeta?.isSideChat === true
+                            ? 'sidechat'
+                            : rawDescriptor.role;
                 const isIsolated =
                     currentMeta?.peerCollaborationIsolated === true
                     || currentMeta?.peerCollaborationLocked === true
@@ -248,14 +365,15 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 };
                 const fingerprint = JSON.stringify(descriptor);
                 if (fingerprint !== published) {
-                    await mail.publish(descriptor);
-                    published = fingerprint;
+                    if (await mail.publish(descriptor)) published = fingerprint;
                 }
                 const orchestration = session.getMetadata()?.orchestration;
                 if (orchestration?.role === 'worker' && Date.now() - lastHubCheck >= HUB_CHECK_MS) {
                     lastHubCheck = Date.now();
-                    const present = (await mail.list()).some((entry) => entry.sessionId === orchestration.hub.sessionId);
-                    if (present) { hubMissingSince = null; hubLostTold = false; }
+                    const directory = await mail.listChecked();
+                    const present = directory.ok && directory.entries.some(entry => entry.sessionId === orchestration.hub.sessionId);
+                    if (!directory.ok) hubMissingSince = null;
+                    else if (present) { hubMissingSince = null; hubLostTold = false; }
                     else {
                         hubMissingSince ??= Date.now();
                         if (!hubLostTold && Date.now() - hubMissingSince >= HUB_LOST_AFTER_MS) {
@@ -264,11 +382,20 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                         }
                     }
                 }
-                for (const message of await mail.receive()) {
+                let empty = false;
+                const messages = await mail.receive(() => { empty = true; });
+                if (!stopped && empty) {
+                    await checkRetirements();
+                    await flushLostNotices();
+                } else retired.clear();
+                for (const message of messages) {
                     if (stopped) break;
                     if (reliable) {
                         try { await processReliableMail(session, mail, message, validateConfig, () => !stopped, handleLifecycleEvent); }
-                        catch { logger.debug('[agent-mail] Processing is unconfirmed; retain this mail and its persistent identity'); }
+                        catch (error) {
+                            if (error instanceof InvalidReceiptError) warn('receipt');
+                            logger.debug('[agent-mail] Processing is unconfirmed; retain this mail and its persistent identity');
+                        }
                         continue;
                     }
                     try {
@@ -369,8 +496,8 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 // Team Colleague AI Liaison: run after agent-mail delivery/ack so liaison HTTP never blocks hub/worker mail.
                 // Strictly scoped to regular non-isolated peer sessions; if a session is ineligible (isolated, worker,
                 // sidechat, or group), retry transient withdrawal failures, including after restart. A forbidden scope is terminal.
-                const liaisonEligibleRole = derivedRole !== 'worker' && derivedRole !== 'group' && derivedRole !== 'sidechat';
-                if (!stopped && derivedRole !== 'group' && !isConfidentialOrQuickAskMeta(currentMeta)) {
+                const liaisonEligibleRole = derivedRole !== 'worker' && derivedRole !== 'sidechat';
+                if (!stopped && !isGroupSession(currentMeta) && !isConfidentialOrQuickAskMeta(currentMeta)) {
                     try {
                         if (!liaisonEligibleRole || isIsolated) {
                             if (publishedLiaison !== null || !liaisonDigestRevoked) {
@@ -453,12 +580,12 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                         logger.debug(`[agent-mail] Liaison sync failed (${liaisonErr instanceof Error ? liaisonErr.message : String(liaisonErr)})`);
                     }
                 }
-            } else if (!stopped && autoArchiveOptions?.isGroupBot !== true) {
+            } else if (!stopped) {
                 // Even when agentMail=false (including after restart), attempt withdrawal and retry transient failures.
                 // Confidential and Quick Ask sessions are blocked from /v1/lmc/liaison/* at the runtimeScope boundary,
                 // so skip withdrawal for these sessions entirely.
                 const m = session.getMetadata();
-                if (!isConfidentialOrQuickAskMeta(m)) {
+                if (!isGroupSession(m) && !isConfidentialOrQuickAskMeta(m)) {
                     const ineligibleNow =
                         m?.agentMail === false
                         || m?.peerCollaborationIsolated === true
@@ -475,6 +602,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                 }
             }
         } catch (error) {
+            if (error instanceof InvalidReceiptError) warn('receipt');
             logger.debug(`[agent-mail] Poll failed (${error instanceof Error ? error.message : String(error)})`);
         }
         if (!stopped) {
@@ -491,11 +619,12 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         return inFlightTick;
     };
 
-    timer = setTimeout(tick, 1_000);
+    if (!autoArchiveOptions?.isGroupBot) timer = setTimeout(tick, 1_000);
 
     return {
         mail,
         autoArchive,
+        observeTurnPrompt: (text?: string | null) => { executing = extractTaskTargetFromPrompt(text); },
         pollNow: tick,
         stop: () => {
             stopped = true;
@@ -515,7 +644,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
                     || rawDesc.role === 'worker'
                     || rawDesc.role === 'group'
                     || rawDesc.role === 'sidechat';
-                if (ineligible && !isConfidentialOrQuickAskMeta(m) && autoArchiveOptions?.isGroupBot !== true && rawDesc.role !== 'group' && !liaisonDigestRevoked) {
+                if (ineligible && !isConfidentialOrQuickAskMeta(m) && !isGroupSession(m) && autoArchiveOptions?.isGroupBot !== true && rawDesc.role !== 'group' && !liaisonDigestRevoked) {
                     void liaison.revokeDigest().catch(() => false);
                 }
             } catch {

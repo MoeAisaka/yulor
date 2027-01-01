@@ -20,8 +20,9 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
             if (!task.id) return;
             bootDeliveredIds.add(task.id);
             if (bootDeliveredIds.size > 128) bootDeliveredIds.delete(bootDeliveredIds.values().next().value!);
-            activeTurnTask = task;
-            observedNonTaskTurn = false;
+            // Delivery may be for a queued turn. Only the executing prompt can
+            // replace an observed target, even if the board already changed.
+            if (!activeTurnTask && !observedNonTaskTurn) activeTurnTask = task;
         },
         observeTurnPrompt(promptText: string | null | undefined): void {
             const parsed = extractTaskTargetFromPrompt(promptText);
@@ -35,13 +36,14 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
                 observedNonTaskTurn = true;
             }
         },
-        async onFailure(detail: string): Promise<boolean> {
+        async onFailure(detail: string, fatal = false): Promise<boolean> {
             const orchestration = port.metadata()?.orchestration;
             if (orchestration?.role !== 'worker') return false;
             const hubId = orchestration.hub.sessionId;
             const category = isQuotaFailure(detail) ? 'quota'
                 : /model.*(?:not supported|not found|unavailable|does not exist)|unsupported.*model|模型|模型目录/i.test(detail) ? 'configuration'
                 : /authentication|unauthorized|not logged in|\b401\b/i.test(detail) ? 'authentication' : 'runtime';
+            const crashed = category === 'runtime' && (fatal || /\b(?:SIGKILL|SIGSEGV|SIGABRT|crashed|fatal error|exited unexpectedly)\b/i.test(detail));
             const brief = detail.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').trim().slice(0, 600);
             const board = boardOf(orchestration);
             const target = selectActiveDispatchedTask(board, {
@@ -61,17 +63,23 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
             }
             const delivery = (async () => {
                 const text = entry ? formatReportEnvelope({
-                    id: entry.id, attempt: entry.attempt, status: 'blocked',
+                    id: entry.id, attempt: entry.attempt, status: crashed ? 'failed' : 'blocked',
                     fields: { dispatch: entry.dispatchId,
-                        summary: 'The engine failed before completing this task. Configuration delivery was not proof of execution. No automatic retry or budget reset.',
-                        blocked: `${category} — ${brief}` },
+                        summary: crashed ? 'The worker process exited unexpectedly before completing the task. Verify saved work before reassigning.'
+                            : 'The engine failed before completing this task. Configuration delivery was not proof of execution. No automatic retry or budget reset.',
+                        ...(!crashed ? { blocked: `${category} — ${brief}` } : {}) },
                 }) : `[notice] worker ${port.selfId} stopped after an engine failure (${category}): ${brief}`;
                 const sent = await port.sendMail(hubId, text);
                 if (!sent.ok) return;
                 reported.add(key);
                 if (reported.size > 256) reported.delete(reported.values().next().value!);
                 const update = boardUpdate(text, hubId, port.now?.() ?? Date.now());
-                if (update) await port.updateMetadata(update).catch(() => undefined);
+                if (update && entry) await port.updateMetadata(m => {
+                    const current = m.orchestration;
+                    return current?.role === 'worker' && current.hub.sessionId === hubId
+                        && current.hub.boundAt === orchestration.hub.boundAt
+                        && selectActiveDispatchedTask(boardOf(current), { activeTask: entry }) ? update(m) : m;
+                }).catch(() => undefined);
             })().catch(() => undefined).finally(() => { inFlight.delete(key); });
             inFlight.set(key, delivery);
             await delivery;

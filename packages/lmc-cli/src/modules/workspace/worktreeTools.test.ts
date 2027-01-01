@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
     createManagedWorktree,
     getSessionWorktreeStatus,
+    rollbackManagedWorktree,
     runManageWorktree,
     sanitizeBranchName,
     sanitizeWorktreeSlug,
@@ -26,6 +27,41 @@ function initTempGitRepo(): { root: string; repo: string } {
 }
 
 describe('worktreeTools', () => {
+    it('separates sibling launches and rolls back only the failed checkout', async () => {
+        const { root, repo } = initTempGitRepo();
+        try {
+            const base = { repoDir: repo, name: 'same-name'.repeat(8) };
+            const first = await createManagedWorktree({ ...base, launchId: 'run:one' });
+            const next = await createManagedWorktree({ ...base, launchId: 'run:two' });
+            expect(first.branch).not.toBe(next.branch);
+            expect(first.worktreePath).not.toBe(next.worktreePath);
+            await rollbackManagedWorktree(next);
+            expect(existsSync(first.worktreePath)).toBe(true);
+            expect(existsSync(next.worktreePath)).toBe(false);
+            expect(execFileSync('git', ['branch', '--list', next.branch], { cwd: repo, encoding: 'utf8' }).trim()).toBe('');
+            await expect(createManagedWorktree({ ...base, launchId: 'run:one' })).rejects.toThrow();
+            expect(existsSync(first.worktreePath)).toBe(true);
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+    it('cleans up after a post-add failure and preserves a pre-existing branch', async () => {
+        const { root, repo } = initTempGitRepo();
+        try {
+            const git = (args: string[], cwd = repo) =>
+                execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+            git(['branch', 'existing']);
+            const gitExec = async (cwd: string, args: string[]) => {
+                if (args.join(' ') === 'rev-parse --short HEAD') throw new Error('post-add');
+                return { stdout: git(args, cwd), stderr: '' };
+            };
+            for (const branch of ['existing', 'fresh']) {
+                await expect(createManagedWorktree({ repoDir: repo, branch, launchId: branch, gitExec })).rejects.toThrow('post-add');
+                expect(git(['worktree', 'list', '--porcelain']).match(/^worktree /gm)).toHaveLength(1);
+            }
+            expect(git(['branch', '--list', 'existing', 'fresh'])).toBe('existing');
+        } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
     it('sanitizes slugs and rejects malformed branch names', () => {
         expect(sanitizeWorktreeSlug('Feat / Auth 123')).toBe('feat-auth-123');
         expect(sanitizeBranchName(undefined, 'auth')).toBe('lmc/wt/auth');

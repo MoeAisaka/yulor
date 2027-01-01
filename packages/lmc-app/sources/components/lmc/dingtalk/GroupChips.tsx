@@ -66,9 +66,11 @@ function IconButton({ testID, label, icon, disabled, onPress }: {
     );
 }
 
-function GroupChip({ id, name, testIDPrefix, disabled, onRemove, onRename }: {
+function GroupChip({ id, name, department, onDepartment, testIDPrefix, disabled, onRemove, onRename }: {
     id: string;
     name?: string;
+    department?: string;
+    onDepartment?: (department: string) => void;
     testIDPrefix: string;
     disabled: boolean;
     onRemove?: () => void;
@@ -78,7 +80,14 @@ function GroupChip({ id, name, testIDPrefix, disabled, onRemove, onRename }: {
     const input = useFieldInputStyle();
     const copy = groupNameCopy();
     const [draft, setDraft] = React.useState<string | null>(null);
+    const [deptDraft, setDeptDraft] = React.useState<string | null>(null);
     const editing = draft !== null;
+    const commitDept = () => {
+        if (deptDraft === null || disabled) return;
+        const next = deptDraft.trim();
+        setDeptDraft(null);
+        if (next !== (department ?? '')) onDepartment?.(next);
+    };
 
     const commit = () => {
         if (draft === null) return;
@@ -104,7 +113,27 @@ function GroupChip({ id, name, testIDPrefix, disabled, onRemove, onRename }: {
                 backgroundColor: tokens.cardElevatedBg,
             }}
         >
-            {editing ? (
+            {deptDraft !== null ? (
+                <View style={{ flexShrink: 1, gap: 4 }}>
+                    <Text style={{ ...uiSettingsFont.meta, color: tokens.theme.colors.textSecondary }}>{t('dingtalk.bot.groupDepartment')}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <TextInput
+                            testID={`${testIDPrefix}-group-dept-input-${id}`}
+                            accessibilityLabel={t('dingtalk.bot.groupDepartment')}
+                            value={deptDraft}
+                            onChangeText={setDeptDraft}
+                            onSubmitEditing={commitDept}
+                            autoFocus
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            maxLength={64}
+                            style={[input, { width: 160, flexShrink: 1 }]}
+                        />
+                        <IconButton testID={`${testIDPrefix}-group-dept-save-${id}`} label={t('common.save')} icon="checkmark" disabled={disabled} onPress={commitDept} />
+                        <IconButton testID={`${testIDPrefix}-group-dept-cancel-${id}`} label={t('common.cancel')} icon="arrow-undo" disabled={false} onPress={() => setDeptDraft(null)} />
+                    </View>
+                </View>
+            ) : editing ? (
                 <>
                     <TextInput
                         testID={`${testIDPrefix}-group-name-input-${id}`}
@@ -131,6 +160,9 @@ function GroupChip({ id, name, testIDPrefix, disabled, onRemove, onRename }: {
                             <Text numberOfLines={1} style={{ fontSize: 11, lineHeight: 14, color: tokens.theme.colors.textSecondary }}>{shortGroupId(id)}</Text>
                         ) : null}
                     </View>
+                    {onDepartment ? (
+                        <IconButton testID={`${testIDPrefix}-group-dept-${id}`} label={`${name ?? shortGroupId(id)} · ${t('dingtalk.bot.groupDepartment')} ${department ?? ''}`} icon={department ? 'business' : 'business-outline'} disabled={disabled} onPress={() => setDeptDraft(department ?? '')} />
+                    ) : null}
                     {onRename ? (
                         <IconButton testID={`${testIDPrefix}-group-rename-${id}`} label={copy.rename(name ?? shortGroupId(id))} icon="pencil" disabled={disabled} onPress={() => setDraft(name ?? '')} />
                     ) : null}
@@ -144,9 +176,11 @@ function GroupChip({ id, name, testIDPrefix, disabled, onRemove, onRename }: {
 }
 
 /** Allowed group chats, named where a name is known. Leave a handler out to make it read-only. */
-export function GroupChips({ ids, names, testIDPrefix, disabled = false, onRemove, onRename }: {
+export function GroupChips({ ids, names, departments, onDepartment, testIDPrefix, disabled = false, onRemove, onRename }: {
     ids: readonly string[];
     names?: Record<string, string>;
+    departments?: Record<string, string>;
+    onDepartment?: (id: string, department: string) => void;
     testIDPrefix: string;
     disabled?: boolean;
     onRemove?: (id: string) => void;
@@ -160,6 +194,8 @@ export function GroupChips({ ids, names, testIDPrefix, disabled = false, onRemov
                     key={id}
                     id={id}
                     name={names?.[id]}
+                    department={departments?.[id]}
+                    onDepartment={onDepartment && ((dept) => onDepartment(id, dept))}
                     testIDPrefix={testIDPrefix}
                     disabled={disabled}
                     onRemove={onRemove && (() => onRemove(id))}

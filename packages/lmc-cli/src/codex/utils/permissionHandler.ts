@@ -5,6 +5,7 @@
  * Extends BasePermissionHandler with Codex-specific configuration.
  */
 
+import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
 import type { AgentState, PermissionMode } from "@/api/types";
@@ -51,7 +52,7 @@ export class CodexPermissionHandler extends BasePermissionHandler {
         if (shouldAutoApproveCodexApproval(mode, false, hubGuarded)) this.approvePendingTools();
         if (!hubGuarded) for (const [id, pending] of this.pendingRequests) {
             void this.session.requestHubDecision?.(id, pending.toolName, pending.input).then(sent => {
-                if (sent) this.settlePending(id, pending, { decision: 'denied' });
+                if (sent || isBackgroundWorker(this.session.getMetadata?.()?.orchestration)) this.settlePending(id, pending, { decision: 'denied' });
             });
         }
     }
@@ -90,8 +91,10 @@ export class CodexPermissionHandler extends BasePermissionHandler {
         options?: { policyAutoApprove?: boolean; kind?: AttentionKind },
     ): Promise<PermissionResult> {
         const worker = this.session.getMetadata?.()?.orchestration;
-        if (worker?.role === 'worker' && worker.hub.autonomy === true
-            && this.session.requestHubDecision && await this.session.requestHubDecision(toolCallId, toolName, input)) return { decision: 'denied' };
+        if (isBackgroundWorker(worker) && (!this.shouldAutoApprove(toolName, toolCallId) || options?.kind === 'question')) {
+            await this.session.requestHubDecision?.(toolCallId, toolName, input);
+            return { decision: 'denied' };
+        }
         if (this.shouldAutoApprove(toolName, toolCallId)) {
             logger.debug(`${this.getLogPrefix()} Auto-approving tool ${toolName} (${toolCallId})`);
 

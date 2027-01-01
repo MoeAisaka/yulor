@@ -7,7 +7,7 @@
  *      answers `{ endpoint, ticket }`.
  *   2. Connect to `${endpoint}?ticket=...`. Frames are JSON `{ type, headers, data }`.
  *   3. SYSTEM/ping is echoed back, SYSTEM/disconnect means "reconnect now", and a CALLBACK on the
- *      robot topic is acknowledged at once, then handed to the application.
+ *      robot topic is journaled before ACK, then handed to the application.
  *
  * Safety rules:
  *   - Errors and status never carry the secret, the ticket or a frame's content: only a short kind.
@@ -15,6 +15,7 @@
  *   - `stop()` leaves no timer and no socket behind; nothing reconnects after it.
  */
 
+import { createDingtalkQueue, type DeliveryJournal } from './durableQueue';
 import { DINGTALK_API_BASE, type FetchLike } from './client';
 
 export const DINGTALK_STREAM_OPEN_URL = `${DINGTALK_API_BASE}/v1.0/gateway/connections/open`;
@@ -91,11 +92,14 @@ export function streamBackoffMs(attempt: number, random: () => number = Math.ran
 
 export function createDingtalkStreamClient(options: {
     credentials: { clientId: string; clientSecret: string };
+    /** Set by both production bridges. The owner, app and tenant isolate delivery identities. */
+    journalScope?: string | false;
+    journalDirectory?: string;
     fetch: FetchLike;
     /** Handler for one robot message (already acknowledged and de-duplicated). Its failure is contained. */
-    onChatbotMessage: (payload: Record<string, unknown>, context: { messageId: string }) => Promise<void> | void;
+    onChatbotMessage: (payload: Record<string, unknown>, context: { messageId: string; deliveryId?: string; journal?: DeliveryJournal }) => Promise<void> | void;
     /** Handler for one card button click (acknowledged and de-duplicated like a message). Absent: the topic is not subscribed. */
-    onCardCallback?: (payload: Record<string, unknown>, context: { messageId: string }) => Promise<void> | void;
+    onCardCallback?: (payload: Record<string, unknown>, context: { messageId: string; deliveryId?: string; journal?: DeliveryJournal }) => Promise<void> | void;
     createSocket?: (url: string) => StreamSocketLike;
     onStateChange?: (status: DingtalkStreamStatus) => void;
     timers?: StreamTimers;
@@ -110,6 +114,10 @@ export function createDingtalkStreamClient(options: {
     const now = options.now ?? Date.now;
     const random = options.random ?? Math.random;
     const log = options.log ?? (() => {});
+    type Delivery = { topic: string; messageId: string; payload: Record<string, unknown> | null };
+    const journal = options.journalScope !== false ? createDingtalkQueue<Delivery>('stream:' + (options.journalScope ?? options.credentials.clientId), {
+        directory: options.journalDirectory, now, log,
+    }) : null;
     const openTimeoutMs = options.openTimeoutMs ?? 10_000;
     const idleTimeoutMs = options.idleTimeoutMs ?? 5 * 60_000;
     const createSocket = options.createSocket ?? ((url: string) => {
@@ -249,16 +257,29 @@ export function createDingtalkStreamClient(options: {
                 ? headers.messageId
                 : null;
             if (!messageId) return;
-            // Acknowledge before any work, so a slow turn never makes DingTalk redeliver.
-            sendFrame(target, { code: 200, headers: { contentType: 'application/json', messageId }, message: 'OK', data: '{}' });
-            if (isDuplicate(messageId)) return;
-            publish({ lastMessageAt: now() });
+            const ack = () => sendFrame(target, { code: 200, headers: { contentType: 'application/json', messageId }, message: 'OK', data: '{}' });
             let payload: unknown = null;
             try {
                 payload = typeof frame.data === 'string' ? JSON.parse(frame.data) : frame.data;
             } catch {
                 payload = null;
             }
+            if (journal) {
+                try {
+                    const body = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
+                    const dispatch = journal.record(JSON.stringify([topic, messageId]), { topic, messageId, payload: body });
+                    ack();
+                    publish({ lastMessageAt: now() });
+                    void dispatch();
+                } catch {
+                    log('DingTalk callback not acknowledged: journal unavailable');
+                    scheduleReconnect('journal_unavailable');
+                }
+                return;
+            }
+            ack();
+            if (isDuplicate(messageId)) return;
+            publish({ lastMessageAt: now() });
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
             void (async () => {
                 try {
@@ -377,12 +398,20 @@ export function createDingtalkStreamClient(options: {
         start(): void {
             if (running) return;
             running = true;
+            journal?.start(async ({ topic, messageId, payload }, deliveryId, journal) => {
+                if (!payload) return true;
+                const handler = topic === DINGTALK_CARD_CALLBACK_TOPIC ? options.onCardCallback : options.onChatbotMessage;
+                if (!handler) return false;
+                await handler(payload, { messageId, deliveryId, journal });
+                return running;
+            });
             attempt = 0;
             void connect();
         },
         /** Leaves no timer and no socket; in-flight callbacks become no-ops. */
         stop(): void {
             running = false;
+            journal?.stop();
             generation += 1;
             clearTimers();
             dropSocket();

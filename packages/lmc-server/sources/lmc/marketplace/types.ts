@@ -1220,6 +1220,8 @@ export interface MarketplaceRuntimeBundle {
      * nothing extra.
      */
     groupSafeSharedMemorySpace?: string;
+    /** Mutually exclusive with company memory. Only a verified group binding can select a department. */
+    groupSafeTopDeptId?: string;
     /**
      * Present (and true) only on the bundle of a Reading Room Quick Ask session: trims heavy
      * engineering MCPs, coding skills/workflows, and host personal memory so replies start fast

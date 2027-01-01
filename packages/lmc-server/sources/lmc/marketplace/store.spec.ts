@@ -103,6 +103,21 @@ describe('marketplace runtime bundle: group-safe mode', () => {
         expect(marketplaceStore.getRevisions('acct_member', 'member', null, { groupSafeOnly: true })).toEqual(before);
     });
 
+    it('makes department and company memory mutually exclusive and fingerprints the selected audience', () => {
+        const bundle = (groupSafeTopDeptId?: string, groupSafeOnly = true) =>
+            marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly, groupSafeTopDeptId });
+        expect(bundle().groupSafeSharedMemorySpace).toBe('shared-all');
+        const dept = bundle('42');
+        expect(dept.groupSafeTopDeptId).toBe('42');
+        expect(dept.groupSafeSharedMemorySpace).toBeUndefined();
+        expect(dept.mcpRevision).not.toBe(bundle('77').mcpRevision);
+        expect(bundle('42', false).groupSafeTopDeptId).toBeUndefined();
+        for (const untrusted of ['1', '../other', '*']) {
+            expect(bundle(untrusted).groupSafeTopDeptId).toBeUndefined();
+            expect(bundle(untrusted).groupSafeSharedMemorySpace).toBeUndefined();
+        }
+    });
+
     it('names the shared read-only memory space on the group-safe bundle only, while admin policy allows memory', () => {
         const safe = marketplaceStore.resolveRuntimeBundle('acct_member', 'member', null, { groupSafeOnly: true });
         expect(safe.groupSafeSharedMemorySpace).toBe('shared-all');

@@ -24,6 +24,9 @@ describe('isolated specialist launch', () => {
             const a = specialistWorkspace(first, root, () => true);
             const b = specialistWorkspace(next, root, () => true);
             expect(a.projectDir).not.toBe(first.managedDirectory);
+            const child = specialistWorkspace({ ...runtime, specialistChildWorker: true,
+                specialistRunId: first.specialistRunId }, root, () => true);
+            expect(child.userRoot).not.toBe(a.userRoot);
             expect(a.userRoot).not.toBe(b.userRoot);
             expect(specialistWorkspace(first, root, () => true)).toEqual(a);
             writeFileSync(join(a.projectDir, 'private.txt'), 'a');
@@ -46,6 +49,7 @@ describe('isolated specialist launch', () => {
             await cleanupSpecialistWorkspace(first.specialistId, first.specialistRunId, root);
             await cleanupSpecialistWorkspace(first.specialistId, first.specialistRunId, root);
             expect(existsSync(a.userRoot)).toBe(false);
+            expect(existsSync(child.userRoot)).toBe(false);
             expect(existsSync(join(root, 'shared-profiles', specialistRunStorage(first)!.accountId))).toBe(false);
             expect(existsSync(b.projectDir)).toBe(true);
             expect(existsSync(first.managedDirectory)).toBe(true);

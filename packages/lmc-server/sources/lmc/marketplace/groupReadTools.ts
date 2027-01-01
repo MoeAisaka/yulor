@@ -202,6 +202,7 @@ const dingTalk = new Map<string, ReadonlySet<string>>([
 ]);
 
 const team = new Map<string, ReadonlySet<string>>([
+    ['xiaoliu-data-query', mysql], ['figma-corp-readonly', figmaRest], ['dataworks-lan', dataworks],
     ['3d66-mysql-data-query', mysql], ['dataworks-lan-readonly', dataworks], ['dataworks', new Set([...dataworks, ...dataworksApi])],
     ['aliyun-dataworks', dataworksApi], ['yunxiao', yunxiao], ['figma', figma], ['team-figma', figma],
     ['figma-console', figma], ['figjam', figjam], ['figma-bridge', bridge], ['yulor-figma-bridge', bridge],

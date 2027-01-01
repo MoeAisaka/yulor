@@ -1,3 +1,4 @@
+import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { specialistMemoryAccess } from './specialistMemoryAccess';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
@@ -971,6 +972,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       }
     }(session, approvalAttention) : null;
   const backend = new AgyBackend({
+    onWorkerPermissionDenied: async (id, tool) => session.requestHubDecision(id, tool, {}),
     onSpecialistPermissionRequest: approvals ? params => approvals.request(params) : undefined,
     conversationId: activeConversationId,
     cwd: process.cwd(),
@@ -1421,6 +1423,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     isBusy: () => turnActive || autonomousTurnActive,
     isGroupBot: marketplaceBundle?.groupSafeOnly === true,
     hasActiveScheduledTask: () => nativeSchedules.hasActiveSchedules(),
+    onWorkerBlocked: () => unreportedTurnGuard?.markExplicitReport(),
     onTaskDelivered: (task) => {
       workerFailures?.noteTaskDelivered(task);
       unreportedTurnGuard?.noteTaskDelivered(task);
@@ -1455,6 +1458,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const specialistUnreportedGuard: SpecialistUnreportedTurnGuard | null = specialistBirth && !specialistBirth.specialistChildWorker
     ? createSpecialistUnreportedTurnGuard({
       runId: specialistBirth.runId,
+      metadata: () => session.getMetadata(),
       sessionId: session.sessionId,
       serverUrl: configuration.serverUrl,
       getAuthToken: () => (typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token),
@@ -1593,7 +1597,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (intent === 'interrupt') {
       messageQueue.unshift(parts.text, mode, files, queueOpts);
       if (turnActive || autonomousTurnActive) await handleAbort();
-    } else if (isMissionMsg) {
+    } else if (isMissionMsg || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(parts.text))) {
       messageQueue.pushIsolated(parts.text, mode, files, queueOpts);
     } else {
       messageQueue.push(parts.text, mode, files, queueOpts);
@@ -1630,6 +1634,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     logger.debug(`[agy] ${kind}:`, err);
     if (fatalCrashLogged) return;
     fatalCrashLogged = true;
+    void workerFailures?.onFailure('Antigravity worker crashed', true);
     process.exitCode = 1;
     archiveRequested = false;
     shouldExit = true;
@@ -1807,6 +1812,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       contextUsage.startTurn();
       log(`Incoming prompt: ${batch.message.slice(0, 200)}`);
       workerFailures?.observeTurnPrompt(batch.message);
+      agentMail.observeTurnPrompt(batch.message);
       unreportedTurnGuard?.observeTurnPrompt(batch.message);
       specialistUnreportedGuard?.onTurnStarted();
       sendEnvelopes(sessionManager.startTurn());
@@ -2001,6 +2007,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       scheduleIdleAcpHibernate();
     }
   } catch (error) {
+    if (!ownershipLost && !refreshHandoff) await workerFailures?.onFailure('Antigravity worker crashed', true);
     if (process.env.HAPPY_REFRESH_RECEIVE_SEQ !== undefined) {
       const report = await reportSessionRefreshFailure(error, updater => session.updateMetadata(updater));
       if (report !== 'reported') logger.debug(`[agy] Session refresh failure reporting ${report}; continuing cleanup`);

@@ -35,6 +35,12 @@ export async function specialistWorkspacePolicy(
         // enabled, exclusive admin owner may reuse host-native Claude login.
         return { isolated: false, managedDirectory: undefined, adminExclusive: role === 'admin' };
     }
+    // Leads and their children always use run storage when isolated, including
+    // owner-only schedules on another admin's device. A child loses the live
+    // delegation flag, so consult the parent snapshot as well.
+    if (role === 'admin' && (run?.executionSnapshot?.inheritMember || run?.executionSnapshot?.allowChildWorkers || spec.execution.allowChildWorkers)) {
+        return { isolated: true, adminExclusive: false, managedDirectory: undefined };
+    }
     if (role === 'admin') {
         // Only keep a preconfigured, dedicated per-specialist directory. Never reuse a repo root.
         const managedDirectory = SPECIALIST_SLUG_RE.test(spec.slug)

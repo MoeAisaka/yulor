@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -193,7 +194,19 @@ async function resolveMainRepoRoot(cwd: string, gitExec: GitExecFn): Promise<{ t
     return { topLevel, mainRoot, isLinkedWorktree };
 }
 
+/** Roll back only resources from this launch. Never delete a pre-existing
+ * branch or remove a branch if the worktree is still in use. */
+export async function rollbackManagedWorktree(
+    wt: Pick<CreateWorktreeResult, 'repoRoot' | 'worktreePath' | 'branch' | 'branchCreated'>,
+    gitExec: GitExecFn = defaultGitExec,
+): Promise<void> {
+    await gitExec(wt.repoRoot, ['worktree', 'remove', '--force', wt.worktreePath], 30_000);
+    if (wt.branchCreated) await gitExec(wt.repoRoot, ['branch', '-d', wt.branch], 15_000);
+}
+
 export async function createManagedWorktree(opts: {
+    /** Separate launches with the same display name, even after slug truncation. */
+    launchId?: string;
     repoDir: string;
     name?: string;
     branch?: string;
@@ -210,7 +223,10 @@ export async function createManagedWorktree(opts: {
     if (opts.confinedRoot && !isInsideRoot(mainRoot, opts.confinedRoot)) {
         throw new Error('Resolved Git repository root is outside the confined member workspace.');
     }
-    const slug = sanitizeWorktreeSlug(opts.name, 'task');
+    const name = sanitizeWorktreeSlug(opts.name, 'task');
+    const slug = opts.launchId
+        ? name + '-' + createHash('sha256').update(opts.launchId).digest('hex').slice(0, 16)
+        : name;
     const branch = sanitizeBranchName(opts.branch, slug);
     const baseRef = opts.baseRef?.trim() || 'HEAD';
     const rootDir = managedWorktreesRootFor(mainRoot, opts.confinedRoot);
@@ -221,7 +237,7 @@ export async function createManagedWorktree(opts: {
 
     let candidate = join(rootDir, slug);
     if (existsSync(candidate)) {
-        candidate = join(rootDir, `${slug}-${Date.now().toString(36).slice(-4)}`);
+        candidate = join(rootDir, `${slug}-${randomUUID().slice(0, 12)}`);
     }
 
     // Check if branch already exists; if so attach it, otherwise create -b from baseRef.
@@ -233,33 +249,41 @@ export async function createManagedWorktree(opts: {
         branchExists = false;
     }
 
+    if (branchExists && opts.launchId && !opts.branch?.trim()) throw new Error('This launch already owns a branch.');
     if (branchExists) {
         await gitExec(mainRoot, ['worktree', 'add', candidate, branch]);
     } else {
         await gitExec(mainRoot, ['worktree', 'add', '-b', branch, candidate, baseRef]);
     }
 
-    const { stdout: headRaw } = await gitExec(candidate, ['rev-parse', '--short', 'HEAD']);
-    const setup = opts.skipSetup
-        ? undefined
-        : (await runWorktreeSetup({
-            mainRoot,
+    try {
+        const { stdout: headRaw } = await gitExec(candidate, ['rev-parse', '--short', 'HEAD']);
+        const setup = opts.skipSetup
+            ? undefined
+            : (await runWorktreeSetup({
+                mainRoot,
+                worktreePath: candidate,
+                branch,
+                name: slug,
+                confinedRoot: opts.confinedRoot,
+            })) ?? undefined;
+        if (opts.launchId && setup?.ok === false) throw new Error('Worker worktree setup failed.');
+
+        return {
+            ok: true,
+            repoRoot: mainRoot,
             worktreePath: candidate,
             branch,
-            name: slug,
-            confinedRoot: opts.confinedRoot,
-        })) ?? undefined;
-
-    return {
-        ok: true,
-        repoRoot: mainRoot,
-        worktreePath: candidate,
-        branch,
-        branchCreated: !branchExists,
-        baseRef,
-        headSha: headRaw.trim(),
-        ...(setup ? { setup } : {}),
-    };
+            branchCreated: !branchExists,
+            baseRef,
+            headSha: headRaw.trim(),
+            ...(setup ? { setup } : {}),
+        };
+    } catch (error) {
+        await rollbackManagedWorktree({ repoRoot: mainRoot, worktreePath: candidate, branch, branchCreated: !branchExists }, gitExec)
+            .catch(() => { throw new Error('Worktree setup and rollback failed. Inspect the launch branch before retrying.'); });
+        throw error;
+    }
 }
 
 export async function getSessionWorktreeStatus(cwd: string, gitExec: GitExecFn = defaultGitExec): Promise<{

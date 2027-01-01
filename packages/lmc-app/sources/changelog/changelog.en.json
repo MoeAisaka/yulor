@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.236 — DingTalk recovery, file delivery and specialist routing",
+  "latestTitle": "Yulor 2.10.237 — Worker recovery, specialist follow-ups and DingTalk delivery",
   "entries": [
+    {
+      "title": "Yulor 2.10.237 — Worker recovery, specialist follow-ups and DingTalk delivery",
+      "summary": "2027-01-01 · Authorized specialists can assign two direct workers. Follow-up orders can resume a previous session. DingTalk retries interrupted deliveries.",
+      "markdown": "- **Workers** Leads wait for pending work and reviews before closing. Each worktree has a unique branch. Disconnected workers release their slots after verification and revocation.\n- **Shared specialists** Administrators can grant public and department specialists up to two direct workers on their assigned cluster machine.\n- **Follow-ups** Pass `reuse_run_id` to request your own previous session. Each order has its own record. Unavailable sessions and changed settings start a fresh session.\n- **DingTalk** Adds approval routing, personal group attachments, department access checks, durable intake and receipt retries.\n- **Group tools** Fixed MCP initialization and read-only discovery for affected clients.\n- **DingTalk replies** Cards show the error message directly. If a direct or group session expires before any answer, tool use or file publication, the bot retries once in a new session on the same card. After a restart, the bot asks you to check interrupted results instead of repeating a delivered command."
+    },
     {
       "title": "Yulor 2.10.236 — DingTalk recovery, file delivery and specialist routing",
       "summary": "2027-01-01 · DingTalk bots can recover missing sessions and deliver reports and code as ZIP files. Hubs send matching requests to on-duty specialists first.",

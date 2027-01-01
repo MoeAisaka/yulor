@@ -1,3 +1,4 @@
+import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
 import { isLargeFileEvent, receiveLargeFileEvent } from '@/modules/common/largeFileEvent';
@@ -976,6 +977,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     }, undefined, {
         isBusy: () => Boolean(currentSession?.thinking),
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
+        onWorkerBlocked: () => unreportedTurnGuard?.markExplicitReport(),
         onTaskDelivered: (task) => {
             failures?.noteTaskDelivered(task);
             unreportedTurnGuard?.noteTaskDelivered(task);
@@ -1602,7 +1604,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         const isMissionMsg = message.meta?.missionDispatch === true || isMissionDispatchedPrompt(message.content.text);
         const routineCoalesceKey = deriveRoutineCoalesceKey(message.meta, message.content.text);
         const queueOpts = { key: queueKey, ...(routineCoalesceKey ? { coalesceKey: routineCoalesceKey } : {}) };
-        if (isMissionMsg) {
+        if (isMissionMsg || (session.getMetadata()?.orchestration?.role === 'worker' && extractTaskTargetFromPrompt(message.content.text))) {
             messageQueue.pushIsolated(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
         } else {
             messageQueue.push(message.content.text, currentEnhancedMode(), attachmentsForThisMessage, queueOpts);
@@ -1722,15 +1724,19 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     process.on('SIGTERM', () => { void cleanup({ archive: false }); });
     process.on('SIGINT', () => { void cleanup({ archive: false }); });
 
+    const reportCrash = async () => {
+        if (!ownershipLost && !refreshHandoff) await failures?.onFailure('Claude worker crashed', true);
+        await cleanup();
+    };
     // A crash ends the connection, not the user's intent to keep the session.
     process.on('uncaughtException', (error) => {
         logger.debug('[START] Uncaught exception:', error);
-        void cleanup();
+        void reportCrash();
     });
 
     process.on('unhandledRejection', (reason) => {
         logger.debug('[START] Unhandled rejection:', reason);
-        void cleanup();
+        void reportCrash();
     });
 
     // Browser-side "Archive" button routes through this RPC and DOES
@@ -1842,6 +1848,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 missionTurnStartedAt = Date.now();
                 missionTurnTokens = 0;
                 failures?.observeTurnPrompt(promptText);
+                agentMail.observeTurnPrompt(promptText);
                 unreportedTurnGuard?.observeTurnPrompt(promptText);
             };
             sessionInstance.onTurnFailure = (detail) => {
@@ -1931,7 +1938,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         missionRuntime: liveMissionRuntime,
         dynamicMission,
         onRefreshHandoff: () => { refreshHandoff = true; },
+    }).catch(async error => {
+        if (!ownershipLost && !refreshHandoff) await failures?.onFailure('Claude worker crashed', true);
+        throw error;
     });
+    if (exitCode && !ownershipLost && !refreshHandoff) await failures?.onFailure('Claude exited unexpectedly', true);
 
     // Cleanup session resources (intervals, callbacks) - prevents memory leak
     // Note: currentSession is set by onSessionReady callback during loop()

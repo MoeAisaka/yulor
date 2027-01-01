@@ -122,9 +122,25 @@ const resultFields = new Set([
     'chart_type', 'x_field', 'y_field', 'series_field', 'charts', 'page_title', 'file_name', 'sheet_name',
 ]);
 
+const metadata = z.record(z.string(), z.unknown());
+// The existing bounded walk below validates every nested flag on the original input.
+const capability = z.union([z.boolean(), metadata]).optional();
+const initialize = z.object({
+    protocolVersion: z.string().min(1).max(64),
+    capabilities: z.object({
+        roots: capability, sampling: capability, experimental: capability, extensions: capability,
+        tasks: capability, logging: capability, completions: capability,
+        resources: capability, prompts: capability, tools: capability,
+        elicitation: z.union([z.boolean(), z.object({ form: capability, url: z.object({}).strict().optional() }).strict()]).optional(),
+    }).strict(),
+    clientInfo: z.object({ name: z.string().min(1), version: z.string() }).passthrough(),
+    extensions: metadata.optional(), _meta: metadata.optional(),
+}).strict();
+const discovery = z.object({ cursor: z.string().optional(), _meta: metadata.optional() }).strict();
 const rpc = z.object({
     jsonrpc: z.literal('2.0'), id: z.union([z.string().max(128), z.number()]).optional(),
-    method: z.enum(['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping']),
+    method: z.enum(['initialize', 'notifications/initialized', 'tools/list', 'tools/call', 'ping',
+        'resources/list', 'resources/templates/list', 'prompts/list']),
     params: z.record(z.string(), z.unknown()).optional(),
 }).strict();
 const call = z.object({ name: z.string().max(128), arguments: z.record(z.string(), z.unknown()).optional(),
@@ -134,6 +150,17 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
     if (!hasGroupReadCatalog(serverName)) return false;
     const parsed = rpc.safeParse(body);
     if (!parsed.success) return false;
+    // Only the exact, empty capability marker is exempt from URL validation.
+    // Inspect raw fields below as well, including fields discarded by schema parsing.
+    const params = (body as { params?: z.infer<typeof initialize> }).params;
+    let capabilities: object | undefined;
+    let urlMarker: object | undefined;
+    if (parsed.data.method === 'initialize') {
+        if (!initialize.safeParse(params).success) return false;
+        capabilities = params?.capabilities;
+        const elicitation = params?.capabilities.elicitation;
+        if (typeof elicitation === 'object') urlMarker = elicitation.url;
+    } else if (parsed.data.method !== 'tools/call' && !discovery.safeParse(params ?? {}).success) return false;
     let sqlQueries = false;
     if (parsed.data.method === 'tools/call') {
         const tool = call.safeParse(parsed.data.params);
@@ -153,13 +180,14 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
     let remaining = 1024;
     let urlBudget = 32;
     const checkUrl = (url: string) => serverName !== 'nowledge-mem' && --urlBudget >= 0 && externalUrl(url, hosts);
-    const safe = (value: unknown, depth: number, key = ''): boolean => {
+    const safe = (value: unknown, depth: number, key = '', inCapabilities = false): boolean => {
         if (depth > 12 || --remaining < 0 || key.length > 1024) return false;
         const field = normalizeField(key);
+        if (inCapabilities && typeof value !== 'boolean' && (!value || typeof value !== 'object' || Array.isArray(value))) return false;
         if (credentialField.test(field)) return false;
         if (operationKey(key, field)) return typeof value === 'string' && readActions.has(value);
         if (field.endsWith('urls') && (!Array.isArray(value) || value.length > 8)) return false;
-        if (field.endsWith('url') && typeof value !== 'string') return false;
+        if (field.endsWith('url') && typeof value !== 'string') return urlMarker !== undefined && value === urlMarker;
         const sqlField = declaresSql(field)
             || (sqlQueries && ['q', 'query', 'queries'].includes(field));
         if (sqlField && typeof value !== 'string' && !(Array.isArray(value) && /(?:statements|queries|sqls)$/.test(field))) return false;
@@ -181,7 +209,7 @@ export function groupBusinessRead(serverName: string, body: unknown, hosts = new
         if (!value || typeof value !== 'object') return true;
         const fields = Object.keys(value);
         return fields.length <= remaining && fields.every(key =>
-            safe((value as Record<string, unknown>)[key], depth + 1, key));
+            safe((value as Record<string, unknown>)[key], depth + 1, key, inCapabilities || value === capabilities));
     };
     // Inspect the actual forwarded object, including metadata on non-call RPCs.
     return safe(parsed.data.id, 0) && safe((body as { params?: unknown }).params, 0);

@@ -99,13 +99,27 @@ export function mailIdempotencyKey(from: string, to: string, text: string): stri
 
 export class AgentMailClient {
     private key: Uint8Array | null = null;
-    private keyFailedAt = 0;
+    private keyFailedAt = Number.NEGATIVE_INFINITY;
     private authRetryDelayMs = 30_000;
-    private channelDisabled = false;
+    private forbiddenCount = 0;
     private mailProtocol = 1;
     private protocolCheckedAt = 0;
 
-    constructor(private readonly token: string, private readonly sessionId: string) { }
+    constructor(private readonly token: string, private readonly sessionId: string,
+        private readonly onWarning?: (reason: 'forbidden' | 'receipt') => void) { }
+
+    // Only channel-wide operations can establish that access was revoked.
+    // POST /mail also checks the individual recipient, and POST /mail/ack
+    // checks ownership of every id. Either can return 403 on a healthy channel.
+    private channelForbidden(error: unknown) {
+        if (extractHttpStatus(error) !== 403) return false;
+        this.key = null;
+        this.keyFailedAt = Date.now();
+        this.authRetryDelayMs = Math.min(300_000, 10_000 * 2 ** Math.min(this.forbiddenCount++, 5));
+        logger.debug('[agent-mail] HTTP 403. Rechecking channel access after backoff.');
+        this.onWarning?.('forbidden');
+        return true;
+    }
 
     private headers() {
         return { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' };
@@ -117,7 +131,6 @@ export class AgentMailClient {
      * failure is not retried in a tight loop.
      */
     private async channelKey(): Promise<Uint8Array | null> {
-        if (this.channelDisabled) return null;
         if (this.key) {
             // A center can be upgraded under a long-lived session. Learn a newer
             // protocol without a restart; never step down inside one process.
@@ -126,7 +139,7 @@ export class AgentMailClient {
                 try {
                     const response = await axios.get<{ mailProtocol?: number }>(`${configuration.serverUrl}/v1/lmc/agent/channel-key`, { headers: this.headers(), timeout: 15_000 });
                     this.mailProtocol = Math.max(this.mailProtocol, response.data.mailProtocol ?? 1);
-                } catch { /* Keep the protocol already negotiated. */ }
+                } catch (error) { this.channelForbidden(error); }
             }
             return this.key;
         }
@@ -137,17 +150,13 @@ export class AgentMailClient {
                 { headers: this.headers(), timeout: 15_000 },
             );
             this.key = decodeBase64(response.data.key);
-            this.mailProtocol = response.data.mailProtocol ?? 1;
+            this.mailProtocol = Math.max(this.mailProtocol, response.data.mailProtocol ?? 1);
             this.protocolCheckedAt = Date.now();
             this.authRetryDelayMs = 30_000;
             return this.key;
         } catch (error) {
             const status = extractHttpStatus(error);
-            if (status === 403) {
-                this.channelDisabled = true;
-                logger.debug(`[agent-mail] Channel key forbidden for this credential (${describeAgentMailError(error)}); disabling agent-mail polling`);
-                return null;
-            }
+            if (this.channelForbidden(error)) return null;
             if (status === 401) {
                 this.keyFailedAt = Date.now();
                 this.authRetryDelayMs = Math.min(300_000, this.authRetryDelayMs * 2);
@@ -162,17 +171,19 @@ export class AgentMailClient {
     }
 
     /** Publishes what the other agents will see when they list sessions. */
-    async publish(descriptor: AgentDescriptor): Promise<void> {
+    async publish(descriptor: AgentDescriptor): Promise<boolean> {
         const key = await this.channelKey();
-        if (!key) return;
+        if (!key) return false;
         try {
             await axios.put(
                 `${configuration.serverUrl}/v1/lmc/agent/directory`,
                 { sessionId: this.sessionId, body: encodeBase64(encryptWithDataKey(descriptor, key)) },
                 { headers: this.headers(), timeout: 15_000 },
             );
+            return true;
         } catch (error) {
-            logger.debug(`[agent-mail] Could not publish the directory entry (${describeAgentMailError(error)})`);
+            if (!this.channelForbidden(error)) logger.debug('[agent-mail] Directory entry not confirmed. Will retry.');
+            return false;
         }
     }
 
@@ -180,12 +191,12 @@ export class AgentMailClient {
      * Live sessions only, unless `includeInactive` also asks for ended and archived ones.
      * Returns `{ ok: false }` when the directory could not be fetched so privacy gates can fail closed.
      */
-    async listChecked(options: { includeInactive?: boolean } = {}): Promise<{ ok: true; entries: DirectoryEntry[] } | { ok: false }> {
+    async listChecked(options: { includeInactive?: boolean } = {}): Promise<{ ok: true; entries: DirectoryEntry[]; retiredSessionIds?: string[] } | { ok: false }> {
         const includeInactive = options.includeInactive === true;
         const key = await this.channelKey();
         if (!key) return { ok: false };
         try {
-            const response = await axios.get<{ entries: { sessionId: string; body: string; updatedAt: string; active?: boolean }[] }>(
+            const response = await axios.get<{ retiredSessionIds?: string[]; entries: { sessionId: string; body: string; updatedAt: string; active?: boolean }[] }>(
                 `${configuration.serverUrl}/v1/lmc/agent/directory${includeInactive ? '?includeInactive=1' : ''}`,
                 { headers: this.headers(), timeout: 15_000 },
             );
@@ -198,9 +209,10 @@ export class AgentMailClient {
                 // error worth failing the call for; it is simply not listed.
                 return descriptor ? [{ sessionId: entry.sessionId, descriptor, updatedAt: entry.updatedAt, active }] : [];
             });
-            return { ok: true, entries };
+            return { ok: true, entries, ...(includeInactive && Array.isArray(response.data.retiredSessionIds)
+                ? { retiredSessionIds: response.data.retiredSessionIds } : {}) };
         } catch (error) {
-            logger.debug(`[agent-mail] Could not read the directory (${describeAgentMailError(error)})`);
+            if (!this.channelForbidden(error)) logger.debug(`[agent-mail] Could not read the directory (${describeAgentMailError(error)})`);
             return { ok: false };
         }
     }
@@ -243,11 +255,15 @@ export class AgentMailClient {
                 },
                 { headers: this.headers(), timeout: 15_000 },
             );
+            if (typeof response.data?.id !== 'string' || !response.data.id.trim()) {
+                this.onWarning?.('receipt');
+                return { ok: false, error: 'Message delivery receipt was invalid.' };
+            }
             return { ok: true, id: response.data.id, duplicate: response.data.duplicate === true };
         } catch (error) {
             const message = axios.isAxiosError(error) && error.response?.data?.error
                 ? String(error.response.data.error)
-                : 'Could not deliver the message';
+                : extractHttpStatus(error) === 403 ? 'Message delivery refused for this recipient (HTTP 403)' : 'Could not deliver the message';
             return { ok: false, error: message };
         }
     }
@@ -258,7 +274,7 @@ export class AgentMailClient {
     }
 
     /** v3 leaves rows pending until the recipient has persisted its effects. */
-    async receive(): Promise<AgentMailMessage[]> {
+    async receive(onConfirmedEmpty?: () => void): Promise<AgentMailMessage[]> {
         const key = await this.channelKey();
         if (!key) return [];
         try {
@@ -269,7 +285,11 @@ export class AgentMailClient {
                     ...(this.mailProtocol >= AGENT_MAIL_RECEIPT_PROTOCOL ? { mailProtocol: AGENT_MAIL_RECEIPT_PROTOCOL } : {}),
                 }, timeout: 15_000 },
             );
-            if (response.data.mail.length === 0) return [];
+            this.forbiddenCount = 0;
+            if (Array.isArray(response.data.mail) && response.data.mail.length === 0) {
+                onConfirmedEmpty?.();
+                return [];
+            }
             const directory = new Map((await this.list()).map((entry) => [entry.sessionId, entry.descriptor]));
             return response.data.mail.flatMap((mail) => {
                 const body = decryptWithDataKey(decodeBase64(mail.body), key) as { text?: string; kind?: string; routineTitle?: string; routineId?: string } | null;
@@ -294,7 +314,7 @@ export class AgentMailClient {
                 }];
             });
         } catch (error) {
-            logger.debug(`[agent-mail] Could not read mail (${describeAgentMailError(error)})`);
+            if (!this.channelForbidden(error)) logger.debug(`[agent-mail] Could not read mail (${describeAgentMailError(error)})`);
             return [];
         }
     }
@@ -308,8 +328,12 @@ export class AgentMailClient {
                 { sessionId: this.sessionId, ids },
                 { headers: this.headers(), timeout: 15_000 },
             );
-            return Array.isArray(response.data.acknowledged) && ids.every(id => response.data.acknowledged.includes(id));
-        } catch {
+            const received = response.data?.acknowledged;
+            const confirmed = Array.isArray(received) && received.length === ids.length && ids.every(id => received.includes(id));
+            if (!confirmed) this.onWarning?.('receipt');
+            return confirmed;
+        } catch (error) {
+            this.onWarning?.('receipt');
             logger.debug('[agent-mail] Acknowledgement unavailable; keep the persisted receipt for the next poll');
             return false;
         }

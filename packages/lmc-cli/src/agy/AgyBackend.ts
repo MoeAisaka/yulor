@@ -167,6 +167,7 @@ export interface AgyBackendOptions {
   /** Optional dynamic per-turn mission gate predicate (for In-Chat Autopilot on normal Hub sessions). */
   isMissionGated?: () => boolean;
   /** Unified mission gate evaluator invoked on ACP `request_permission` when `missionGated` is true. */
+  onWorkerPermissionDenied?: (id: string, tool: string) => Promise<unknown>;
   onSpecialistPermissionRequest?: (params: Record<string, any>) => Promise<boolean>;
   onMissionPermissionRequest?: (params: Record<string, any>) => Promise<boolean> | boolean;
   /** Server-attested team MCP servers approved without a prompt (group-chat sessions only). */
@@ -394,6 +395,7 @@ export class AgyBackend implements AgentBackend {
             confirmReadOnlyNmemRoute: opts.confirmReadOnlyNmemRoute,
             missionGated: opts.missionGated,
             isMissionGated: opts.isMissionGated,
+            onWorkerPermissionDenied: opts.onWorkerPermissionDenied,
             onSpecialistPermissionRequest: opts.onSpecialistPermissionRequest,
             onMissionPermissionRequest: opts.onMissionPermissionRequest,
             specialistPermissionMode: opts.specialistPermissionMode,

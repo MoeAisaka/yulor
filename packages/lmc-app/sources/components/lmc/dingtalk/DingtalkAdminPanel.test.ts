@@ -166,6 +166,14 @@ describe('collapsed replies and group names', () => {
         expect(api.dingtalkConfigPut).toHaveBeenLastCalledWith({ botAllowedGroupNames: { [OTHER]: 'Ops' } });
     });
 
+    it('edits a single verified group department and keeps other bindings', async () => {
+        const tree = await mountOn({ botAllowGroup: true, botAllowedGroups: [OTHER, GROUP], botGroupDepartments: { [OTHER]: '33' } });
+        await press(tree, `dingtalk-bot-group-dept-${GROUP}`);
+        await act(async () => { byId(tree, `dingtalk-bot-group-dept-input-${GROUP}`)[0].props.onChangeText(' 42 '); });
+        await press(tree, `dingtalk-bot-group-dept-save-${GROUP}`);
+        expect(api.dingtalkConfigPut).toHaveBeenLastCalledWith({ botGroupDepartments: { [OTHER]: '33', [GROUP]: '42' } });
+    });
+
     it('neither offers nor sends group names to a server without them', async () => {
         const tree = await mountOn({ botAllowGroup: true, botAllowedGroups: [OTHER] });
         expect(byId(tree, `dingtalk-bot-group-rename-${OTHER}`)).toHaveLength(0);

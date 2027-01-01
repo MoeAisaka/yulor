@@ -180,7 +180,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
     const cluster = machine?.ownership === 'cluster';
     /** A member's own computer serves only them, and a shared host only reads for them. */
     const tierClosed = (tier: SpecialistShareTier) => member && ((tier !== 'exclusive' && personal) || (tier === 'department' && !options?.ownDepartment));
-    const lead = !member && mayLeadWorkers(form, accountId, stored);
+    const lead = !member && (form.shareTier === 'exclusive' || !personal) && mayLeadWorkers(form, accountId, stored);
     const tierHint = form.shareTier === 'exclusive' ? (member && personal ? t('lmc.specialists.needPersonalExclusive') : t('lmc.specialists.tierExclusiveHint'))
         : form.shareTier === 'department' ? t('lmc.specialists.tierDepartmentHint')
             : member ? t('lmc.specialists.tierPublicReviewHint') : t('lmc.specialists.tierPublicHint');
@@ -197,7 +197,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
         try {
             const { specialist, webhookSecret } = member
                 ? { ...(await saveMemberSpecialist(stored?.id ?? null, stored ? memberPatchFrom(form, stored, machines) : memberInputFrom(form, null, machines))), webhookSecret: undefined }
-                : await saveSpecialist(stored?.id ?? null, inputFrom(form, stored, accountId));
+                : await saveSpecialist(stored?.id ?? null, inputFrom(lead ? form : { ...form, allowChildWorkers: false }, stored, accountId));
             const submitted = awaitsPublishReview(specialist) && !(stored && awaitsPublishReview(stored));
             showToast(submitted ? t('lmc.specialists.submittedForReview', { name: specialist.name }) : stored ? t('lmc.specialists.saved') : t('lmc.specialists.created', { name: specialist.name }), 'success');
             if (!webhookSecret) { onClose?.(); return; }

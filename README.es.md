@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.236` · `Agent 1.2.376`** — Los bots de DingTalk pueden recuperar sesiones perdidas de forma segura y enviar informes y código en archivos ZIP. El centro asigna cada tarea primero a un especialista de guardia con el perfil adecuado.
+> **`v2.10.237` · `Agent 1.2.377`** — Los especialistas autorizados pueden asignar dos trabajadores directos y retomar sesiones en encargos posteriores. DingTalk reintenta las entregas interrumpidas.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { db } from '@/storage/db';
 import { createSessionDisconnectGraceTracker } from '@/app/presence/sessionDisconnectGrace';
-import { cleanupChildWorkers, cleanupMemberRunWorkspace, retireChildWorker, stopSpecialistSession } from '../specialists/workerCleanup';
+import { specialistStore } from '../specialists/store';
+import { reconcileChildSlots, guardChildCompletion, childReviewState, pendingChildReview, cleanupChildWorkers, cleanupMemberRunWorkspace, retireChildWorker, stopSpecialistSession } from '../specialists/workerCleanup';
 import { childSlots, reserveChildSlot } from '../specialists/leadPolicy';
 import * as execution from './execution';
 import { decryptResourceJson, encryptResourceJson } from './resourceCrypto';
@@ -461,6 +462,77 @@ describe('specialist worker retirement', () => {
         const revoke = vi.spyOn(lmcAuth, 'revokeSpecialistSessionTokens').mockResolvedValue(1);
         return { child, occupied, update, revoke };
     }
+
+    it('blocks automatic completion for launches, running tasks and unreviewed reports including evicted board rows', () => {
+        expect(pendingChildReview(null, [])).toBe(true);
+        expect(pendingChildReview({}, ['pending'])).toBe(true);
+        expect(childReviewState({}, ['expired'], [])).toBe('ready');
+        expect(childReviewState({ orchestration: { workers: [{ sessionId: 'unused' }] } }, ['unused'])).toBe('ready');
+        const dispatched = { delegationLedger: { a: { state: 'dispatched', worker: 'w' } } };
+        expect(childReviewState(dispatched, ['w'])).toBe('working');
+        expect(childReviewState(dispatched, [])).toBe('unreviewed');
+        expect(childReviewState({ orchestration: { board: [{ state: 'done', counterpart: 'w' }] } }, ['w'])).toBe('unreviewed');
+        for (const state of ['dispatched', 'blocked', 'done', 'accepted', 'rejected']) {
+            const open = !['accepted', 'rejected'].includes(state);
+            expect(pendingChildReview({ delegationLedger: { a: { state, worker: 'child' } } }, [])).toBe(open);
+            expect(pendingChildReview({ orchestration: { board: [{ state, counterpart: 'child' }] } }, ['child'])).toBe(open);
+        }
+    });
+
+    it('rechecks the finished turn and live slots before settling a deferred lead', async () => {
+        const key = new Uint8Array(32);
+        const board = [{ counterpart: 'child', state: 'dispatched' }];
+        let children = [{ id: 'child', createdAt: new Date() }];
+        let seq = 10;
+        const tx = {
+            $queryRaw: async () => [{ id: 1 }],
+            session: {
+                findUnique: async () => ({ accountId: 'svc', dataEncryptionKey: key,
+                    metadata: encryptResourceJson(key, { orchestration: { board } }) }),
+                findMany: async () => children,
+            },
+            sessionMessage: { findFirst: async () => ({ seq }) },
+        };
+        vi.spyOn(db, '$transaction').mockImplementation((async (fn: any) => fn(tx)) as any);
+        vi.spyOn(lmcAuth, 'withResourceKey').mockImplementation((async (_tx: unknown, _opts: unknown, fn: any) => fn(key)) as any);
+        const finish = vi.fn(() => 'completed');
+        const onWorking = vi.fn();
+        const failUnreviewed = vi.fn(() => 'failed');
+        const check = () => guardChildCompletion('parent', finish, { sequence: 10, onWorking, failUnreviewed });
+        expect(await check()).toBeNull();
+        expect(onWorking).toHaveBeenCalledOnce();
+        expect(failUnreviewed).not.toHaveBeenCalled();
+        children = [];
+        expect(await guardChildCompletion('parent', finish)).toBeNull();
+        expect(await check()).toBe('failed');
+        expect(finish).not.toHaveBeenCalled();
+        board[0].state = 'accepted';
+        seq = 11;
+        expect(await check()).toBeNull();
+        expect(finish).not.toHaveBeenCalled();
+        seq = 10;
+        expect(await check()).toBe('completed');
+        expect(finish).toHaveBeenCalledOnce();
+    });
+
+    it('replays stale slot cleanup after uncertain presence and failed revocation', async () => {
+        const { child, revoke, update } = occupiedSlots();
+        vi.spyOn(db.session, 'findMany').mockResolvedValue([{ ...child, lastActiveAt: new Date(0) }] as any);
+        vi.spyOn(db.session, 'findUnique').mockResolvedValue({ tag: 'specialist:sr_1234567890', accountId: 'svc' } as any);
+        vi.spyOn(specialistStore, 'getRun').mockReturnValue(null);
+        vi.spyOn(db.lmcLogin, 'findMany').mockResolvedValue([]);
+        const probe = vi.spyOn(execution, 'hasLiveWorkerRunner').mockRejectedValueOnce(new Error('unknown'))
+            .mockResolvedValueOnce(true).mockResolvedValue(false);
+        revoke.mockRejectedValueOnce(new Error('retry'));
+        await reconcileChildSlots();
+        await reconcileChildSlots('parent');
+        expect(revoke).not.toHaveBeenCalled();
+        await reconcileChildSlots();
+        expect(update).not.toHaveBeenCalled();
+        await reconcileChildSlots();
+        expect(probe).toHaveBeenCalledWith('svc', 'child');
+        expect(child.tag).toBe('closed-worker:parent:child');
+    });
 
     it('holds failed-launch slots through revocation, then recycles the exact slot even with seq > 0 and an offline host', async () => {
         const { child, occupied, update, revoke } = occupiedSlots();

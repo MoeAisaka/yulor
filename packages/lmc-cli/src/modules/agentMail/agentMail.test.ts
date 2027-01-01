@@ -46,6 +46,27 @@ describe('receipt protocol negotiation at the HTTP boundary', () => {
         if (protocol !== 3) expect(axios.post).not.toHaveBeenCalled();
         else expect(axios.post).toHaveBeenCalledWith('https://server.test/v1/lmc/agent/mail/ack', { sessionId: 'recipient', ids: ['m'] }, expect.anything());
     });
+    it('signals empty only after a successful inbox read', async () => {
+        const client = new AgentMailClient('fake', 's');
+        const empty = vi.fn();
+        vi.mocked(axios.get)
+            .mockResolvedValueOnce({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } })
+            .mockRejectedValueOnce(new Error('connection failed'))
+            .mockResolvedValueOnce({ data: { mail: [] } });
+        await client.receive(empty);
+        expect(empty).not.toHaveBeenCalled();
+        await client.receive(empty);
+        expect(empty).toHaveBeenCalledOnce();
+    });
+    it('warns on a broken send receipt or unexpected acknowledgement without reporting success', async () => {
+        vi.mocked(axios.get).mockResolvedValue({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } });
+        const warn = vi.fn();
+        const client = new AgentMailClient('fake', 's', warn);
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: {} }).mockResolvedValueOnce({ data: { acknowledged: ['m', 'x'] } });
+        expect((await client.send('worker', 'test', 1)).ok).toBe(false);
+        expect(await client.acknowledge(['m'])).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(2);
+    });
     it('does not treat failed or partial ACK responses as confirmation', async () => {
         vi.mocked(axios.get).mockResolvedValue({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } });
         const client = new AgentMailClient('fake-token', 'recipient');
@@ -113,7 +134,56 @@ describe('persistent report identity at the actual mail boundary', () => {
 });
 
 describe('restricted session credential handling (HTTP 401/403)', () => {
-    it('permanently disables channel-key retries on HTTP 403 with concise 1-line debug log', async () => {
+    it.each(['Unbound peer', 'Session credential cannot access this resource'])(
+        'keeps the channel ready for other recipients after a single send refusal (%s)', async error => {
+            const warning = vi.fn();
+            const client = new AgentMailClient('fake', 'hub', warning);
+            vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response: { status: 403, data: { error } } });
+            expect(await client.send('retired', 'old', 1)).toEqual({ ok: false, error });
+            expect((await client.send('live', 'new', 1)).ok).toBe(true);
+            vi.mocked(axios.get).mockResolvedValueOnce({ data: { mail: [] } });
+            const empty = vi.fn();
+            await client.receive(empty);
+            expect(empty).toHaveBeenCalledOnce();
+            expect(warning).not.toHaveBeenCalled();
+            expect(vi.mocked(axios.get).mock.calls.map(([url]) => url.split('/').pop())).toEqual(['channel-key', 'mail']);
+        },
+    );
+
+    it('keeps a rejected ACK unconfirmed without blocking other receipts or sends', async () => {
+        const warning = vi.fn();
+        const client = new AgentMailClient('fake', 'hub', warning);
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } });
+        vi.mocked(axios.post)
+            .mockRejectedValueOnce({ isAxiosError: true, response: { status: 403, data: { error: 'Mail does not belong to this recipient' } } })
+            .mockResolvedValueOnce({ data: { acknowledged: ['good'] } });
+        expect(await client.acknowledge(['missing'])).toBe(false);
+        expect(await client.acknowledge(['good'])).toBe(true);
+        expect((await client.send('live', 'hello', 1)).ok).toBe(true);
+        expect(warning.mock.calls).toEqual([['receipt']]);
+        expect(axios.get).toHaveBeenCalledOnce();
+    });
+
+    it.each(['directory', 'inbox'])('backs off all traffic after a channel-wide %s denial with a cached key', async source => {
+        vi.useFakeTimers();
+        try {
+            const warning = vi.fn();
+            const client = new AgentMailClient('fake', 'hub', warning);
+            expect((await client.send('live', 'before', 1)).ok).toBe(true);
+            vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 403 } });
+            if (source === 'directory') expect(await client.listChecked()).toEqual({ ok: false });
+            else await client.receive();
+            expect(warning.mock.calls).toEqual([['forbidden']]);
+            expect((await client.send('live', 'blocked', 1)).ok).toBe(false);
+            expect(axios.post).toHaveBeenCalledOnce();
+            expect(axios.get).toHaveBeenCalledTimes(2);
+            vi.advanceTimersByTime(10_000);
+            expect((await client.send('live', 'after', 1)).ok).toBe(true);
+            expect(axios.get).toHaveBeenLastCalledWith(expect.stringMatching(/channel-key$/), expect.anything());
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('backs off and revalidates after the first HTTP 403 without logging credentials', async () => {
         vi.useFakeTimers();
         try {
             vi.mocked(logger.debug).mockClear();
@@ -122,17 +192,20 @@ describe('restricted session credential handling (HTTP 401/403)', () => {
                 response: { status: 403, data: { error: 'Session credential cannot access this resource' } },
                 config: { headers: { Authorization: 'Bearer secret-token' } },
             });
-            vi.mocked(axios.get).mockRejectedValue(axiosErr);
-
-            const client = new AgentMailClient('session-token', 'shared-session-1');
+            vi.mocked(axios.get).mockRejectedValueOnce(axiosErr);
+            const warning = vi.fn();
+            const client = new AgentMailClient('session-token', 'shared-session-1', warning);
             expect(await client.receive()).toEqual([]);
             expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(1);
 
-            // Advance well past transient backoff; 403 must stay permanently disabled.
-            vi.advanceTimersByTime(10 * 60_000);
-            expect(await client.receive()).toEqual([]);
+            expect(warning).toHaveBeenCalledWith('forbidden');
+            vi.advanceTimersByTime(9_999);
             expect(await client.list()).toEqual([]);
             expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(1);
+            vi.advanceTimersByTime(1);
+            vi.mocked(axios.get).mockResolvedValueOnce({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } });
+            expect(await client.supportsReceipts()).toBe(true);
+            expect(vi.mocked(axios.get)).toHaveBeenCalledTimes(2);
 
             // Log must be a single concise string with no raw AxiosError object attached.
             expect(vi.mocked(logger.debug)).toHaveBeenCalledTimes(1);

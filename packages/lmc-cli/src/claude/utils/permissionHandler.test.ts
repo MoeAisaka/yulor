@@ -51,6 +51,19 @@ function getPermissionResponseHandler(handlers: Map<string, (message: any) => Pr
 }
 
 describe('PermissionHandler', () => {
+    it('denies a background default request without opening a human card on mail failure', async () => {
+        const { session, getState } = createSessionMock();
+        session.client.getMetadata.mockReturnValue({ orchestration: { role: 'worker', hub: { by: 'auto' } } });
+        const requestHubDecision = vi.fn(async () => false);
+        Object.assign(session.client, { requestHubDecision });
+        const handler = new PermissionHandler(session as any);
+        const decision = await handler.handleToolCall('Bash', { command: 'pwd' }, mode,
+            { signal: new AbortController().signal, toolUseID: 'tool' });
+        expect(decision.behavior).toBe('deny');
+        expect(requestHubDecision).toHaveBeenCalledOnce();
+        expect(getState().requests).toBeUndefined();
+    });
+
     it('does not allow a worker plan after a newer tightening overtakes its SDK acknowledgement', async () => {
         const { session } = createSessionMock();
         session.client.getMetadata.mockReturnValue({ orchestration: { role: 'worker', hub: { sessionId: 'H', autonomy: true } } });
