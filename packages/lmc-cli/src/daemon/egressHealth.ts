@@ -14,7 +14,7 @@ import { sanitizeSessionEnvironment } from './sessionEnvironment';
  *
  * Probes each installed AI engine's canonical upstream HTTPS endpoint through the exact
  * effective proxy chain that spawned sessions use (host network profile, ambient proxy env,
- * or per-CLI egress shim), applies 2-strike anti-flap confirmation (fast 5s recheck), and
+ * or per-CLI egress shim), applies 3-strike anti-flap confirmation (fast 10s recheck), and
  * publishes sanitized connectivity snapshots into `daemonState.egressHealth` while emitting
  * engine-scoped breaker / recovery signals to the server.
  */
@@ -33,11 +33,11 @@ export const EGRESS_UPSTREAM_TARGETS: Record<EgressEngineKey, { host: string; po
 
 export const DEFAULT_PROBE_INTERVAL_MS = 45_000;
 export const DEFAULT_INITIAL_DELAY_MS = 3_000;
-export const DEFAULT_RECHECK_DELAY_MS = 5_000;
-export const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+export const DEFAULT_RECHECK_DELAY_MS = 10_000;
+export const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 export const DEFAULT_HEARTBEAT_REPUBLISH_MS = 90_000;
-export const DEGRADED_LATENCY_MS = 3_000;
-export const FAILURE_CONFIRM_THRESHOLD = 2;
+export const DEGRADED_LATENCY_MS = 5_000;
+export const FAILURE_CONFIRM_THRESHOLD = 3;
 
 const MAX_SHIM_READ_BYTES = 8 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
@@ -477,7 +477,7 @@ export async function defaultProbeEndpoint(opts: {
 }
 
 /**
- * Classifies one raw endpoint probe with 2-strike anti-flap confirmation.
+ * Classifies one raw endpoint probe with 3-strike anti-flap confirmation.
  * Any HTTP 2xx–4xx (except 407 proxy auth and 451 legal/region block) proves end-to-end
  * TCP + proxy + TLS + upstream HTTP reachability without incurring model API charges.
  */
@@ -675,17 +675,18 @@ export function startEgressHealth(opts: StartEgressHealthOptions): EgressHealthC
             for (const engine of targetEngines) {
                 const sample = enginesResult[engine];
                 if (!sample) continue;
+                const failures = sample.consecutiveFailures ?? 0;
                 if (sample.status === 'unreachable' || sample.status === 'region_restricted') {
                     trippedEngines.add(engine);
                     opts.onSignal?.({
                         kind: sample.status === 'region_restricted' ? 'region_restricted' : 'egress_unreachable',
                         engine,
                     });
-                } else if ((sample.consecutiveFailures ?? 0) === 0) {
+                } else if (failures === 0) {
                     if (trippedEngines.delete(engine)) {
                         opts.onSignal?.({ kind: 'recovered', engine, scope: 'engine' });
                     }
-                } else if (sample.consecutiveFailures === 1) {
+                } else if (failures > 0 && failures < FAILURE_CONFIRM_THRESHOLD) {
                     needsFastRecheck = true;
                 }
             }

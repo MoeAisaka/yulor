@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import type { PermissionMode } from '@/api/types';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
@@ -79,6 +80,24 @@ const MAX_ACP_LINE_BYTES = 4 * 1024 * 1024;
 const ACP_INVALID_PARAMS_CODE = -32602;
 /** agy 1.5.26+: keep LMC's own MCP server eager; other servers may load lazily. */
 export const AGY_EAGER_MCP_META = Object.freeze({ antigravity: Object.freeze({ eagerMcpServers: Object.freeze(['lmc']) }) });
+
+export function resolveAgyEagerMcpMeta(agyHomeDir?: string) {
+  // Shared profiles supply the CLI data directory, not the profile root.
+  const home = agyHomeDir || homedir();
+  const gemini = basename(home) === 'antigravity-cli' && basename(dirname(home)) === '.gemini'
+    ? dirname(home) : join(home, '.gemini');
+  try {
+    const config = JSON.parse(readFileSync(join(gemini, 'config', 'mcp_config.json'), 'utf8'));
+    const memory = config?.mcpServers?.['nowledge-mem'];
+    if (memory && typeof memory === 'object' && !Array.isArray(memory) && memory.disabled !== true && memory.enabled !== false) {
+      return { antigravity: { eagerMcpServers: ['lmc', 'nowledge-mem'] } };
+    }
+  } catch {
+    // Missing or malformed local configuration must not prevent startup.
+  }
+  return AGY_EAGER_MCP_META;
+}
+
 const AUTO_REVIEW_REASON_MAX_CHARS = 240;
 
 /** Defensive extraction of an agy autoReview escalation/denial reason from tool_call/permission payloads. */
@@ -1243,6 +1262,22 @@ export function isSpecialistAuthorizedPermissionRequest(
   const toolCall = asPlainObject(params.toolCall);
   if (opts.mode === 'yolo') {
     if (SPECIALIST_LOCAL_TOOLS.has(toolCall.name)) return true;
+    if (toolCall.name === 'invoke_subagent') {
+      const input = extractVerifiedToolInput(toolCall);
+      if (!input) return false;
+      const hasTopType = Object.hasOwn(input, 'TypeName');
+      const hasSubagents = Object.hasOwn(input, 'Subagents');
+      // Reject mixed payloads so a spoofed top-level TypeName can never mask other Subagents entries.
+      if (hasTopType && hasSubagents) return false;
+      if (hasSubagents) {
+        return Array.isArray(input.Subagents)
+          && input.Subagents.length > 0
+          && input.Subagents.every((entry) => isPlainObject(entry)
+            && Object.hasOwn(entry, 'TypeName')
+            && entry.TypeName === 'image-generator');
+      }
+      return hasTopType && input.TypeName === 'image-generator';
+    }
     // Native resource discovery has no server argument. Named MCP resources still
     // go through the mounted-server and memory restrictions below.
     if (toolCall.name === 'list_resources' || toolCall.name === 'read_resource') {
@@ -2698,7 +2733,7 @@ export class AgyAcpSession {
               sessionId: expectedConversationId,
               cwd: this.cwd,
               mcpServers: [],
-              _meta: AGY_EAGER_MCP_META,
+              _meta: resolveAgyEagerMcpMeta(this.agyHomeDir),
             },
             RESUME_RPC_TIMEOUT_MS,
             true,
@@ -2728,7 +2763,7 @@ export class AgyAcpSession {
             {
               cwd: this.cwd,
               mcpServers: [],
-              _meta: AGY_EAGER_MCP_META,
+              _meta: resolveAgyEagerMcpMeta(this.agyHomeDir),
             },
             CONTROL_RPC_TIMEOUT_MS,
             true,
@@ -2768,7 +2803,7 @@ export class AgyAcpSession {
             sessionId: skipSessionId,
             cwd: this.cwd,
             mcpServers: [],
-            _meta: AGY_EAGER_MCP_META,
+            _meta: resolveAgyEagerMcpMeta(this.agyHomeDir),
           },
           RESUME_RPC_TIMEOUT_MS,
           true,

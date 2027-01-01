@@ -95,6 +95,17 @@ const sampleCatalogs: ModelCatalogs = {
 };
 
 describe('machineCapabilities snapshot builder & KV publisher', () => {
+    it.each([true, false])('honors disabled engines even when account slot publication is %s', includeAccountSlots => {
+        const detected = { claude: true, codex: true, agy: true, gemini: false, openclaw: true, detectedAt: 42 };
+        const opts = {
+            machineId: 'fixture', includeAccountSlots, detectCli: () => detected,
+            readAccounts: () => undefined, readPoe: () => null, catalogs: sampleCatalogs,
+        };
+        const entry = buildLocalMachineCapabilities({ ...opts, readDisabledProviders: () => new Set(['codex']) });
+        expect(entry.cliAvailability).toEqual({ ...detected, codex: false });
+        expect(buildLocalMachineCapabilities({ ...opts, readDisabledProviders: () => new Set() }).cliAvailability).toEqual(detected);
+    });
+
     it('builds a compact non-secret snapshot without leaking Poe apiKey or verbose fields', () => {
         const entry = buildLocalMachineCapabilities({
             machineId: 'mach-mini',
@@ -103,6 +114,7 @@ describe('machineCapabilities snapshot builder & KV publisher', () => {
             agentVersion: '0.15.9',
             now: () => 1796000005000,
             detectCli: () => ({ claude: true, codex: true, agy: true, gemini: false, openclaw: false, detectedAt: 1796000004000 }),
+            readDisabledProviders: () => new Set(),
             readAccounts: () => ({ claude: { poolId: 'claude-main', label: 'Primary', egress: 'JP' }, codex: { concurrencyLimit: 4 }, agy: { concurrencyLimit: 500 } as any }),
             readPoe: () => ({ version: 1, enabled: true, apiKey: 'poe-super-secret-token-999' }),
             readCatalogs: () => sampleCatalogs,
@@ -135,6 +147,7 @@ describe('machineCapabilities snapshot builder & KV publisher', () => {
             includeAccountSlots: false,
             now: () => 1796000005000,
             detectCli: () => ({ claude: false, codex: true, agy: false, gemini: false, openclaw: false, detectedAt: 1796000004000 }),
+            readDisabledProviders: () => new Set(),
             readAccounts: () => ({ claude: { poolId: 'owner-only', label: 'Owner' } }),
             readPoe: () => { throw new Error('bad poe config'); },
             readCatalogs: () => ({ codex: sampleCatalogs.codex }),
@@ -244,6 +257,7 @@ describe('machineCapabilities snapshot builder & KV publisher', () => {
                 agentVersion: '0.15.9',
                 now: () => now,
                 detectCli: () => ({ claude: true, codex: true, agy: true, gemini: false, openclaw: false, detectedAt: now }),
+                readDisabledProviders: () => new Set(),
                 readAccounts: () => undefined,
                 readPoe: () => null,
                 catalogs: catalogs ?? {},

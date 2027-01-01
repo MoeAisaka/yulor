@@ -111,4 +111,32 @@ describe('TurnTimeline clock isolation', () => {
         expect(onCollapse).toHaveBeenCalledTimes(1);
         await act(async () => tree.unmount());
     });
+
+    it('renders leading progress prose above the process card and earlier-steps toggle', async () => {
+        const opening = { kind: 'agent-text', id: 'opening', localId: null, createdAt: START, text: 'Opening status' };
+        const messages = [
+            call('s5', START + 5000, null),
+            call('s4', START + 4000, START + 4500),
+            call('s3', START + 3000, START + 3500),
+            call('s2', START + 2000, START + 2500),
+            call('s1', START + 1000, START + 1500),
+            opening,
+        ];
+        let tree: any;
+        await act(async () => {
+            tree = create(React.createElement(TurnTimeline as any, {
+                group: { type: 'agent-work-group', id: 'g-lead', messages, hasRunning: true, hasPendingPermission: false, startedAt: START, completedAt: null },
+                metadata: null,
+                sessionId: 's1',
+                expanded: true,
+                header: React.createElement('View', { testID: 'hdr' }),
+            }));
+        });
+        const topChildren = tree.toJSON().children;
+        expect(topChildren[0].type).toBe('MessageView');
+        expect(topChildren[0].props.message.id).toBe('opening');
+        expect(topChildren[1].props.testID).toBe('timeline-process');
+        expect(tree.root.findAll((n: any) => n.type === 'Pressable' && n.props?.testID === 'timeline-earlier')).toHaveLength(1);
+        await act(async () => tree.unmount());
+    });
 });

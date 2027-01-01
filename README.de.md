@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.238` · `Agent 1.2.378`** — Gruppenchats können gemeinsames Wissen schreibgeschützt abfragen. Nach einer Übergabe bleiben Antworten der ursprünglichen Nachricht zugeordnet. Claude- und Codex-Worker starten in isolierten Linux-Sitzungen zuverlässiger.
+> **`v2.10.239` · `Agent 1.2.379`** — Wenn ein Worker Bericht erstattet, bleiben die Antworten des Hubs in der richtigen Reihenfolge. Spezialisten können nach einer abgelehnten Werkzeuganfrage weiter auf Berichte warten. Deaktivierte Engines verschwinden beim nächsten Statussignal aus der Liste.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

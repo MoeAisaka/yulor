@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.238 — Read-only group queries, session transfers and worker startup",
+  "latestTitle": "Yulor 2.10.239 — Hub timelines, specialist tools and engine availability",
   "entries": [
+    {
+      "title": "Yulor 2.10.239 — Hub timelines, specialist tools and engine availability",
+      "summary": "2027-01-01 · Hub replies stay in order, specialists can wait for worker reports after a tool denial, and disabled engines leave the availability list.",
+      "markdown": "- **Hub timeline** A worker report that wakes the hub starts a new turn after a completed reply. Earlier replies keep their copy controls. Opening progress notes appear above the process card and collapsed steps.\n- **Network checks** Agent 1.2.379 uses a 10-second timeout and retries after 10 seconds. Responses over 5 seconds are marked slow. Three consecutive connection failures trip the circuit breaker, reducing false alarms during brief proxy interruptions.\n- **Antigravity memory** New and resumed sessions preload nowledge-mem alongside platform tools when configured so memory is available sooner on the first turn.\n- **Specialist tasks** If the session has been offline and the task has reported no progress for at least 5 minutes, the scheduler checks again, marks the task as failed and releases the slot. Tasks awaiting approval are exempt.\n- **Specialist tools** Autonomous specialists can use tools on external servers authorized by an administrator and invoke the image generator. Default and read-only restrictions stay in place. The tool list hides unsupported interactive actions.\n- **Worker reports** A tool denial no longer ends a specialist task while messages are queued or child tasks await review.\n- **Engine availability** Disabling an engine in the quota dashboard updates the device availability list at the next heartbeat. Network checks, scheduled routines and Autopilot missions follow the refreshed list."
+    },
     {
       "title": "Yulor 2.10.238 — Read-only group queries, session transfers and worker startup",
       "summary": "2027-01-01 · Group tools stay connected and specialist replies stay linked to the right request after a transfer.",

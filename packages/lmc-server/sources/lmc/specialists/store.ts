@@ -63,6 +63,7 @@ import type { z } from 'zod';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 export const STALE_QUEUED_RUN_MS = 5 * 60 * 1000;
+export const STALE_OFFLINE_SESSION_RUN_MS = 5 * 60_000;
 export const STALE_RUNNING_RUN_MS = 2 * 60 * 60 * 1000;
 export const STALE_APPROVAL_RUN_MS = 72 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = new Set<SpecialistRunStatus>(['queued', 'running', 'needs_approval']);
@@ -1444,6 +1445,30 @@ export const specialistStore = {
         state.updatedAt = nowMs;
         writeFileState(state);
         return { deleted: true, cancelledRuns };
+    },
+
+    offlineRunCandidates(nowMs: number) {
+        return readFileState(true).runs.flatMap(r =>
+            r.status === 'running' && r.sessionId && !r.pendingApproval && nowMs - r.updatedAt >= STALE_OFFLINE_SESSION_RUN_MS
+                ? [{ id: r.id, specialistId: r.specialistId, sessionId: r.sessionId, updatedAt: r.updatedAt }] : []);
+    },
+
+    // Called under the specialist lock after the second presence check. Reread
+    // the binding and revision before writing, including after any DB awaits.
+    reapOfflineRun(candidate: Pick<SpecialistRun, 'id' | 'specialistId' | 'sessionId' | 'updatedAt'>, nowMs: number): SpecialistRun | null {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find(r => r.id === candidate.id);
+        if (!run || run.specialistId !== candidate.specialistId || !run.sessionId || run.sessionId !== candidate.sessionId
+            || run.status !== 'running' || run.pendingApproval || run.updatedAt !== candidate.updatedAt
+            || nowMs - run.updatedAt < STALE_OFFLINE_SESSION_RUN_MS) return null;
+        run.status = 'failed';
+        run.progressNote = null;
+        run.error = '专员会话已离线且超过 5 分钟未回传进度，任务已自动关闭';
+        run.updatedAt = nowMs;
+        run.completedAt = nowMs;
+        state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
     },
 
     reapStaleRuns(nowMs = Date.now()): SpecialistRun[] {

@@ -102,4 +102,21 @@ describe('D24 process visibility', () => {
         expect(folded.items.map(i => i.id)).toEqual(['assign-1']);
         expect(folded.hiddenCount).toBe(2);
     });
+
+    it('places earlierInsertIndex after leading progress prose so chronological order is never inverted', () => {
+        const opening: Message = { kind: 'agent-text', id: 'opening', createdAt: 500, localId: null, text: 'Starting checks' };
+        const messages = [
+            tool('s5', 5000, null),
+            tool('s4', 4000, 4500),
+            tool('s3', 3000, 3500),
+            tool('s2', 2000, 2500),
+            tool('s1', 1000, 1500),
+            opening,
+        ];
+        const all = buildTurnTimeline(messages, 500, true, 6000);
+        const selected = selectTimelineItems(all, true, true, false);
+        expect(selected.hiddenCount).toBe(2);
+        expect(selected.items.map(i => i.id)).toEqual(['opening', 's3', 's4', 's5']);
+        expect(selected.earlierInsertIndex).toBe(1);
+    });
 });

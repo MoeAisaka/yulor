@@ -35,7 +35,7 @@ import { cleanGroupSummary, publicGroupReports } from './groupReceipt';
 import { isNativeResourceHubEnabled } from '../resourceHub/config';
 import { nativeResourceHubStore } from '../resourceHub/nativeStore';
 import { invalidLead, isAdminExclusive, matchesLeadSnapshot, sharedLeadAudience } from './leadPolicy';
-import { createSpecialistScheduler, type SpecialistSchedulerHandle } from './scheduler';
+import { createSpecialistScheduler, type SpecialistSchedulerDeps, type SpecialistSchedulerHandle } from './scheduler';
 import { isSpecialistServiceUsername, specialistServiceUsername } from './serviceAccount';
 import {
     canAccountApproveSpecialist,
@@ -206,6 +206,7 @@ export interface SpecialistRouteDeps {
     }) => Promise<void>;
     notifyRealtime?: (accountIds: string[]) => void;
     onAudit?: (actorId: string | null, action: string, detail?: Record<string, unknown>) => Promise<void>;
+    loadSessionActivity?: SpecialistSchedulerDeps['loadSessionActivity'];
     schedulerIntervalMs?: number;
     enableScheduler?: boolean;
     now?: () => number;
@@ -944,6 +945,7 @@ export function registerSpecialistRoutes(
         dispatchRun: async (specialist, run) => {
             await dispatchCreatedRun(specialist, run);
         },
+        loadSessionActivity: deps.loadSessionActivity,
         onReapedRuns: handleReapedRuns,
         withSpecialistLock,
         intervalMs: deps.schedulerIntervalMs,

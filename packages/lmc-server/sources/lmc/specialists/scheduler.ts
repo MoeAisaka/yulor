@@ -1,10 +1,11 @@
 import { evaluateSpecialistCronDue } from './cron';
-import { specialistStore } from './store';
+import { specialistStore, STALE_OFFLINE_SESSION_RUN_MS } from './store';
 import type { DigitalSpecialist, SpecialistRun } from './types';
 
 export interface SpecialistSchedulerDeps {
     dispatchRun: (specialist: DigitalSpecialist, run: SpecialistRun) => Promise<void>;
     distillKnowledge?: (id: string) => Promise<void>;
+    loadSessionActivity?: (ids: string[]) => Promise<Array<{ id: string; active: boolean; lastActiveAt: Date }>>;
     onReapedRuns?: (runs: SpecialistRun[]) => Promise<void>;
     withSpecialistLock?: <T>(specialistId: string, fn: () => Promise<T>) => Promise<T>;
     intervalMs?: number;
@@ -26,6 +27,34 @@ export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): Specia
     const intervalMs = Math.max(5_000, deps.intervalMs ?? 30_000);
     const runLocked = deps.withSpecialistLock ?? (async <T>(_id: string, fn: () => Promise<T>) => fn());
 
+    const reapOffline = async (nowMs: number) => {
+        const load = deps.loadSessionActivity;
+        if (!load) return 0;
+        const candidates = specialistStore.offlineRunCandidates(nowMs);
+        if (!candidates.length) return 0;
+        const offlineIds = async (ids: string[]) => {
+            const rows = await load(ids);
+            return new Set(rows.filter(row => row.active === false && row.lastActiveAt instanceof Date
+                && nowMs - row.lastActiveAt.getTime() >= STALE_OFFLINE_SESSION_RUN_MS).map(row => row.id));
+        };
+        // One query for healthy runs. Never infer offline status from a missing row.
+        const offline = await offlineIds(candidates.map(r => r.sessionId));
+        let count = 0;
+        for (const candidate of candidates) {
+            if (!offline.has(candidate.sessionId)) continue;
+            await runLocked(candidate.specialistId, async () => {
+                const confirmed = await offlineIds([candidate.sessionId]).catch(() => null);
+                if (!confirmed?.has(candidate.sessionId)) return;
+                const failed = specialistStore.reapOfflineRun(candidate, nowMs);
+                if (failed) {
+                    count++;
+                    void deps.onReapedRuns?.([failed]).catch(() => {});
+                }
+            });
+        }
+        return count;
+    };
+
     const tick = async (): Promise<{ evaluated: number; triggered: number; reaped: number }> => {
         if (ticking) return { evaluated: 0, triggered: 0, reaped: 0 };
         ticking = true;
@@ -44,6 +73,10 @@ export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): Specia
                 deps.log?.(`[specialists.scheduler] store unavailable: ${err instanceof Error ? err.message : String(err)}`);
                 return { evaluated: 0, triggered: 0, reaped: 0 };
             }
+            reapedCount += await reapOffline(nowMs).catch(() => {
+                deps.log?.('[specialists.scheduler] offline check unavailable, deferring to next tick');
+                return 0;
+            });
             let specialists: DigitalSpecialist[];
             try {
                 specialists = specialistStore.listSpecialists();

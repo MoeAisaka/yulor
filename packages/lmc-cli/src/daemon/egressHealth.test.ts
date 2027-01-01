@@ -97,28 +97,30 @@ set "HTTPS_PROXY=http://127.0.0.1:7890"
         })).toBeNull();
     });
 
-    it('classifies HTTP probe responses with 2-strike anti-flap, latency grading, and 451 geo-block', () => {
-        // 404/421/200 under 2500ms => ok
+    it('classifies HTTP probe responses with 3-strike anti-flap, latency grading, and 451 geo-block', () => {
+        // 404/421/200 up to 5000ms => ok
         expect(classifyEgressProbeSample({ ok: true, statusCode: 404, latencyMs: 420 }, 1)).toEqual({
             status: 'ok', latencyMs: 420, statusCode: 404, consecutiveFailures: 0,
         });
-        expect(classifyEgressProbeSample({ ok: true, statusCode: 421, latencyMs: 3100 }, 0)).toEqual({
-            status: 'degraded', latencyMs: 3100, statusCode: 421, consecutiveFailures: 0, error: 'high_latency',
+        expect(classifyEgressProbeSample({ ok: true, statusCode: 421, latencyMs: 5000 }, 2))
+            .toMatchObject({ status: 'ok', consecutiveFailures: 0 });
+        expect(classifyEgressProbeSample({ ok: true, statusCode: 421, latencyMs: 5001 }, 0)).toEqual({
+            status: 'degraded', latencyMs: 5001, statusCode: 421, consecutiveFailures: 0, error: 'high_latency',
         });
         // HTTP 451 => immediate region_restricted
         expect(classifyEgressProbeSample({ ok: true, statusCode: 451, latencyMs: 250 }, 0)).toEqual({
             status: 'region_restricted', latencyMs: 250, statusCode: 451, consecutiveFailures: 1, error: 'region_restricted',
         });
-        // 1st network failure => degraded; 2nd consecutive failure => unreachable
+        // First two failures are provisional
         expect(classifyEgressProbeSample({ ok: false, latencyMs: 5000, error: 'timeout' }, 0)).toEqual({
             status: 'degraded', latencyMs: 5000, consecutiveFailures: 1, error: 'timeout',
         });
         expect(classifyEgressProbeSample({ ok: false, latencyMs: 5000, error: 'timeout' }, 1)).toEqual({
-            status: 'unreachable', latencyMs: 5000, consecutiveFailures: 2, error: 'timeout',
+            status: 'degraded', latencyMs: 5000, consecutiveFailures: 2, error: 'timeout',
         });
-        // Proxy 502 => treated as failure with 2-strike
-        expect(classifyEgressProbeSample({ ok: true, statusCode: 502, latencyMs: 120 }, 1)).toEqual({
-            status: 'unreachable', latencyMs: 120, statusCode: 502, consecutiveFailures: 2, error: 'http_502',
+        // Proxy 502 => treated as failure with 3-strike
+        expect(classifyEgressProbeSample({ ok: true, statusCode: 502, latencyMs: 120 }, 2)).toEqual({
+            status: 'unreachable', latencyMs: 120, statusCode: 502, consecutiveFailures: 3, error: 'http_502',
         });
     });
 
@@ -177,7 +179,7 @@ set "HTTPS_PROXY=http://127.0.0.1:7890"
             ...base,
             checkedAt: 1_010_000,
             overall: 'degraded',
-            engines: { claude: { status: 'degraded', latencyMs: 3200, consecutiveFailures: 0, error: 'high_latency' } },
+            engines: { claude: { status: 'degraded', latencyMs: 5200, consecutiveFailures: 0, error: 'high_latency' } },
         }, 90_000)).toBe(true);
     });
 });
@@ -189,17 +191,20 @@ describe('startEgressHealth lifecycle', () => {
             let claudeResult: RawEndpointProbeResult = { ok: false, latencyMs: 500, error: 'proxy_refused' };
             const published: DaemonEgressHealth[] = [];
             const signals: EgressSignalEvent[] = [];
+            const timeouts: number[] = [];
             const hook = { fire: () => {} };
             let nowMs = 1_000_000;
 
             const ctrl = startEgressHealth({
                 initialDelayMs: 0,
                 intervalMs: 45_000,
-                recheckDelayMs: 5_000,
                 now: () => nowMs,
                 engines: () => ['claude', 'codex'],
                 resolveProxy: () => 'http://127.0.0.1:47336',
-                probeEndpoint: async ({ engine }) => (engine === 'claude' ? claudeResult : { ok: true, statusCode: 421, latencyMs: 200 }),
+                probeEndpoint: async ({ engine, timeoutMs }) => {
+                    timeouts.push(timeoutMs);
+                    return engine === 'claude' ? claudeResult : { ok: true, statusCode: 421, latencyMs: 200 };
+                },
                 publish: (h) => { published.push(h); },
                 onSignal: (s) => { signals.push(s); },
                 subscribeConfigChange: (cb) => {
@@ -208,18 +213,25 @@ describe('startEgressHealth lifecycle', () => {
                 },
             });
 
-            // 1st probe: claude degraded (consecutiveFailures = 1), no breaker yet, schedules 5s fast recheck
-            await vi.advanceTimersByTimeAsync(10);
+            // 1st probe: claude degraded (consecutiveFailures = 1), no breaker yet, schedules 10s fast recheck
+            await vi.advanceTimersByTimeAsync(0);
+            expect(timeouts).toEqual([10_000, 10_000]);
             expect(published).toHaveLength(1);
             expect(published[0].engines.claude?.status).toBe('degraded');
             expect(published[0].engines.codex?.status).toBe('ok');
             expect(signals).toEqual([]);
 
-            // 5s fast recheck confirms 2nd failure => unreachable + emits egress_unreachable
-            nowMs += 5_000;
-            await vi.advanceTimersByTimeAsync(5_000);
-            expect(published).toHaveLength(2);
-            expect(published[1].engines.claude?.status).toBe('unreachable');
+            for (const failures of [2, 3]) {
+                await vi.advanceTimersByTimeAsync(9_999);
+                expect(published).toHaveLength(failures - 1);
+                expect(signals).toEqual([]);
+                nowMs += 10_000;
+                await vi.advanceTimersByTimeAsync(1);
+                expect(published).toHaveLength(failures);
+                expect(published[failures - 1].engines.claude).toMatchObject({
+                    consecutiveFailures: failures, status: failures === 2 ? 'degraded' : 'unreachable',
+                });
+            }
             expect(signals).toEqual([{ kind: 'egress_unreachable', engine: 'claude' }]);
 
             // Admin switches egress => immediate debounced re-probe recovers claude and emits recovered
@@ -227,9 +239,9 @@ describe('startEgressHealth lifecycle', () => {
             nowMs += 2_000;
             hook.fire();
             await vi.advanceTimersByTimeAsync(600);
-            expect(published).toHaveLength(3);
-            expect(published[2].engines.claude?.status).toBe('ok');
-            expect(published[2].overall).toBe('ok');
+            expect(published).toHaveLength(4);
+            expect(published[3].engines.claude).toMatchObject({ status: 'ok', consecutiveFailures: 0 });
+            expect(published[3].overall).toBe('ok');
             expect(signals).toEqual([
                 { kind: 'egress_unreachable', engine: 'claude' },
                 { kind: 'recovered', engine: 'claude', scope: 'engine' },

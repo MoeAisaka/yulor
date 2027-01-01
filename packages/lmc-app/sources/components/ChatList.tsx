@@ -358,9 +358,9 @@ const ChatListInternal = React.memo((props: {
     const agentCopyTextByMessageId = React.useMemo(
         () => buildAgentTurnCopyTextByMessageId(props.messages, {
             currentTurnComplete: collapseCurrentTurn,
-            ignoredTurnBoundaryIds: workerCardIndex.absorbedMessageIds,
+            ignoredTurnBoundaryIds: absorbedMessageIds,
         }),
-        [collapseCurrentTurn, props.messages, workerCardIndex.absorbedMessageIds],
+        [absorbedMessageIds, collapseCurrentTurn, props.messages],
     );
     // Null unless this session has actually changed engines, which keeps the
     // cost of the mixed-transcript case off every other session.

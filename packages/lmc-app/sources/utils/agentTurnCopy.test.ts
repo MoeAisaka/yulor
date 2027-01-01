@@ -51,4 +51,19 @@ describe('buildAgentTurnCopyTextByMessageId', () => {
             new Map([['final', '已完成处理。\n```html\n<!-- yulor-next: kept-in-code -->\n```']]),
         );
     });
+
+    it('keeps copy text on a yielded reply when an absorbed worker report wakes a new running turn', () => {
+        const messages: AgentTurnCopyMessage[] = [
+            { kind: 'tool-call', id: 'live-tool' },
+            { kind: 'agent-text', id: 'live-thinking', text: 'Checking', isThinking: true },
+            { kind: 'user-text', id: 'worker-wakeup', text: '[from your worker]' },
+            { kind: 'agent-text', id: 'yielded-reply', text: '已派发，等待回传。' },
+            { kind: 'user-text', id: 'user', text: '继续' },
+        ];
+
+        expect(buildAgentTurnCopyTextByMessageId(messages, {
+            currentTurnComplete: false,
+            ignoredTurnBoundaryIds: new Set(['worker-wakeup']),
+        })).toEqual(new Map([['yielded-reply', '已派发，等待回传。']]));
+    });
 });

@@ -9,7 +9,7 @@ import {
   extractAgyInboxPaths,
   parseAgyPromptCapabilities,
 } from './promptMedia';
-import { AGY_EAGER_MCP_META, extractAgyAutoReviewReason } from './AgyAcpSession';
+import { AGY_EAGER_MCP_META, resolveAgyEagerMcpMeta, extractAgyAutoReviewReason } from './AgyAcpSession';
 
 const NOTE = '[用户随消息发来的文件已保存到本机，可直接读取]';
 const ALL = { image: true, audio: true, embeddedContext: true };
@@ -140,6 +140,25 @@ describe('agy native multimodal prompt blocks', () => {
 describe('agy ACP metadata helpers', () => {
   it('keeps lmc eager on session/new and session/resume', () => {
     expect(AGY_EAGER_MCP_META).toEqual({ antigravity: { eagerMcpServers: ['lmc'] } });
+  });
+
+  it('eagerly loads only mounted memory in the current profile, including shared CLI homes', () => {
+    withInbox((_, root) => {
+      const config = join(root, '.gemini', 'config');
+      const file = join(config, 'mcp_config.json');
+      mkdirSync(config, { recursive: true });
+      expect(resolveAgyEagerMcpMeta(root)).toBe(AGY_EAGER_MCP_META);
+      for (const contents of ['{', 'null', '{"mcpServers":{"other":{}}}', ...[null, [], 'bad', { disabled: true }, { enabled: false }]
+        .map(memory => JSON.stringify({ mcpServers: { 'nowledge-mem': memory } }))]) {
+        writeFileSync(file, contents);
+        expect(resolveAgyEagerMcpMeta(root)).toBe(AGY_EAGER_MCP_META);
+      }
+      writeFileSync(file, JSON.stringify({ mcpServers: { other: {}, 'nowledge-mem': { command: 'fixture' } } }));
+      for (const home of [root, join(root, '.gemini', 'antigravity-cli')]) {
+        expect(resolveAgyEagerMcpMeta(home)).toEqual({ antigravity: { eagerMcpServers: ['lmc', 'nowledge-mem'] } });
+      }
+      expect(resolveAgyEagerMcpMeta(join(root, 'other'))).toBe(AGY_EAGER_MCP_META);
+    });
   });
 
   it('extracts autoReview reasons defensively', () => {

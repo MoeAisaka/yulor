@@ -64,6 +64,17 @@ export const SPECIALIST_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<strin
     'terminal_close',
     'preview_start',
     'preview_stop',
+    // These tools require an interactive owner or a workspace UI.
+    'present_interactive_panel',
+    'await_ui_action',
+    'create_checkpoint',
+    'list_checkpoints',
+    'diff_checkpoint',
+    'restore_checkpoint',
+    'preview_status',
+    'preview_inspect',
+    'browser_inspect_diagnostics',
+    'run_workflow',
 ]);
 
 const LEAD_TOOLS = new Set([
@@ -397,8 +408,10 @@ export function isSpecialistSafeMcpToolName(
     toolName: string,
     mode: SpecialistPermissionMode,
 ): boolean {
-    const clean = toolName.trim();
+    const clean = mode === 'yolo' ? toolName : toolName.trim();
     if (!clean || clean.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(clean)) return false;
+    // The caller verifies the external server grant and handles reserved servers separately.
+    if (mode === 'yolo') return true;
     if (mode === 'read-only') {
         if (EXACT_READONLY_MCP_TOOLS.has(clean)) return true;
         const tokens = splitMcpToolTokens(clean);
@@ -427,7 +440,7 @@ export interface SpecialistUnreportedTurnGuard {
     markExplicitReport: () => void;
     markAwaitingApproval: () => void;
     onTurnCompleted: (assistantText: string) => Promise<boolean>;
-    onTurnFailed: (errorReason: string) => Promise<boolean>;
+    onTurnFailed: (errorReason: string, opts?: { fatal?: boolean }) => Promise<boolean>;
 }
 
 /**
@@ -554,7 +567,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
                 error: '专员本轮执行结束但未产出有效回复或结单摘要（可能因工具受限或空响应），已自动关闭避免挂起。',
             });
         },
-        async onTurnFailed(errorReason: string): Promise<boolean> {
+        async onTurnFailed(errorReason: string, { fatal = true } = {}): Promise<boolean> {
             cancelRetry();
             const trimmed = errorReason.trim();
             const clean = trimmed
@@ -565,7 +578,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
             return autoSettle({
                 action: 'fail',
                 error: clean,
-            }, true);
+            }, fatal);
         },
     };
 }
@@ -675,7 +688,7 @@ export async function settleSpecialistTurnOutput(
     if (!guard) return false;
     const postTool = state.postToolAssistantText.trim();
     if (state.deniedPermissionInTurn && !postTool) {
-        return guard.onTurnFailed('专员调用未授权工具' + (state.deniedTool ? '（' + state.deniedTool + '）' : '') + '被安全策略拦截，未产出最终结论。');
+        return guard.onTurnFailed('专员调用未授权工具' + (state.deniedTool ? '（' + state.deniedTool + '）' : '') + '被安全策略拦截，未产出最终结论。', { fatal: false });
     }
     return guard.onTurnCompleted(postTool || state.lastTurnAssistantText);
 }

@@ -5,7 +5,10 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 const home = vi.hoisted(() => ({ dir: '' }));
 vi.mock('@/configuration', () => ({ configuration: { get lmcHomeDir() { return home.dir; } } }));
 import { AccountQuotaMachineConcurrencyListSchema, type AccountQuotaProvider, type AccountQuotaSnapshot } from 'lmc-wire';
-import { applyQuotaConfiguration, createAccountQuotaHandler, createSetQuotaSlotHandler, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
+import {
+    applyDisabledCliProviders, applyQuotaConfiguration, createAccountQuotaHandler, createSetQuotaSlotHandler,
+    machineConcurrencyCounts, readCliAccountSlots, readDisabledCliProviders,
+} from './accountQuota';
 import type { EngineConcurrency } from './engineConcurrency';
 
 home.dir = mkdtempSync(join(tmpdir(), 'lmc-quota-concurrency-'));
@@ -17,6 +20,32 @@ const provider = (engine: AccountQuotaProvider['engine'], overrides: Partial<Acc
 });
 const counts = (claudeBusy: number): EngineConcurrency => ({
     claude: { busy: claudeBusy, live: 3 }, codex: { busy: 0, live: 1 }, agy: { busy: 0, live: 0 },
+});
+
+describe('provider availability in an isolated quota dashboard', () => {
+    const path = join(home.dir, 'providers.json');
+    const detected = Object.freeze({ claude: true, agy: true, codex: false, gemini: true, openclaw: true, detectedAt: 42 });
+    it('masks only explicit false values on supported providers without changing detection', () => {
+        writeFileSync(path, JSON.stringify({ providers: {
+            claude: { enabled: false }, agy: { enabled: false }, codex: { enabled: true }, gemini: { enabled: false },
+            openclaw: { enabled: false }, detectedAt: { enabled: false },
+        } }));
+        const disabled = readDisabledCliProviders(path);
+        expect(disabled).toEqual(new Set(['claude', 'agy']));
+        expect(applyDisabledCliProviders(detected, disabled)).toEqual({ ...detected, claude: false, agy: false });
+        expect(detected.claude).toBe(true);
+        expect(applyDisabledCliProviders(detected, new Set())).toEqual(detected);
+    });
+
+    it('ignores missing, malformed, oversized or non-boolean opt-outs', () => {
+        expect(readDisabledCliProviders(join(home.dir, 'missing')).size).toBe(0);
+        for (const data of ['{', 'null', '{"providers":[]}', JSON.stringify({ providers: {
+            claude: { enabled: 'false' }, agy: { enabled: 0 }, codex: null,
+        } }), JSON.stringify({ providers: { claude: { enabled: false } }, extra: 'x'.repeat(65536) })]) {
+            writeFileSync(path, data);
+            expect(readDisabledCliProviders(path).size).toBe(0);
+        }
+    });
 });
 
 describe('per-machine counts on the account-quota reply', () => {
@@ -104,8 +133,10 @@ describe('recommended concurrency limit on the CLI account slot', () => {
 
         // Explicit enable/disable still persists cleanly when requested
         expect(await set({ engine: 'codex', enabled: false })).toEqual({ ok: true, slot: undefined });
+        expect(readDisabledCliProviders()).toEqual(new Set(['codex']));
         expect(JSON.parse(readFileSync(settingsFile(), 'utf8')).providers.codex).toEqual({ enabled: false });
         expect(await set({ engine: 'codex', enabled: true })).toEqual({ ok: true, slot: undefined });
+        expect(readDisabledCliProviders().size).toBe(0);
         expect(JSON.parse(readFileSync(settingsFile(), 'utf8')).providers.codex).toEqual({ enabled: true });
     });
 });

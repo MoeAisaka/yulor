@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiMachineClient } from './apiMachine';
 import { decodeBase64, decrypt } from './encryption';
 import type { Machine } from './types';
+import { detectCLIAvailability } from '@/utils/detectCLI';
+import { readDisabledCliProviders } from '@/daemon/accountQuota';
 
 const {
     mockIo,
@@ -16,6 +18,10 @@ vi.mock('socket.io-client', () => ({
 }));
 
 vi.mock('@/daemon/quotaHistory', () => ({ startQuotaHistory: vi.fn(() => vi.fn()) }));
+vi.mock('@/daemon/accountQuota', async importOriginal => ({
+    ...await importOriginal<typeof import('@/daemon/accountQuota')>(),
+    readDisabledCliProviders: vi.fn(() => new Set()),
+}));
 
 vi.mock('@/configuration', () => ({
     configuration: {
@@ -51,7 +57,9 @@ vi.mock('@/utils/detectCLI', () => ({
         claude: false,
         codex: false,
         gemini: false,
-        openclaw: false
+        openclaw: false,
+        agy: false,
+        detectedAt: 42,
     }))
 }));
 
@@ -221,6 +229,36 @@ describe('ApiMachineClient socket reconnection', () => {
         await Promise.resolve();
         expect(publishedMetadata(mockSocket).some((m: any) => 'managedUpgrades' in m || m.happyCliVersion !== 'test')).toBe(false);
         client.shutdown();
+    });
+
+    it('publishes the same effective CLI availability locally and remotely on dashboard changes', async () => {
+        vi.useFakeTimers();
+        mockSocket.emitWithAck.mockImplementation(() => new Promise(() => {}));
+        const detected = { claude: true, codex: true, agy: true, gemini: true, openclaw: false, detectedAt: 42 };
+        const disabled = new Set<'claude' | 'codex' | 'agy'>(['agy']);
+        vi.mocked(detectCLIAvailability).mockReturnValue(detected);
+        vi.mocked(readDisabledCliProviders).mockReturnValue(disabled);
+        const client = new ApiMachineClient('fake-token', makeMachine());
+        const changed = vi.fn();
+        client.onCliAvailabilityChanged = changed;
+        try {
+            client.connect();
+            emitSocketEvent('connect');
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(changed).toHaveBeenCalledOnce();
+            disabled.add('codex');
+            await vi.advanceTimersByTimeAsync(20_000);
+            disabled.clear();
+            await vi.advanceTimersByTimeAsync(20_000);
+            const expected = [{ ...detected, agy: false }, { ...detected, agy: false, codex: false }, detected];
+            expect(changed.mock.calls.map(([availability]) => availability)).toEqual(expected);
+            expect(publishedMetadata(mockSocket).map((m: any) => m.cliAvailability)).toEqual(expected);
+            expect(detected.agy).toBe(true);
+        } finally {
+            client.shutdown();
+            vi.mocked(detectCLIAvailability).mockReset();
+            vi.mocked(readDisabledCliProviders).mockReset();
+        }
     });
 
     it('emits machine-alive immediately when the socket connects', async () => {

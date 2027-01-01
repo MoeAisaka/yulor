@@ -80,7 +80,9 @@ The source device's `quota-dashboard.json` may include:
 ```
 
 This is explicit operator configuration, not inferred from installing a binary or
-from a transient collector failure. Plan is an operator label, not an assertion
+from a transient collector failure. Setting `"enabled": false` also removes that
+engine from the machine's advertised `cliAvailability`, egress health probes, and
+worker/routine routing until re-enabled. Plan is an operator label, not an assertion
 that the provider has granted eligibility. Omitting configuration retains legacy
 Codex/Claude behavior; Antigravity collection is opt-in. Re-enabling a service
 makes it visible on the next source refresh. No browser credentials are involved.

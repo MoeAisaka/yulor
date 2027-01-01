@@ -259,6 +259,56 @@ describe('isGroupSafeMcpPermissionRequest', () => {
         expect(check('read_resource', { ServerName: 'nowledge-mem', Uri: 'nowledgemem://memory/private' })).toBe(false);
     });
 
+    it('allows only verified image-generator calls in autonomous specialist mode', () => {
+        const ask = (mode: 'yolo' | 'read-only' | 'default', rawInput: unknown, args?: unknown) =>
+            isSpecialistAuthorizedPermissionRequest({ toolCall: { name: 'invoke_subagent', rawInput, args } },
+                { mode, allowedServers: new Set() });
+        const image = { TypeName: 'image-generator', Prompt: 'sunrise' };
+        const batchSingle = { Subagents: [{ TypeName: 'image-generator', Prompt: 'sunrise' }] };
+        const batchMulti = { Subagents: [{ TypeName: 'image-generator', Prompt: 'a' }, { TypeName: 'image-generator', Prompt: 'b' }] };
+        expect(ask('yolo', image, { ...image })).toBe(true);
+        expect(ask('yolo', image)).toBe(true);
+        expect(ask('yolo', undefined, image)).toBe(true);
+        expect(ask('yolo', batchSingle)).toBe(true);
+        expect(ask('yolo', batchMulti)).toBe(true);
+        expect(ask('default', image)).toBe(false);
+        expect(ask('read-only', image)).toBe(false);
+        expect(ask('default', batchSingle)).toBe(false);
+        expect(ask('read-only', batchSingle)).toBe(false);
+        for (const invalid of [
+            undefined, null, [], {},
+            { TypeName: 'other' }, { TypeName: 'image-generator ' }, { typeName: 'image-generator' },
+            Object.create(image),
+            { Subagents: [] },
+            { Subagents: 'image-generator' },
+            { Subagents: [{ TypeName: 'image-generator' }, { TypeName: 'self' }] },
+            { Subagents: [Object.create(image)] },
+            { TypeName: 'image-generator', Subagents: [{ TypeName: 'self' }] },
+            { TypeName: 'image-generator', Subagents: [{ TypeName: 'image-generator' }] },
+        ]) {
+            expect(ask('yolo', invalid)).toBe(false);
+        }
+        expect(ask('yolo', image, { TypeName: 'other' })).toBe(false);
+        expect(ask('yolo', { TypeName: 'other' }, image)).toBe(false);
+        expect(ask('yolo', batchSingle, { Subagents: [{ TypeName: 'self' }] })).toBe(false);
+    });
+
+    it('limits autonomous external tool grants to the exact mounted server and preserves internal guards', () => {
+        const allowedServers = new Set(['docs', 'lmc', 'happy', 'nowledge-mem']);
+        const ask = (server: string, tool: string, mode: 'yolo' | 'default' | 'read-only' = 'yolo') =>
+            isSpecialistAuthorizedPermissionRequest({ toolCall: { name: 'call_mcp_tool',
+                rawInput: { ServerName: server, ToolName: tool } } }, { mode, allowedServers });
+        expect(ask('docs', 'browser_click')).toBe(true);
+        expect(ask('docs', 'browser_click', 'read-only')).toBe(false);
+        expect(ask('docs', 'browser_click', 'default')).toBe(false);
+        expect(ask('unlisted', 'browser_click')).toBe(false);
+        expect(ask('docs', 'bad/path')).toBe(false);
+        expect(ask('docs', 'a'.repeat(129))).toBe(false);
+        expect(ask('lmc', 'admin_manage_members')).toBe(false);
+        expect(ask('happy', 'manage_lan_ssh')).toBe(false);
+        expect(ask('nowledge-mem', 'memory_delete')).toBe(false);
+    });
+
     it('autonomous mode allows local work and delivery but cannot bypass MCP governance', () => {
         const opts = { mode: 'yolo' as const, allowedServers: new Set(['docs']), readOnlyNmem: true };
         const ask = (server: string, name: string) => isSpecialistAuthorizedPermissionRequest({

@@ -12,6 +12,7 @@ import type { CodexContextLimits } from '@/codex/contextLimits';
  */
 
 import { startQuotaHistory } from '@/daemon/quotaHistory';
+import { applyDisabledCliProviders, readDisabledCliProviders } from '@/daemon/accountQuota';
 import type { QuotaObservation } from 'lmc-wire';
 import { io, Socket } from 'socket.io-client';
 import { logger } from '@/ui/logger';
@@ -178,6 +179,7 @@ export class ApiMachineClient {
     private stopQuotaHistory: (() => void) | null = null;
     private keepAliveInterval: NodeJS.Timeout | null = null;
     private lastKnownCLIAvailability: CLIAvailability | null = null;
+    onCliAvailabilityChanged?: (availability: CLIAvailability) => void;
     private lastKnownResumeSupport: ResumeSupport | null = null;
     private rpcHandlerManager: RpcHandlerManager;
     private resumeSessionHandler: ((sessionId: string, options?: { model?: string; effort?: string; permissionMode?: string; codexServiceTier?: CodexServiceTier; codexContextLimits?: CodexContextLimits }) => Promise<SpawnSessionResult>) | null = null;
@@ -792,7 +794,7 @@ export class ApiMachineClient {
         this.socket.emit('machine-alive', payload);
 
         // Re-detect CLI availability and push metadata update if changed
-        const newAvailability = detectCLIAvailability();
+        const newAvailability = applyDisabledCliProviders(detectCLIAvailability(), readDisabledCliProviders());
         const prev = this.lastKnownCLIAvailability;
         const newResumeSupport = detectResumeSupport();
         const prevResume = this.lastKnownResumeSupport;
@@ -813,6 +815,7 @@ export class ApiMachineClient {
         if (cliAvailabilityChanged || resumeSupportChanged) {
             this.lastKnownCLIAvailability = newAvailability;
             this.lastKnownResumeSupport = newResumeSupport;
+            if (cliAvailabilityChanged) this.onCliAvailabilityChanged?.(newAvailability);
             this.updateMachineMetadata((metadata) => ({
                 ...(metadata || {} as any),
                 cliAvailability: newAvailability,

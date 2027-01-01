@@ -576,6 +576,46 @@ describe('useGroupedMessages', () => {
         expect(ungrouped.map((item) => item.id)).not.toContain('worker-report-mail');
         expect(ungrouped.map((item) => item.id)).toContain('orphan-report-mail');
     });
+
+    it('starts a new turn when an absorbed worker report wakes the Hub after a yielded reply', () => {
+        const receipt: Message = { kind: 'user-text', id: 'receipt', localId: null, createdAt: 1, text: 'specialist receipt' };
+        const assign: ToolCallMessage = {
+            ...toolMessage('assign-1', 2),
+            tool: {
+                ...toolMessage('assign-1', 2).tool,
+                name: 'call_mcp_tool',
+                input: { ServerName: 'lmc', ToolName: 'assign_task', Arguments: { id: 'task-1', attempt: 1, sessionId: 'w1', goal: 'Review' } },
+            },
+        };
+        const yieldedReply: Message = { kind: 'agent-text', id: 'reply-1', localId: null, createdAt: 3, text: '收到历史专员回执，等 CR 回传。' };
+        const workerWakeup: Message = {
+            kind: 'user-text',
+            id: 'worker-wakeup',
+            localId: null,
+            createdAt: 10,
+            text: '[from your worker · MacMini · Claude · 【cr】]\nThis is your worker session (w1) reporting.\n\n[report task-1 · attempt 1 · done]\nsummary  ACCEPTED',
+        };
+        const liveThinking: Message = { kind: 'agent-text', id: 'think-2', localId: null, createdAt: 11, text: 'Reviewing worker report', isThinking: true };
+        const liveTool: ToolCallMessage = {
+            ...toolMessage('live-tool', 12),
+            tool: { ...toolMessage('live-tool', 12).tool, state: 'running', completedAt: null },
+        };
+
+        const newestFirst: Message[] = [liveTool, liveThinking, workerWakeup, yieldedReply, assign, receipt];
+        const grouped = groupMessagesForDisplay(newestFirst, true, { collapseCurrentTurn: false, timelineCurrentTurn: true });
+
+        // The live turn (work-live-tool + think-2) must stay strictly AFTER reply-1,
+        // never swallowing the yielded reply into turn 0's execution group.
+        expect(grouped.map((item) => ({ type: item.type, id: item.id }))).toEqual([
+            { type: 'agent-work-group', id: 'work-live-tool' },
+            { type: 'message', id: 'think-2' },
+            { type: 'message', id: 'reply-1' },
+            { type: 'message', id: 'assign-1' },
+            { type: 'message', id: 'receipt' },
+        ]);
+        const liveGroup = grouped.find((item) => item.id === 'work-live-tool');
+        expect(liveGroup && liveGroup.type === 'agent-work-group' ? liveGroup.messages.map((m) => m.id) : []).toEqual(['live-tool']);
+    });
 });
 
 describe('user attachments share their prompt bubble', () => {

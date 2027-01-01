@@ -118,14 +118,24 @@ export function selectTimelineItems(items: TimelineItem[], expanded: boolean, ac
     const visible = (step: TimelineStep) => step.status !== 'completed'
         || (expanded && (!active || showEarlier || recent.has(step.id)));
     const result: TimelineItem[] = [];
+    let earlierInsertIndex: number | null = null;
     for (const item of items) {
         if (item.type === 'message') result.push(item);
-        else if (item.type === 'step') { if (visible(item)) result.push(item); }
-        else {
+        else if (item.type === 'step') {
+            if (visible(item)) result.push(item);
+            else if (earlierInsertIndex === null) earlierInsertIndex = result.length;
+        } else {
             const selected = item.steps.filter(visible);
+            if (selected.length < item.steps.length && earlierInsertIndex === null) {
+                earlierInsertIndex = result.length;
+            }
             if (selected.length === 1) result.push(selected[0]);
             else if (selected.length > 1) result.push({ ...item, steps: selected });
         }
     }
-    return { items: result, hiddenCount: steps.filter(step => !visible(step)).length };
+    return {
+        items: result,
+        hiddenCount: steps.filter(step => !visible(step)).length,
+        earlierInsertIndex: earlierInsertIndex ?? 0,
+    };
 }

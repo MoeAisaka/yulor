@@ -8,6 +8,7 @@ import os from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { configuration } from '@/configuration';
 import type { EngineConcurrency } from './engineConcurrency';
+import type { CLIAvailability } from '@/utils/detectCLI';
 import {
     AccountQuotaSnapshotSchema,
     type AccountQuotaExternalHostConcurrency,
@@ -68,21 +69,40 @@ function sanitizeCliAccountSlot(raw: unknown): CliAccountSlot | undefined {
     };
 }
 
+const CLI_PROVIDERS = ['claude', 'codex', 'agy'] as const;
+
+function readProviderSettings(path: string): Record<string, unknown> {
+    try {
+        if (!existsSync(path) || statSync(path).size > 64 * 1024) return {};
+        return record(record(JSON.parse(readFileSync(path, 'utf8'))).providers);
+    } catch {
+        return {};
+    }
+}
+
+/** Only explicit opt-outs override local executable discovery. */
+export function readDisabledCliProviders(path = settingsPath()): ReadonlySet<AccountQuotaProvider['engine']> {
+    const providers = readProviderSettings(path);
+    return new Set(CLI_PROVIDERS.filter(engine => record(providers[engine]).enabled === false));
+}
+
+export function applyDisabledCliProviders(avail: CLIAvailability, disabled: ReadonlySet<string>): CLIAvailability {
+    const effective = { ...avail };
+    for (const engine of CLI_PROVIDERS) {
+        if (disabled.has(engine)) effective[engine] = false;
+    }
+    return effective;
+}
+
 /** Read non-secret local CLI subscription slot labels for MachineMetadata declaration. */
 export function readCliAccountSlots(path = settingsPath()): CliAccountsMetadata | undefined {
-    try {
-        if (!existsSync(path) || statSync(path).size > 64 * 1024) return undefined;
-        const parsed = record(JSON.parse(readFileSync(path, 'utf8')));
-        const providers = record(parsed.providers);
-        const slots: CliAccountsMetadata = {};
-        for (const engine of ['claude', 'codex', 'agy'] as const) {
-            const slot = sanitizeCliAccountSlot(providers[engine]);
-            if (slot) slots[engine] = slot;
-        }
-        return Object.keys(slots).length > 0 ? slots : undefined;
-    } catch {
-        return undefined;
+    const providers = readProviderSettings(path);
+    const slots: CliAccountsMetadata = {};
+    for (const engine of CLI_PROVIDERS) {
+        const slot = sanitizeCliAccountSlot(providers[engine]);
+        if (slot) slots[engine] = slot;
     }
+    return Object.keys(slots).length > 0 ? slots : undefined;
 }
 
 export function projectAccountQuota(raw: unknown, now = Date.now()): AccountQuotaSnapshot {

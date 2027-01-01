@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.238` · `Agent 1.2.378`** — Group chats can query shared knowledge in read-only mode. After a handoff, replies stay linked to the original message. Claude and Codex workers start reliably in isolated Linux sessions.
+> **`v2.10.239` · `Agent 1.2.379`** — Hub replies stay in order when a worker reports back. Specialists can keep waiting for reports after a tool request is denied. Disabled engines disappear from the list at the next heartbeat.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

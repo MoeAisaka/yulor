@@ -4703,6 +4703,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         }) => ReturnType<SpecialistRouteDeps['dispatchSpecialistSession']>;
         stopSpecialistSession: NonNullable<SpecialistRouteDeps['stopSpecialistSession']>;
     } = {
+        loadSessionActivity: ids => db.session.findMany({
+            where: { id: { in: ids } }, select: { id: true, active: true, lastActiveAt: true },
+        }),
         resolveDingtalkGroupReplyTarget: sid => dingtalkBot.resolveDingtalkGroupReplyTarget(sid) ?? personalBots.resolveDingtalkGroupReplyTarget(sid),
         registerDingtalkGroupReceipt: (sid, target) => (target.personalOwnerAccountId ? personalBots : dingtalkBot).registerDingtalkGroupReceipt(sid, target),
         origin,

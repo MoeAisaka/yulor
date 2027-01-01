@@ -49,6 +49,10 @@ describe('Digital Specialists (v2.10.160)', () => {
     let lookupFailure: 'partial' | 'rejected' | undefined;
     let beforePrepare: (() => void) | undefined;
     const knowledgeSources = new Map<string, { seq: number; text: string }>();
+    type Activity = { id: string; active: boolean; lastActiveAt: Date };
+    const loadSessionActivity = vi.fn(async (_ids: string[]): Promise<Activity[]> => []);
+    const revokeSpecialistSessionTokens = vi.fn(async () => {});
+    const notifyRealtime = vi.fn();
     const cleanupChildWorkers = vi.fn(async (_parent: string) => {});
 
     const invalidBindings = new Set<string>();
@@ -107,6 +111,9 @@ describe('Digital Specialists (v2.10.160)', () => {
         attachOrResumeSession.mockClear();
         nowMs = Date.UTC(2026, 11, 26, 1, 30, 0); // 2026-12-26 09:30 Asia/Shanghai
         nextSessionSeq = 1;
+        loadSessionActivity.mockReset().mockResolvedValue([]);
+        revokeSpecialistSessionTokens.mockClear();
+        notifyRealtime.mockClear();
 
         knowledgeSources.clear();
         cleanupChildWorkers.mockClear();
@@ -128,6 +135,9 @@ describe('Digital Specialists (v2.10.160)', () => {
                 return pendingChild ? options?.failUnreviewed?.() ?? null : finish();
             },
             cleanupChildWorkers,
+            loadSessionActivity,
+            revokeSpecialistSessionTokens,
+            notifyRealtime,
             onAudit: hrAudit,
             onPublishReviewRequested: reviewRequested,
             origin: 'https://yulor.example.com',
@@ -277,6 +287,83 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         return res;
     }
+
+    describe('offline specialist sessions', () => {
+        const grace = 5 * 60_000;
+        async function startRun() {
+            const result = await createSampleSpecialist({ triggers: { manualEnabled: true } });
+            const { run } = specialistStore.createRun({
+                specialistId: result.json().specialist.id, triggerKind: 'manual', triggeredByAccountId: 'acct_owner',
+                triggeredByName: 'Owner', inputTitle: 'Check', inputPrompt: 'Check status',
+            }, nowMs);
+            const sessionId = 'sess_spec_1';
+            specialistStore.markRunDispatched(run.id, sessionId, nowMs);
+            const offline = { id: sessionId, active: false, lastActiveAt: new Date(nowMs) };
+            loadSessionActivity.mockResolvedValue([offline]);
+            notifyRealtime.mockClear();
+            return { runId: run.id, sessionId, offline };
+        }
+
+        it('fails once at five minutes and uses the existing cleanup and notification path', async () => {
+            const { runId, sessionId } = await startRun();
+            nowMs += grace - 1;
+            expect((await scheduler.tick()).reaped).toBe(0);
+            expect(loadSessionActivity).not.toHaveBeenCalled();
+            nowMs++;
+            expect((await scheduler.tick()).reaped).toBe(1);
+            expect(specialistStore.getRun(runId)).toMatchObject({
+                status: 'failed', sessionId, completedAt: nowMs, progressNote: null, error: expect.stringContaining('离线'),
+            });
+            expect(stoppedSessions).toEqual([{ machineId: 'mach_1', sessionId }]);
+            expect(cleanupChildWorkers).toHaveBeenCalledWith(sessionId);
+            expect(revokeSpecialistSessionTokens).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+            expect(notifyRealtime).toHaveBeenCalledWith(expect.arrayContaining(['acct_owner']));
+            expect((await scheduler.tick()).reaped).toBe(0);
+            expect(finishAlerts).toEqual([expect.objectContaining({ runId, status: 'failed' })]);
+        });
+
+        it.each(['active', 'recent', 'missing', 'invalid', 'database error', 'reconnected', 'recheck error'])(
+            'keeps running if session evidence is %s', async scenario => {
+                const { runId, offline } = await startRun();
+                nowMs += grace;
+                if (scenario === 'active') loadSessionActivity.mockResolvedValue([{ ...offline, active: true }]);
+                if (scenario === 'recent') loadSessionActivity.mockResolvedValue([{ ...offline, lastActiveAt: new Date(nowMs - grace + 1) }]);
+                if (scenario === 'missing') loadSessionActivity.mockResolvedValue([]);
+                if (scenario === 'invalid') loadSessionActivity.mockResolvedValue([{ ...offline, lastActiveAt: new Date(NaN) }]);
+                if (scenario === 'database error') loadSessionActivity.mockRejectedValue(new Error('unavailable'));
+                if (scenario === 'reconnected') loadSessionActivity.mockResolvedValueOnce([offline]).mockResolvedValue([{ ...offline, active: true }]);
+                if (scenario === 'recheck error') loadSessionActivity.mockResolvedValueOnce([offline]).mockRejectedValue(new Error('unavailable'));
+                expect((await scheduler.tick()).reaped).toBe(0);
+                expect(specialistStore.getRun(runId)?.status).toBe('running');
+                expect(stoppedSessions).toEqual([]);
+                expect(cleanupChildWorkers).not.toHaveBeenCalled();
+            });
+
+        it.each(['progress', 'escalate', 'rebind', 'complete'] as const)('respects %s during presence lookup', async action => {
+            const { runId, sessionId, offline } = await startRun();
+            nowMs += grace;
+            loadSessionActivity.mockResolvedValueOnce([offline]).mockImplementationOnce(async () => {
+                if (action === 'rebind') specialistStore.markRunDispatched(runId, 'sess_spec_2', nowMs - grace);
+                else specialistStore.reportFromSession({ runId, sessionId, action, note: 'Working',
+                    reason: 'Review', proposedAction: 'Confirm', summary: 'Done' }, nowMs);
+                return [offline];
+            });
+            expect((await scheduler.tick()).reaped).toBe(0);
+            expect(loadSessionActivity).toHaveBeenCalledTimes(2);
+            expect(specialistStore.getRun(runId)?.status).toBe(action === 'escalate' ? 'needs_approval'
+                : action === 'complete' ? 'completed' : 'running');
+            expect(stoppedSessions).toEqual([]);
+        });
+
+        it('skips approvals even after five minutes without activity', async () => {
+            const { runId, sessionId } = await startRun();
+            specialistStore.reportFromSession({ runId, sessionId, action: 'escalate', reason: 'Check', proposedAction: 'Confirm' }, nowMs);
+            nowMs += grace;
+            expect((await scheduler.tick()).reaped).toBe(0);
+            expect(loadSessionActivity).not.toHaveBeenCalled();
+            expect(specialistStore.getRun(runId)?.status).toBe('needs_approval');
+        });
+    });
 
     const knowledgeCall = (id: string) =>
         (actor: string, method: 'POST' | 'GET' | 'DELETE', suffix = '', payload?: object) =>

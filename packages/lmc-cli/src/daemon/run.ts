@@ -7,7 +7,7 @@ import { resolveCanonicalHostClaudeConfigDir, startClaudeCredentialSync } from '
 import { startMachineSystemDiagnostics } from './machineSystemDiagnostics';
 import { startMachineResources } from './machineResources';
 import { startAiTraffic } from './aiTraffic';
-import { startEgressHealth } from './egressHealth';
+import { defaultProbeEndpoint, startEgressHealth } from './egressHealth';
 import { reportClusterHealthSignal } from './clusterTurnDeltaSync';
 import { startIsolatedBrowserIdleReaper } from './sharedBrowserManager';
 import { resumableSpecialistHistory, specialistReuseReceipts } from './specialistReuse';
@@ -108,7 +108,7 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
-import { createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots } from './accountQuota';
+import { applyDisabledCliProviders, createAccountQuotaHandler, createSetQuotaSlotHandler, hasAccountQuotaSource, machineConcurrencyCounts, readCliAccountSlots, readDisabledCliProviders } from './accountQuota';
 import { setAgyEgressUnreachableProvider } from './antigravityQuota';
 import { createEngineConcurrencyTracker, engineFromFlavor, type EngineConcurrency } from './engineConcurrency';
 import { computeHostKey, createHostConcurrencyBridge, fetchCenterPoolPeersHttp } from './hostConcurrency';
@@ -209,7 +209,7 @@ export const initialMachineMetadata: MachineMetadata = {
   happyHomeDir: configuration.lmcHomeDir,
   lmcHomeDir: configuration.lmcHomeDir,
   happyLibDir: projectPath(),
-  cliAvailability: detectCLIAvailability(),
+  cliAvailability: applyDisabledCliProviders(detectCLIAvailability(), readDisabledCliProviders()),
   resumeSupport: { ...detectResumeSupport(), rpcAvailable: true },
 };
 
@@ -1633,6 +1633,11 @@ export async function startDaemon(): Promise<void> {
 
     // Create realtime machine session
     const apiMachine = api.machineSyncClient(machine);
+    let liveCliAvailability = startupMachineMetadata.cliAvailability;
+    apiMachine.onCliAvailabilityChanged = availability => {
+      liveCliAvailability = availability;
+      notifyCapabilitiesChanged();
+    };
     // Live detections keep their own refresh path; everything else is declared here.
     const { cliAvailability: _cli, resumeSupport: _resume, ...initialDeclaredMetadata } = startupMachineMetadata;
     let declaredMachineMetadata: Partial<MachineMetadata> = { ...initialDeclaredMetadata };
@@ -2782,7 +2787,11 @@ export async function startDaemon(): Promise<void> {
     });
     const egressHealthController = startEgressHealth({
       lmcHomeDir: configuration.lmcHomeDir,
-      engines: () => (['claude', 'codex', 'agy'] as const).filter((eng) => startupMachineMetadata.cliAvailability?.[eng] === true),
+      engines: () => (['claude', 'codex', 'agy'] as const).filter((eng) => liveCliAvailability?.[eng] === true),
+      // The probe loop falls back to every engine for an empty list.
+      probeEndpoint: async opts => liveCliAvailability?.[opts.engine]
+        ? defaultProbeEndpoint(opts)
+        : { ok: false, latencyMs: 0, error: 'probe_unsupported' },
       publish: egressHealth => apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), egressHealth })),
       onSignal: event => {
         reportClusterHealthSignal({
@@ -2831,7 +2840,7 @@ export async function startDaemon(): Promise<void> {
             await fetchSessionMetadataFromServer(credentials.token, sid)
           ) as IsolatedWorkerMetaLike | null,
           defaultDirectory: currentDefaultWorkspaceDir,
-          cliAvailability: startupMachineMetadata.cliAvailability,
+          cliAvailability: liveCliAvailability,
           resumeWorker: async (sid) => {
             const woke = await resumeSession(sid, { allowFreshWhenUnstarted: true });
             return woke.type === 'success' && woke.sessionId
@@ -2839,6 +2848,8 @@ export async function startDaemon(): Promise<void> {
               : { ok: false, error: woke.type === 'error' ? woke.errorMessage : undefined };
           },
           spawnWorker: async (req) => {
+            // The routine resolver falls back to its preferred agent if all are unavailable.
+            if (!liveCliAvailability?.[req.agent]) return { ok: false, error: 'Routine engine unavailable' };
             const spawned = await spawnSession({
               directory: req.directory,
               agent: req.agent,
@@ -2860,7 +2871,7 @@ export async function startDaemon(): Promise<void> {
       token: credentials.token,
       machineId,
       daemonInstanceId: missionDaemonInstanceId,
-      isEngineAvailable: (eng) => startupMachineMetadata.cliAvailability?.[eng] === true,
+      isEngineAvailable: (eng) => liveCliAvailability?.[eng] === true,
       hasLiveSession: (sid) => Boolean(findLiveSession(sid)?.pid),
       isSessionBusy: (sid) => {
         const live = findLiveSession(sid);

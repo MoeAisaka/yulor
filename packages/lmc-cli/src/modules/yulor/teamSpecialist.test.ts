@@ -1,5 +1,6 @@
 import { readMemberProject } from './memberWorkspace';
 import { resolveSharedAccountWorkspacePaths } from '@/daemon/sharedAccountWorkspace';
+import * as sharedRuntime from '@/daemon/sharedRuntime';
 import { groupOutputFile } from '@/claude/utils/startHappyServer';
 import { realpathSync } from 'node:fs';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -92,9 +93,10 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         delete process.env.LMC_SPECIALIST_RUN_ID;
     });
 
-    it.each(['ordinary', 'lead', 'child'])('exposes only the authorized %s specialist MCP tools', async role => {
+    it.each(['ordinary', 'lead', 'child', 'memberRun'])('exposes only the authorized %s specialist MCP tools', async role => {
         const env = buildSpecialistEnvVars({
             specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'read-only',
+            ...(role === 'memberRun' ? { memberRun: true } : {}),
             ...(role === 'lead' ? { allowChildWorkers: true } : {}),
             ...(role === 'child' ? { specialistChildWorker: true, allowChildWorkers: true } : {}),
         });
@@ -105,30 +107,57 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             expect(PROTECTED_MANAGED_ENV_KEYS.has(name)).toBe(true);
             expect(sanitizeSessionEnvironment({ [name]: '1' })[name]).toBeUndefined();
         }
+        for (const key of ['LMC_SPECIALIST_MEMBER_RUN', 'LMC_SPECIALIST_ALLOW_CHILD_WORKERS', 'LMC_SPECIALIST_CHILD_WORKER']) {
+            vi.stubEnv(key, undefined);
+        }
         for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
         if (role === 'child') vi.stubEnv('LMC_SPECIALIST_ALLOW_CHILD_WORKERS', '1');
-        const server = await startHappyServer({ sessionId: 'self', getMetadata: () => ({}) } as any, {} as any, null,
-            { cwd: '/workspace', machineId: 'm1' } as any);
+        const runtime = vi.spyOn(sharedRuntime, 'getSharedRuntime').mockReturnValue(role === 'memberRun'
+            ? { specialistMemberRun: true, specialistService: true, machineId: 'm1', accountId: 'acct_test',
+                accountUsername: '__specialist__sp_12345678', specialistId: 'sp_12345678',
+                specialistRunId: 'sr_1234567890', project: 'sp_12345678' } as never : null);
+        let stop: (() => void) | undefined;
         try {
+            const server = await startHappyServer({ sessionId: 'self', getMetadata: () => ({}) } as any, {} as any, null,
+                { cwd: '/workspace', machineId: 'm1' } as any);
+            stop = server.stop;
             expect(server.includeAdminTools).toBe(false);
-            const permitted = (name: string) => isSpecialistAuthorizedPermissionRequest({
-                toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: name, Arguments: {} } },
-            }, { mode: 'read-only', allowedServers: new Set() });
+            const samples: Record<string, object> = {
+                change_title: { title: 'Review' }, collab_room: { action: 'read' },
+                publish_file: { path: 'report.md' }, resource_hub_sync: { action: 'search' },
+            };
+            const permitted = (name: string, mode: 'default' | 'read-only' | 'yolo' = 'read-only') =>
+                isSpecialistAuthorizedPermissionRequest({
+                    toolCall: { name: 'call_mcp_tool', rawInput: { ServerName: 'lmc', ToolName: name, Arguments: samples[name] ?? {} } },
+                }, { mode, allowedServers: new Set() });
+            for (const name of server.toolNames) {
+                for (const mode of ['read-only', 'default', 'yolo'] as const) {
+                    expect(permitted(name, mode), role + '/' + mode + '/' + name).toBe(true);
+                }
+            }
+            expect(server.toolNames.includes('read_member_workspace')).toBe(role === 'memberRun');
+            expect(server.toolNames.includes('list_marketplace')).toBe(role === 'memberRun');
             expect(permitted('team_specialist')).toBe(role !== 'child');
             expect(permitted('report_task')).toBe(role === 'child');
             for (const name of leadTools) {
-                expect(permitted(name), name).toBe(role === 'lead');
-                expect(specialistToolAllowed(name)).toBe(role === 'lead');
-                expect(server.toolNames.includes(name as any), name).toBe(role === 'lead');
+                const allowed = role === 'lead' || (role === 'memberRun'
+                    && ['list_machines', 'get_quota_status', 'read_session_transcript'].includes(name));
+                expect(permitted(name), name).toBe(allowed);
+                expect(specialistToolAllowed(name)).toBe(allowed);
+                expect(server.toolNames.includes(name as any), name).toBe(allowed);
             }
             expect(server.toolNames.includes('report_task')).toBe(role === 'child');
             expect(server.toolNames.includes('team_specialist')).toBe(role !== 'child');
             expect(server.toolNames.includes('collab_room')).toBe(role !== 'child');
-            for (const name of ['manage_lan_ssh', 'manage_extensions', 'admin_manage_members', 'manage_routines']) {
+            for (const name of ['manage_lan_ssh', 'manage_extensions', 'admin_manage_members', 'manage_routines',
+                'present_interactive_panel', 'await_ui_action', 'create_checkpoint', 'list_checkpoints', 'diff_checkpoint',
+                'restore_checkpoint', 'preview_status', 'preview_inspect', 'browser_inspect_diagnostics', 'run_workflow']) {
                 expect(server.toolNames).not.toContain(name);
+                expect(permitted(name, 'yolo')).toBe(false);
             }
         } finally {
-            server.stop();
+            stop?.();
+            runtime.mockRestore();
             vi.unstubAllEnvs();
         }
     });
@@ -531,6 +560,47 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
             await vi.advanceTimersByTimeAsync(30_000);
             expect(post).toHaveBeenCalledTimes(['accepted', 'rejected'].includes(state) ? 1 : 0);
         } finally { vi.useRealTimers(); }
+    });
+
+    it.each(['queued', 'dispatched', 'done', 'during-lookup', 'idle'])('defers permission denials only while work remains (%s)', async state => {
+        vi.useFakeTimers();
+        try {
+            let queued = state === 'queued';
+            const board = ['dispatched', 'done'].includes(state) ? [{ state, counterpart: 'child' }] : [];
+            const post = vi.fn(async () => {});
+            const guard = createSpecialistUnreportedTurnGuard({
+                runId: 'run', sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fake',
+                hasPendingMessages: () => queued,
+                metadata: () => ({ orchestration: { role: 'hub', workers: [], board } }) as never,
+                httpClient: { post, get: async () => {
+                    if (state === 'during-lookup') queued = true;
+                    return { data: { status: 'running' } };
+                } },
+            });
+            const denied = { deniedPermissionInTurn: true, deniedTool: 'unavailable', lastTurnAssistantText: 'starting', postToolAssistantText: '' };
+            expect(await settleSpecialistTurnOutput(guard, denied)).toBe(state === 'idle');
+            if (state === 'idle') {
+                expect(post).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ action: 'fail' }), expect.anything());
+                return;
+            }
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(post).not.toHaveBeenCalled();
+            guard.onTurnStarted();
+            queued = false;
+            board.length = 0;
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(post).not.toHaveBeenCalled();
+            expect(await guard.onTurnFailed('fatal', { fatal: true })).toBe(true);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('allows only syntactically valid external MCP names in autonomous mode', () => {
+        for (const name of ['browser_click', 'runCode', 'delete_branch', 'tool.v2-3', 'a'.repeat(128)]) {
+            expect(isSpecialistSafeMcpToolName(name, 'yolo')).toBe(true);
+        }
+        for (const name of ['', ' tool', 'tool ', '_tool', '.tool', 'bad/name', 'bad\nname', 'a'.repeat(129)]) {
+            expect(isSpecialistSafeMcpToolName(name, 'yolo')).toBe(false);
+        }
     });
 
     it('does not block on an unassigned binding and closes fatal failures with outstanding children', async () => {

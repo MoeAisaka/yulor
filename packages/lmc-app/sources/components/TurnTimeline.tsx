@@ -64,13 +64,16 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
     let alwaysVisibleRows: React.ReactNode[] = [];
     let foldableRows: React.ReactNode[] = [];
     let sectionKey = 'header';
-    if (expandedSelection.hiddenCount > 0) {
+    let earlierInserted = expandedSelection.hiddenCount <= 0;
+    const pushEarlierRow = () => {
+        if (earlierInserted) return;
+        earlierInserted = true;
         foldableRows.push(
             <EdgePressable key="earlier" testID="timeline-earlier" accessibilityRole="button" onPress={() => setShowEarlier(true)} style={styles.earlier}>
                 <Text style={styles.earlierText}>{t('toolGroup.timeline.earlier', { count: expandedSelection.hiddenCount })}</Text>
             </EdgePressable>,
         );
-    }
+    };
     const foldableCount = expandedSelection.items.reduce((sum, item) => (
         item.type === 'step' ? sum + (item.status === 'completed' ? 1 : 0)
             : item.type === 'parallel' ? sum + (item.steps.every((s) => s.status === 'completed') ? item.steps.length : 0)
@@ -124,9 +127,17 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
         alwaysVisibleRows = [];
         foldableRows = [];
     };
-    for (const item of expandedSelection.items) {
+    for (let idx = 0; idx < expandedSelection.items.length; idx++) {
+        const item = expandedSelection.items[idx];
+        if (!earlierInserted && idx === expandedSelection.earlierInsertIndex) {
+            pushEarlierRow();
+        }
         if (item.type === 'message') {
-            flush();
+            // Leading progress prose before any process step stays chronologically
+            // above the first process card instead of pushing an empty header card above it.
+            if (alwaysVisibleRows.length > 0 || foldableRows.length > 0) {
+                flush();
+            }
             sections.push(
                 <MessageView key={item.id} message={item.message} metadata={metadata} sessionId={sessionId} withinChatColumn />
             );
@@ -151,6 +162,7 @@ export const TurnTimeline = React.memo(function TurnTimeline({ group, metadata, 
             else alwaysVisibleRows.push(node);
         }
     }
+    pushEarlierRow();
     flush();
     if (collapseFooter && lastFoldableSectionIndex >= 0) {
         sections.splice(lastFoldableSectionIndex + 1, 0, collapseFooter);

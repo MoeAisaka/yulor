@@ -1,7 +1,7 @@
 import os from 'node:os';
 import type { CliAccountsMetadata, DiscoveredModel, EngineModelCatalog, ModelCatalogs } from 'lmc-wire';
 import { configuration } from '@/configuration';
-import { readCliAccountSlots } from './accountQuota';
+import { applyDisabledCliProviders, readCliAccountSlots, readDisabledCliProviders } from './accountQuota';
 import { detectCLIAvailability, type CLIAvailability } from '@/utils/detectCLI';
 import { readModelCatalogs } from '@/runtime/modelCatalogCache';
 import { readPoeSettings } from '@/runtime/poe';
@@ -340,6 +340,7 @@ export interface BuildLocalCapabilityOptions {
     includeAccountSlots?: boolean;
     now?: () => number;
     detectCli?: () => CLIAvailability;
+    readDisabledProviders?: () => ReadonlySet<string>;
     readAccounts?: () => CliAccountsMetadata | undefined;
     readCatalogs?: () => ModelCatalogs;
     readConcurrency?: () => MachineConcurrencySnapshot | undefined;
@@ -356,7 +357,10 @@ export interface BuildLocalCapabilityOptions {
 export function buildLocalMachineCapabilities(opts: BuildLocalCapabilityOptions): MachineCapabilityEntry {
     const now = opts.now ?? Date.now;
     const includeAccountSlots = opts.includeAccountSlots !== false;
-    const cliAvailability = compactCliAvailability((opts.detectCli ?? detectCLIAvailability)());
+    const cliAvailability = compactCliAvailability(applyDisabledCliProviders(
+        (opts.detectCli ?? detectCLIAvailability)(),
+        (opts.readDisabledProviders ?? readDisabledCliProviders)(),
+    ));
     const cliAccounts = includeAccountSlots
         ? sanitizeCliAccounts((opts.readAccounts ?? readCliAccountSlots)())
         : undefined;

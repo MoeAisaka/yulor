@@ -356,15 +356,38 @@ export function groupToolCallsForDisplay(
     return result;
 }
 
+function hasPrecedingAssistantReply(
+    messages: readonly Message[],
+    absorbedUserIndex: number,
+    absorbedMessageIds: ReadonlySet<string>,
+): boolean {
+    for (let j = absorbedUserIndex + 1; j < messages.length; j++) {
+        const prev = messages[j];
+        if (prev.kind === 'user-text') return false;
+        if (prev.kind === 'agent-event' || isThinkingMessage(prev) || isInvisibleMessage(prev) || absorbedMessageIds.has(prev.id)) {
+            continue;
+        }
+        return prev.kind === 'agent-text';
+    }
+    return false;
+}
+
 function getTurnAssignments(messages: Message[], absorbedMessageIds: ReadonlySet<string>): number[] {
     // Newest-first → turn 0 is the current assistant turn.
-    // Worker report mails absorbed into an execution unit card must not split
-    // the Hub's turn in half.
+    // Worker report mails absorbed into an execution unit card do not split an
+    // active in-turn `await_report` flow, but when a mail wakes the Hub AFTER
+    // the Hub already yielded a previous turn with an assistant reply, it starts
+    // a fresh turn so older replies never merge into the new turn's timeline.
     const turnOf = new Array<number>(messages.length);
     let turn = 0;
     for (let i = 0; i < messages.length; i++) {
         turnOf[i] = turn;
-        if (messages[i].kind === 'user-text' && !absorbedMessageIds.has(messages[i].id)) turn++;
+        if (
+            messages[i].kind === 'user-text'
+            && (!absorbedMessageIds.has(messages[i].id) || hasPrecedingAssistantReply(messages, i, absorbedMessageIds))
+        ) {
+            turn++;
+        }
     }
     return turnOf;
 }

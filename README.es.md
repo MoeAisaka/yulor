@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.238` · `Agent 1.2.378`** — Los grupos pueden consultar el conocimiento compartido en modo de solo lectura. Tras una transferencia, cada respuesta sigue vinculada al mensaje original. Se corrigió el inicio de Claude y Codex en sesiones aisladas de Linux.
+> **`v2.10.239` · `Agent 1.2.379`** — Las respuestas del centro mantienen su orden al llegar un informe. Los especialistas pueden seguir esperando informes si se les deniega el uso de una herramienta. Los motores desactivados desaparecen de la lista en la siguiente actualización de estado.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
