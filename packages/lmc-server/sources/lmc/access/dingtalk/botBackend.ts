@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { botSessionError, caughtBotSessionFailure } from './botSessionFailure';
-import { readTurnAsset } from './botAssets';
+import { completedDmSources, readTurnAsset } from './botAssets';
 import { db } from '@/storage/db';
 import { allocateSessionSeqBatch, allocateUserSeq } from '@/storage/seq';
 import { randomKeyNaked } from '@/utils/randomKeyNaked';
@@ -241,7 +241,9 @@ export function createDingtalkBotBackend(deps: {
             const marker = meta?.dingtalkBot as { mode?: unknown; conversationId?: unknown } | undefined;
             if (input.groupId ? marker?.mode !== 'group' || marker.conversationId !== input.groupId
                 : strictBotScope(meta) === 'group') return null;
-            return readTurnAsset({ ...input, directPublication: !input.groupId && input.directPublication });
+            const scopes = input.groupId || !meta ? [] : completedDmSources(input.accountId, input.sessionId,
+                specialistStore.listRunsForSourceSession(input.sessionId), id => specialistStore.getSpecialist(id));
+            return readTurnAsset({ ...input, directPublication: !input.groupId && input.directPublication }, scopes.map(s => s.scope));
         },
         async findSender(corpId, userId) {
             const row = await db.lmcDingtalkBinding.findUnique({

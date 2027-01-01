@@ -1,7 +1,8 @@
 import { inflateRawSync } from 'node:zlib';
 import { createStandardZip } from '../../resourceHub/nativeBundleAssets';
 import { expect, it, vi } from 'vitest';
-import { collectInlineImages, deliverNativeFile, mobileAnswer, reportLink } from './botPresentation';
+import { wrapDingtalkExternalLinks } from './forwardFormat';
+import { deliverRichReceipt, savedFileReferences, collectInlineImages, deliverNativeFile, mobileAnswer, reportLink } from './botPresentation';
 import { DINGTALK_MEDIA_UPLOAD_URL, DINGTALK_PROACTIVE_DM_URL, DINGTALK_GROUP_SEND_URL } from './botReply';
 import { BOT_MEDIA_MAX_FILE_BYTES, detectBotMediaMime, nativeBotMediaName, safeGroupMedia } from './botMedia';
 import type { FetchLike } from './client';
@@ -165,4 +166,197 @@ it.each([true, false])('hides receipt frames and embedded predictions before ext
     expect(output).not.toMatch(/机密|internal|建议|untrusted|sr_1234|图片无法展示/);
     expect(images).toEqual([]);
     expect(mobileAnswer('正文\n<untrusted-specialist-input kind="receipt">机密', { isGroup, streaming: true })).toBe('正文');
+});
+
+it('extracts only canonical same-origin or relative file IDs without accepting a suffix of an arbitrary URL', () => {
+    const id = '87749962-1368-48cb-a826-e57a5f034fc1';
+    const origin = 'https://example.test';
+    const path = '/saved-files/' + id;
+    const refs = savedFileReferences('![chart](' + path + ') [file](' + origin + path + ')', origin);
+    expect(refs).toEqual({ ids: [id], text: '![chart](' + path + ') [file](' + origin + path + ')' });
+    for (const link of ['https://bad.test' + path, 'https://bad.test?url=' + path,
+        'https://example.test@bad.test' + path, '//' + origin + path, origin + '/other' + path,
+        path + '?key=hidden', path + '/extra', path + '#share', path + '-x', '../..' + path]) {
+        expect(savedFileReferences('[x](' + link + ')', origin).ids).toEqual([]);
+    }
+});
+
+const chart = async () => ({ name: 'chart](@other).png', bytes: png, mimeType: 'image/png' });
+const documentFile = async () => ({ name: 'report.pdf', bytes: Buffer.from('%PDF-1.7\n'), mimeType: 'application/pdf' });
+
+function receiptApi(failure?: 'upload' | 'sampleFile' | 'sampleMarkdown') {
+    const log = vi.fn();
+    const sent: { key: string; url: string; param: Record<string, string> }[] = [];
+    let uploads = 0;
+    const fetch: FetchLike = async (url, init) => {
+        const upload = url.startsWith(DINGTALK_MEDIA_UPLOAD_URL);
+        const op = upload ? 'upload' : JSON.parse(init!.body!).msgKey;
+        if (upload) uploads++;
+        else sent.push({ key: op, url, param: JSON.parse(JSON.parse(init!.body!).msgParam) });
+        if (op === failure) return { status: 403, ok: false, json: async () => ({ code: 'private-value', errmsg: 'internal' }) };
+        return { status: 200, ok: true, json: async () => ({ errcode: 0, media_id: '@media_' + uploads }) };
+    };
+    return { log, fetch, getAppToken: async () => 'dummy', sent, uploads: () => uploads };
+}
+
+it.each([true, false])('embeds one sanitized image, preserves external links and sends files natively (group=%s)', async isGroup => {
+    const api = receiptApi();
+    const extra = vi.fn(chart);
+    expect(await deliverRichReceipt(api, { ...target, isGroup }, 'Ready', '[report](https://example.test/report)',
+        [chart, documentFile, documentFile, documentFile, extra])).toBe(true);
+    expect(extra).not.toHaveBeenCalled();
+    expect(api.uploads()).toBe(4);
+    expect(api.sent.map(s => s.key)).toEqual(['sampleMarkdown', 'sampleFile', 'sampleFile', 'sampleFile']);
+    expect(api.sent.every(s => s.url === (isGroup ? DINGTALK_GROUP_SEND_URL : DINGTALK_PROACTIVE_DM_URL))).toBe(true);
+    const { text } = api.sent[0].param;
+    expect(text).toContain('dingtalk://');
+    expect(text).toMatch(/!\[[^\]()@]*\]\(@media_1\)$/);
+    expect(wrapDingtalkExternalLinks(text)).toEqual(text);
+    expect(api.sent[1].param).toEqual({ mediaId: '@media_2', fileName: 'report.pdf', fileType: 'pdf' });
+});
+
+it('budgets after wrapping links and falls back to a separate image without splitting a tag or uploading twice', async () => {
+    const api = receiptApi();
+    expect(await deliverRichReceipt(api, target, 'Result', 'a'.repeat(3950) + ' [link](https://example.test/x)', [chart])).toBe(true);
+    expect(api.sent.map(s => s.key)).toEqual(['sampleMarkdown', 'sampleImageMsg']);
+    expect(api.sent[0].param.text.length).toBeLessThanOrEqual(4000);
+    expect(api.sent[0].param.text).not.toContain('![');
+    expect(api.sent[1].param).toEqual({ photoURL: '@media_1' });
+    expect(api.uploads()).toBe(1);
+});
+
+it('sends images separately after an incomplete code fence', async () => {
+    const api = receiptApi();
+    expect(await deliverRichReceipt(api, target, 'Result', '~~~text\ncode', [chart])).toBe(true);
+    expect(api.sent.map(s => s.key)).toEqual(['sampleMarkdown', 'sampleImageMsg']);
+});
+
+it.each(['upload', 'sampleFile'] as const)('commits the text exactly once even if %s fails, without leaking details', async failure => {
+    const api = receiptApi(failure);
+    expect(await deliverRichReceipt(api, target, 'Result', 'Body', [
+        async () => { throw new Error('private-value'); }, documentFile,
+    ])).toBe(true);
+    expect(api.sent.filter(s => s.key === 'sampleMarkdown')).toHaveLength(1);
+    expect(api.log).toHaveBeenCalled();
+    expect(JSON.stringify(api.log.mock.calls)).not.toMatch(/private-value|internal|report\.pdf|dummy/);
+});
+
+it('does not send orphan files when the primary Markdown delivery fails', async () => {
+    const api = receiptApi('sampleMarkdown');
+    expect(await deliverRichReceipt(api, target, 'Result', 'Body', [documentFile])).toBe(false);
+    expect(api.sent.map(s => s.key)).toEqual(['sampleMarkdown']);
+});
+
+const origin = 'https://example.test';
+const fileId = (index: number) => '87749962-1368-48cb-a826-e57a5f034fc' + index;
+const link = (index: number) => '/saved-files/' + fileId(index);
+
+it('recognizes Markdown delimiters, Chinese text and punctuation without granting a foreign origin', () => {
+    for (const body of ['**X**', '\x60X\x60', '|X|', '（X）、', '附件X在这里', '文件，X。', 'X?download=1', '查看X?download=1即可']) {
+        const text = body.replace('X', link(1));
+        expect(savedFileReferences(text, origin)).toEqual({ ids: [fileId(1)], text });
+    }
+    expect(savedFileReferences('|' + link(1) + '|' + link(2) + '|', origin).ids).toEqual([fileId(1), fileId(2)]);
+    const alias = 'https://files.test:8443';
+    expect(savedFileReferences('见' + alias + link(1) + '。', origin, [alias]).ids).toEqual([fileId(1)]);
+    for (const base of ['https://other.test', 'https://files.test', 'https://files.test.attacker.test:8443',
+        'http://files.test:8443', 'https://other.test/path/文', 'https://other.test?next=', '//other.test',
+        'https://files.test:8443@other.test', 'https://other.test?next=' + alias]) {
+        expect(savedFileReferences('**' + base + link(1) + '**', origin, [alias]).ids).toEqual([]);
+    }
+});
+
+it('honors the two configured origin lists without accepting invalid or credentialed origins', () => {
+    try {
+        vi.stubEnv('LMC_SAVED_FILE_ORIGINS', 'invalid, https://one.test/, https://bad.test/path');
+        vi.stubEnv('EXPO_PUBLIC_LMC_SAVED_FILE_ORIGINS', 'https://two.test,https://user@three.test');
+        const text = ['one', 'two', 'bad', 'three'].map((host, i) => 'https://' + host + '.test' + link(i)).join(' ');
+        expect(savedFileReferences(text, origin).ids).toEqual([fileId(0), fileId(1)]);
+        expect(savedFileReferences(text, origin, []).ids).toEqual([]);
+    } finally { vi.unstubAllEnvs(); }
+});
+
+it.each(['missing', 'gif', 'mp4', 'oversized', 'upload', 'sampleFile'] as const)('preserves the DM link on %s', async scenario => {
+    const api = receiptApi(scenario === 'upload' || scenario === 'sampleFile' ? scenario : undefined);
+    const body = '[download](' + link(1) + '?download=1)';
+    const read = Object.assign(async () => {
+        if (scenario === 'missing') return null;
+        if (scenario === 'gif') return { name: 'test.gif', bytes: Buffer.from('GIF89a'), mimeType: 'image/gif' };
+        if (scenario === 'mp4') return { name: 'test.mp4', bytes: Buffer.from('ftyp'), mimeType: 'video/mp4' };
+        if (scenario === 'oversized') return { name: 'large.png', bytes: Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]), mimeType: 'image/png' };
+        return scenario === 'upload' ? chart() : documentFile();
+    }, { assetId: fileId(1) });
+    expect(await deliverRichReceipt(api, target, 'Result', body, [read])).toBe(true);
+    expect(api.sent.filter(s => s.key === 'sampleMarkdown').map(s => s.param.text)).toEqual([body]);
+    expect(api.uploads()).toBe(['upload', 'sampleFile'].includes(scenario) ? 1 : 0);
+    if (scenario === 'sampleFile') expect(api.sent[1].key).toBe('sampleFile');
+});
+
+it('removes only links backed by inline images and keeps files and links beyond the four-upload cap', async () => {
+    const api = receiptApi();
+    const body = [0, 1, 2, 3, 4, 5].map(i => '[item' + i + '](' + link(i) + ')').join(' ');
+    const readers = [chart, documentFile, chart, documentFile, chart, documentFile]
+        .map((read, i) => Object.assign(vi.fn(read), { assetId: fileId(i) }));
+    expect(await deliverRichReceipt(api, target, 'Result', body, readers)).toBe(true);
+    const text = api.sent[0].param.text;
+    expect(api.uploads()).toBe(4);
+    expect(api.sent.map(s => s.key)).toEqual(['sampleMarkdown', 'sampleFile', 'sampleFile']);
+    expect(text).toContain('](@media_1)');
+    expect(text).toContain('](@media_3)');
+    for (const i of [0, 2]) expect(text).not.toContain(link(i));
+    for (const i of [1, 3, 4, 5]) expect(text).toContain(link(i));
+});
+
+it('keeps a successfully uploaded but non-embedded image URL and sends it separately', async () => {
+    const api = receiptApi();
+    const body = '~~~text\n' + link(0);
+    expect(await deliverRichReceipt(api, target, 'Result', body, [Object.assign(vi.fn(chart), { assetId: fileId(0) })])).toBe(true);
+    expect(api.sent[0].param.text).toBe(body);
+    expect(api.sent[1].key).toBe('sampleImageMsg');
+});
+
+it.each([false, true])('preserves the truncation hint and never clips an image tag (group=%s)', async isGroup => {
+    const api = receiptApi();
+    expect(await deliverRichReceipt(api, { ...target, isGroup }, 'Result', 'A'.repeat(4100), [chart])).toBe(true);
+    expect(api.sent[0].param.text).toContain('内容较长，已截断');
+    expect(api.sent[0].param.text.length).toBeLessThanOrEqual(4000);
+    expect(api.sent[0].param.text).not.toContain('![');
+    expect(api.sent[1].key).toBe('sampleImageMsg');
+});
+
+it('adds a count-only group notice for read/upload failures even when truncating', async () => {
+    const api = receiptApi('upload');
+    expect(await deliverRichReceipt(api, { ...target, isGroup: true }, 'Result', link(1) + ' ' + 'x'.repeat(5000),
+        [async () => null, chart, async () => { throw new Error('private'); }])).toBe(true);
+    expect(api.sent).toHaveLength(1);
+    expect(api.sent[0].param.text).toContain('内容较长，已截断');
+    expect(api.sent[0].param.text).toMatch(/（另有 3 个附件未能送达）$/);
+    expect(api.sent[0].param.text.length).toBeLessThanOrEqual(4000);
+    expect(JSON.stringify(api.sent)).not.toMatch(/saved-files|private|chart/);
+});
+
+it('sends only a count after a failed group file send without replaying the committed body', async () => {
+    const api = receiptApi('sampleFile');
+    expect(await deliverRichReceipt(api, { ...target, isGroup: true }, 'Result', 'Body', [documentFile])).toBe(true);
+    expect(api.sent.filter(s => s.key === 'sampleMarkdown').map(s => s.param.text)).toEqual(['Body', '（另有 1 个附件未能送达）']);
+});
+
+it('does not let browser URL wrapping truncate a fallback download that fits in the original DM', async () => {
+    const api = receiptApi();
+    const body = 'x'.repeat(3910) + ' [report](' + origin + link(0) + ')';
+    expect(wrapDingtalkExternalLinks(body).length).toBeGreaterThan(4000);
+    expect(await deliverRichReceipt({ ...api, origin }, target, 'Result', body, [async () => null])).toBe(true);
+    expect(api.sent[0].param.text).toBe(body);
+});
+
+it('replaces only the trusted origin of an embedded image, even if a foreign link has the same UUID', async () => {
+    const api = receiptApi();
+    const foreign = 'https://other.test' + link(0);
+    const body = '![chart](' + origin + link(0) + '?download=1) [other](' + foreign + ')';
+    const read = Object.assign(vi.fn(chart), { assetId: fileId(0) });
+    expect(await deliverRichReceipt({ ...api, origin }, target, 'Result', body, [read])).toBe(true);
+    const text = decodeURIComponent(api.sent[0].param.text);
+    expect(text).toContain(foreign);
+    expect(text).not.toContain(origin + link(0));
+    expect(text).toContain('](@media_1)');
 });

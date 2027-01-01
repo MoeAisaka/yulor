@@ -172,6 +172,8 @@ import {
 import { sendProactiveDmMarkdown, sendProactiveDmMessage, uploadDingtalkRobotMedia } from './access/dingtalk/botReply';
 import { consoleNotificationRoute, incidentGate, lastConsoleReply } from './access/dingtalk/consoleEvents';
 import { hasDmOrigin, getActiveBotTurnChannel } from './access/dingtalk/botTurnAttribution';
+import { completedDmSources, consoleDmReceipt, readScopedDingtalkAsset } from './access/dingtalk/botAssets';
+import { deliverRichReceipt } from './access/dingtalk/botPresentation';
 import { createDingtalkBotBackend } from './access/dingtalk/botBackend';
 import { onBeforeShutdown, onShutdown } from '@/utils/shutdown';
 import { createDepartmentSyncCache, listKnownDepartments, prismaDepartmentStore, resolveAccountDepartments, resolveDepartmentFromDeptIds, syncAllDingtalkDepartments, syncMemberDepartment, type AccountDepartmentInfo } from './access/dingtalk/departments';
@@ -1081,37 +1083,29 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 });
             },
             deliverDingtalkDm: async (input) => {
-                if (dtCredentials) {
-                    return sendProactiveDmMarkdown(
-                        {
-                            fetch: fetch as unknown as FetchLike,
-                            getAppToken: () => dingtalkClientFor(dtCredentials).getAppToken(),
-                            onFailure: (detail) => logDingtalkDmFailure('company-bot', detail),
-                        },
-                        {
-                            robotCode: dtCredentials.appKey,
-                            userId: input.userId,
-                            title: input.title,
-                            text: input.text,
-                        },
-                    );
+                const credentials = dtCredentials ?? (input.accountId && await resolvePersonalBotCredentialsForAccount(input.accountId));
+                if (!credentials) return false;
+                const getAppToken = () => dtCredentials ? dingtalkClientFor(dtCredentials).getAppToken()
+                    : personalBotAppTokenFor(credentials);
+                if (input.attachments?.length) {
+                    const guardedFetch: FetchLike = async (url, init) => {
+                        if (!input.accountId || !await input.recipientCurrent?.()) throw new Error('Recipient unavailable');
+                        const live = resolveDingtalkRuntime();
+                        const current = dtCredentials ? (live.botActive && live.credentials)
+                            : await resolvePersonalBotCredentialsForAccount(input.accountId);
+                        if (!current || current.appKey !== credentials.appKey || current.corpId !== credentials.corpId) {
+                            throw new Error('Bot unavailable');
+                        }
+                        return (fetch as unknown as FetchLike)(url, init);
+                    };
+                    return deliverRichReceipt({ origin, fetch: guardedFetch, getAppToken, log: message => console.warn(message) },
+                        { isGroup: false, senderStaffId: input.userId, conversationId: '', robotCode: credentials.appKey },
+                        input.title, input.text, input.attachments);
                 }
-                if (!input.accountId) return false;
-                const personalCreds = await resolvePersonalBotCredentialsForAccount(input.accountId);
-                if (!personalCreds) return false;
-                return sendProactiveDmMarkdown(
-                    {
-                        fetch: fetch as unknown as FetchLike,
-                        getAppToken: () => personalBotAppTokenFor(personalCreds),
-                        onFailure: (detail) => logDingtalkDmFailure('personal-bot', detail),
-                    },
-                    {
-                        robotCode: personalCreds.appKey,
-                        userId: input.userId,
-                        title: input.title,
-                        text: input.text,
-                    },
-                );
+                return sendProactiveDmMarkdown({
+                    fetch: fetch as unknown as FetchLike, getAppToken,
+                    onFailure: detail => logDingtalkDmFailure(dtCredentials ? 'company-bot' : 'personal-bot', detail),
+                }, { robotCode: credentials.appKey, userId: input.userId, title: input.title, text: input.text });
             },
         };
     };
@@ -1166,19 +1160,30 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     .map(a => notifySessionEventDingtalk(deps, { ...input, userId: a.id })));
             }
             const rows = await db.sessionMessage.findMany({
-                where: { sessionId }, orderBy: { seq: 'desc' }, take: 250, select: { seq: true, content: true },
+                where: { sessionId }, orderBy: { seq: 'desc' }, take: 250, select: { seq: true, localId: true, content: true },
             });
-            const reply = lastConsoleReply(rows.map(row => {
+            const records = rows.map(row => {
                 const cipher = (row.content as { c?: string })?.c;
-                return { seq: row.seq, record: cipher ? reader.decrypt(cipher) : null };
-            }));
+                return { seq: row.seq, localId: row.localId, record: cipher ? reader.decrypt(cipher) : null };
+            });
+            const reply = lastConsoleReply(records);
             if (runId && rows.length) return settleTurn(sessionId, userId, runId, reply?.summary ?? '', rows[0].seq);
             if (!reply) return;
             if (!reply.wake || !hasDmOrigin(sessionId) || (deliveredDm.get(sessionId) ?? -1) >= reply.seq) return;
-            if (specialistStore.listRunsForSourceSession(sessionId).some(r => ['queued', 'running', 'needs_approval'].includes(r.status))) return;
+            const runs = specialistStore.listRunsForSourceSession(sessionId);
+            if (runs.some(r => ['queued', 'running', 'needs_approval'].includes(r.status))) return;
+            const wakeKeys = new Set<string>();
+            for (const row of records) {
+                if (row.seq <= (deliveredDm.get(sessionId) ?? -1)) break;
+                if ((row.record as { role?: string } | null)?.role !== 'user') continue;
+                if (!row.localId?.startsWith('specialist-receipt:')) break;
+                wakeKeys.add(row.localId);
+            }
+            const sources = completedDmSources(userId, sessionId, runs, id => specialistStore.getSpecialist(id));
+            const receipt = consoleDmReceipt(reply.summary, origin, userId, sessionId, sources, wakeKeys);
             deliveredDm.set(sessionId, reply.seq);
             if (deliveredDm.size > 2000) deliveredDm.delete(deliveredDm.keys().next().value!);
-            if (!await notifyConsoleDm(deps, userId, '任务结果', reply.summary) && deliveredDm.get(sessionId) === reply.seq) {
+            if (!await notifyConsoleDm(deps, userId, '任务结果', receipt.text, receipt.attachments) && deliveredDm.get(sessionId) === reply.seq) {
                 deliveredDm.delete(sessionId);
             }
         } finally { reader.close(); }
@@ -4674,6 +4679,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         return deliverSpecialistReceipt({
             group: {
                 origin,
+                readAsset: readScopedDingtalkAsset,
                 isPublicReport: id => isNativeResourceHubEnabled() && nativeResourceHubStore.isPublicGroupResource(id),
                 sendGroupMarkdown: (target, title, text) => (target.personalOwnerAccountId ? personalBots : dingtalkBot).sendGroupMarkdown(target, title, text),
             },

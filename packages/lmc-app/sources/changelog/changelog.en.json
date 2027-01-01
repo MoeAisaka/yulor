@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.240 — Group specialist tool retention and subagent key hardening",
+  "latestTitle": "Yulor 2.10.241 — Inline images and native file attachments in DingTalk",
   "entries": [
+    {
+      "title": "Yulor 2.10.241 — Inline images and native file attachments in DingTalk",
+      "summary": "2027-01-01 · View specialist images and files in DingTalk on mobile data without opening an internal download link.",
+      "markdown": "- **Direct and group replies** Asynchronous Hub replies and specialist group receipts show images inline. Images that do not fit are sent separately. Interactive DM cards can also deliver specialist images and files.\n- **File attachments** PDFs, Office documents and archives arrive as DingTalk files. Some text formats are packaged as ZIP files. Each asynchronous receipt supports up to four attachments. Attachment failures do not resend delivered text.\n- **Access checks** Direct messages verify the requester and source session. Group receipts include only files declared by the matching run and recheck group access before uploads and sends.\n- **Downloads and mentions** Direct messages keep download links for files that do not appear inline. Group receipts mention the requester when the session webhook is available. If attachments fail, the group sees only the count, with no private links."
+    },
     {
       "title": "Yulor 2.10.240 — Group specialist tool retention and subagent key hardening",
       "summary": "2027-01-01 · Specialists dispatched from group chats now keep their approved service tools alongside group read-only tools, and subagent permission checks reject case-variant keys.",

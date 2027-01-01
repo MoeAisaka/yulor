@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.240` · `Agent 1.2.380`** — Les spécialistes sollicités depuis un groupe et leurs agents conservent leurs outils autorisés. Le bot du groupe reste limité aux outils de lecture seule approuvés pour les groupes.
+> **`v2.10.241` · `Agent 1.2.380`** — Dans les conversations privées et de groupe sur DingTalk, les réponses peuvent afficher les images dans le message et joindre des fichiers. Chaque réponse asynchrone accepte jusqu’à quatre pièces jointes.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

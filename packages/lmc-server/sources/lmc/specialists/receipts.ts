@@ -1,5 +1,8 @@
 import { frameUntrustedSpecialistInput } from './inputFrame';
-import { groupReceipt } from './groupReceipt';
+import type { BotAttachment } from '../access/dingtalk/botPresentation';
+import type { readScopedDingtalkAsset } from '../access/dingtalk/botAssets';
+import { isGroupPublicSpecialist } from './groupAccess';
+import { groupReceipt, specialistFileIds } from './groupReceipt';
 import type { DigitalSpecialist, SpecialistRun, DingtalkGroupReplyTarget } from './types';
 import type { DingtalkBotBackend } from '../access/dingtalk/botBridge';
 
@@ -7,7 +10,8 @@ type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserM
     group?: {
         origin: string;
         isPublicReport(id: string): boolean;
-        sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
+        readAsset?: typeof readScopedDingtalkAsset;
+        sendGroupMarkdown(target: DingtalkGroupReplyTarget & { attachments?: BotAttachment[] }, title: string, text: string): Promise<boolean>;
     };
     ownsSession(accountId: string, sessionId: string): Promise<boolean>;
     acceptExisting?: boolean;
@@ -18,7 +22,7 @@ type ReceiptPort = Pick<DingtalkBotBackend, 'attachOrResumeSession' | 'postUserM
 const pending = new Set<string>();
 
 export async function deliverSpecialistReceipt(port: ReceiptPort, run: SpecialistRun,
-    specialist?: Pick<DigitalSpecialist, 'avatarFile' | 'badgeNumber'> | null) {
+    specialist?: DigitalSpecialist | null) {
     const { sourceSessionId: sessionId, triggeredByAccountId: accountId, status } = run;
     if (run.dingtalkGroupReplyTarget) {
         if (!port.group) return false;
@@ -28,7 +32,17 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
         try {
             const message = groupReceipt(run, port.group.origin, port.group.isPublicReport);
             if (!message) return false;
-            return await port.group.sendGroupMarkdown(run.dingtalkGroupReplyTarget, message.title, message.text);
+            const target = run.dingtalkGroupReplyTarget;
+            const read = port.group.readAsset;
+            // Only a registered turn can carry files. A legacy target can still receive text.
+            if (read && target.turnId && status === 'completed' && run.sessionId && run.createdAt > 0
+                && specialist?.serviceAccountId && specialist.id === run.specialistId
+                && run.executionSnapshot?.groupPublicAtDispatch && isGroupPublicSpecialist(specialist)) {
+                const scope = { accountId: specialist.serviceAccountId, sessionId: run.sessionId, since: run.createdAt };
+                const attachments = specialistFileIds(run.deliverables, port.group.origin).map(id => () => read(id, [scope]));
+                if (attachments.length) return await port.group.sendGroupMarkdown({ ...target, attachments }, message.title, message.text);
+            }
+            return await port.group.sendGroupMarkdown(target, message.title, message.text);
         } finally {
             pending.delete(key);
         }

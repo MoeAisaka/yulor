@@ -3525,6 +3525,22 @@ describe('AI reply card and native delivery', () => {
         expect(files.map(c => JSON.parse(c.body.msgParam).fileName)).toEqual(reads.map((_, i) => 'report-' + i + '.zip'));
     });
 
+    it('passes only canonical DM links with the verified source identity, preserving the card and native image', async () => {
+        const w = world({ runtime });
+        const alice = w.member('staff001');
+        const id = '87749962-1368-48cb-a826-e57a5f034fc1';
+        const read = vi.fn(async () => ({ name: 'chart.png', bytes: pngBytes(2, 2), mimeType: 'image/png' }));
+        w.backend.readTurnAsset = read;
+        await w.turn(dm('chart'), sid => {
+            w.emit(sid, agentText('[chart](' + ORIGIN + '/saved-files/' + id + ') [bad](https://other.test/saved-files/' + id.slice(0, -1) + '2)'));
+            w.emit(sid, turnEnd);
+        });
+        expect(read).toHaveBeenCalledExactlyOnceWith({ accountId: alice.accountId, sessionId: 'sess-1',
+            since: expect.any(Number), directPublication: false, id });
+        expect(w.http.some(c => c.url === DINGTALK_CARD_CREATE_URL)).toBe(true);
+        expect(w.proactive().filter(item => item.msgKey === 'sampleImageMsg')).toHaveLength(1);
+    });
+
     it('limits body-only links to four, redacts asset read failures and continues delivery', async () => {
         const log = vi.fn();
         const w = world({ runtime, log });
@@ -4118,6 +4134,55 @@ describe('DingTalk turn boundaries and recovery', () => {
         expect(w.replies().at(-1)).toBe('Bob 的结论');
         expect(JSON.stringify(w.http)).not.toContain('迟到');
         expect(w.live()).toHaveLength(0);
+    });
+
+    it.each(['ok', 'expired', 'fallback', 'revoked', 'disabled', 'after-upload', 'long'] as const)('guards group media at read, upload and send time (%s)', async scenario => {
+        const w = world({ runtime: unifiedRuntime, dingtalk: { webhookStatus: scenario === 'fallback' ? 500 : 200 } });
+        w.member('staff001');
+        const first = w.bridge.handleMessage(group('report'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+        w.http.length = 0;
+        if (scenario === 'expired' || scenario === 'after-upload') w.advance(3_600_001);
+        const image = vi.fn(async () => ({ name: 'chart.png', bytes: pngBytes(2, 2), mimeType: 'image/png' }));
+        const file = vi.fn(async () => ({ name: 'report.pdf', bytes: pdfBytes(), mimeType: 'application/pdf' }));
+        const rich = { ...target, attachments: [image, file] };
+        expect(await w.bridge.sendGroupMarkdown({ ...rich, turnId: 'forged' }, 'Done', 'Body')).toBe(false);
+        expect(image).not.toHaveBeenCalled();
+        let tokens = 0;
+        w.backend.getAppToken = async () => {
+            if (scenario === 'revoked') w.runtime.botAllowedGroups = [];
+            if (scenario === 'disabled') w.runtime.botActive = false;
+            if (scenario === 'after-upload' && ++tokens === 3) w.runtime.botAllowedGroups = [];
+            return 'dummy';
+        };
+        const ok = ['ok', 'expired', 'fallback', 'long'].includes(scenario);
+        const body = scenario === 'long' ? 'x'.repeat(4100) : '@staff001 Body';
+        expect(await w.bridge.sendGroupMarkdown(rich, 'Done', body)).toBe(ok);
+        const uploads = w.http.filter(c => c.url === DINGTALK_MEDIA_UPLOAD_URL);
+        const allowedAtUpload = ok || scenario === 'after-upload';
+        expect(uploads).toHaveLength(allowedAtUpload ? 2 : 0);
+        expect(file).toHaveBeenCalledTimes(allowedAtUpload ? 1 : 0);
+        const sent = w.http.filter(c => c.url === DINGTALK_GROUP_SEND_URL);
+        const hooks = w.http.filter(c => c.url === WEBHOOK);
+        expect(hooks).toHaveLength(ok && scenario !== 'expired' ? 1 : 0);
+        if (hooks.length) {
+            expect(hooks[0].body.at.atUserIds).toEqual(['staff001']);
+            if (scenario === 'long') {
+                expect(hooks[0].body.markdown.text).toContain('内容较长，已截断');
+                expect(hooks[0].body.markdown.text.length).toBeLessThanOrEqual(4000);
+            } else expect(hooks[0].body.markdown.text).toContain('![chart.png](media-test)');
+        }
+        if (scenario === 'expired' || scenario === 'fallback') {
+            expect(sent.map(c => c.body.msgKey)).toEqual(['sampleMarkdown', 'sampleFile']);
+            expect(JSON.parse(sent[0].body.msgParam).text).toContain('![chart.png](media-test)');
+        } else if (scenario === 'ok') expect(sent.map(c => c.body.msgKey)).toEqual(['sampleFile']);
+        else if (scenario === 'long') expect(sent.map(c => c.body.msgKey)).toEqual(['sampleImageMsg', 'sampleFile']);
+        else expect(sent).toHaveLength(0);
+        expect(sent.every(c => c.body.openConversationId === target.conversationId)).toBe(true);
     });
 
     it('persists the receipt at dispatch and rechecks group access after a timeout and reload', async () => {

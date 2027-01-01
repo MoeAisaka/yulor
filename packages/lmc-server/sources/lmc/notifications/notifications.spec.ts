@@ -341,6 +341,29 @@ describe('unified notifications store, service & routes', () => {
         expect(deliveries).toHaveLength(1);
     });
 
+    it('keeps console attachments lazy until DM consent, rechecking the binding and opt-out during delivery', async () => {
+        const read = vi.fn(async () => null);
+        const recipient: NotificationRecipient = { accountId: 'requester', role: 'admin', dingtalkUserId: 'staff' };
+        const send = vi.fn<NonNullable<UnifiedNotifierDeps['deliverDingtalkDm']>>(async () => true);
+        const deps: UnifiedNotifierDeps = {
+            origin: ORIGIN, deliverWebPush: async () => undefined, loadRecipient: async () => recipient, deliverDingtalkDm: send,
+        };
+        expect(await notifyConsoleDm(deps, 'other', 'Result', 'Private', [read])).toBe(false);
+        expect(send).not.toHaveBeenCalled();
+        expect(await notifyConsoleDm(deps, 'requester', 'Result', 'Ready', [read])).toBe(true);
+        const delivery = send.mock.calls[0][0];
+        expect(delivery).toMatchObject({ userId: 'staff', accountId: 'requester', attachments: [read] });
+        expect(await delivery.recipientCurrent!()).toBe(true);
+        recipient.dingtalkUserId = 'different';
+        expect(await delivery.recipientCurrent!()).toBe(false);
+        recipient.dingtalkUserId = 'staff';
+        notificationPrefsStore.updateAccountPrefs('requester', { dingtalkEnabled: false });
+        expect(await delivery.recipientCurrent!()).toBe(false);
+        expect(await notifyConsoleDm(deps, 'requester', 'Result', 'Muted', [read])).toBe(false);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 15s cooldown, bot anti-loop)', async () => {
         let nowMs = 1_000_000;
         let userActive = false;

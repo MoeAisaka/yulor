@@ -1,6 +1,6 @@
-import { stripDingtalkReceiptFrames, classifyDingtalkForwardFileAsync, convertMarkdownTablesForDingtalk, sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
+import { wrapDingtalkExternalLinks, DINGTALK_FORWARD_CHUNK_MAX_CHARS, stripDingtalkReceiptFrames, classifyDingtalkForwardFileAsync, convertMarkdownTablesForDingtalk, sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
 import { BOT_MEDIA_MAX_FILE_BYTES, nativeBotMediaName, type BotMediaFile } from './botMedia';
-import { sendProactiveDmMessage, sendProactiveGroupMessage, uploadDingtalkRobotMedia, type AiCardTarget, type DingtalkSendFailure, type DingtalkMediaFetchLike } from './botReply';
+import { boundBotReplyText, sendProactiveDmMessage, sendProactiveGroupMessage, uploadDingtalkRobotMedia, type AiCardTarget, type DingtalkSendFailure, type DingtalkMediaFetchLike } from './botReply';
 import type { FetchLike } from './client';
 
 const statuses = new Map([
@@ -83,28 +83,211 @@ export function collectInlineImages(text: string, images?: BotMediaFile[]): stri
     });
 }
 
-export async function deliverNativeFile(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; log?: (message: string) => void },
-    target: AiCardTarget, file: BotMediaFile): Promise<boolean> {
-    const failed = (operation: string, detail: DingtalkSendFailure): false => {
-        // Upstream 'code' can be arbitrary text. Only numeric API codes and fixed local categories are loggable.
-        const code = detail.code && /^(?:-?\d{1,8}|invalid_staff|flow_controlled|media_upload_failed|missing_target)$/.test(detail.code)
-            ? detail.code : 'unknown';
-        deps.log?.(`DingTalk native attachment stage=${operation}.${detail.stage} status=${Number.isInteger(detail.status) ? detail.status : 0} code=${code}`);
-        return false;
-    };
+export const MAX_RECEIPT_ASSETS = 4;
+export type BotAttachment = (() => Promise<BotMediaFile | null>) & { assetId?: string };
+
+function savedFileOrigins(origin: string, trustedOrigins?: readonly string[]) {
+    const extras = trustedOrigins ?? [process.env.LMC_SAVED_FILE_ORIGINS, process.env.EXPO_PUBLIC_LMC_SAVED_FILE_ORIGINS]
+        .flatMap(value => value?.split(',') ?? []);
+    const allowed = new Set<string>();
+    for (const candidate of [origin, ...extras]) {
+        try {
+            const url = new URL(candidate.trim());
+            if (/^https?:$/.test(url.protocol) && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash)
+                allowed.add(url.origin);
+        } catch { /* invalid configuration cannot grant access */ }
+    }
+    return allowed;
+}
+
+// Validate the literal path before URL normalization. Query parameters do not
+// grant access, and credential/share URLs are never interpreted as saved files.
+function parseSavedFile(value: string, allowed: ReadonlySet<string>): string | null {
+    const match = /^(https?:\/\/[^/?#\\\s@]+)?\/saved-files\/([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})(?:\?([a-z\d_.~%&=+-]+))?$/i.exec(value);
+    if (!match) return null;
+    if (match[1]) {
+        try { if (!allowed.has(new URL(match[1]).origin)) return null; }
+        catch { return null; }
+    }
+    if (match[3] && [...new URLSearchParams(match[3]).keys()].some(k => /key|token|secret|share|signature/i.test(k))) return null;
+    return match[2].toLowerCase();
+}
+
+export function savedFileId(value: string, origin: string, trustedOrigins?: readonly string[]): string | null {
+    return parseSavedFile(value, savedFileOrigins(origin, trustedOrigins));
+}
+
+// Extraction leaves text intact. Only a fully budgeted inline image can replace
+// its own link; neither a successful upload nor a later sampleFile send is enough.
+export function savedFileReferences(body: string, origin: string, trustedOrigins?: readonly string[],
+    embedded: ReadonlySet<string> = new Set()) {
+    const allowed = savedFileOrigins(origin, trustedOrigins);
+    const ids = new Set<string>();
+    const links = /(?:https?:\/\/[^\s/()<>\x60|*（）【】，。、《》]{1,256})?\/saved-files\/[a-f\d-]{36}(?:\?[a-z\d_.~%&=+-]+)?/gi;
+    let offset = 0;
+    let previousEnd = 0;
+    let text = '';
+    for (const m of body.matchAll(links)) {
+        const start = m.index;
+        const end = start + m[0].length;
+        if (start && !/[\s(\[<"'*|\x60：；，。（）、【《\p{Script=Han}]/u.test(body[start - 1])) continue;
+        if (end < body.length && !/[\s)\]>"'*|\x60，。！？,;；：（）、】》\p{Script=Han}]/u.test(body[end])
+            && !/^[.!?](?:\s|$)/.test(body.slice(end, end + 2))) continue;
+        // A CJK or formatting boundary inside another URL is not a new link.
+        const prefix = body.slice(previousEnd, start);
+        previousEnd = end;
+        const slash = prefix.lastIndexOf('/');
+        if (slash >= 0 && !/[\s(<>"'（）【】，。、|]/u.test(prefix.slice(slash + 1))) continue;
+        const id = parseSavedFile(m[0], allowed);
+        if (!id) continue;
+        if (ids.size < MAX_RECEIPT_ASSETS) ids.add(id);
+        if (!embedded.has(id)) continue;
+        const label = body[end] === ')' && /!?\[([^\]\n]{0,256})\]\($/.exec(body.slice(Math.max(offset, start - 260), start));
+        text += body.slice(offset, label ? start - label[0].length : start) + (label && label[1] || '图片');
+        offset = end + (label ? 1 : 0);
+    }
+    return { ids: [...ids], text: text + body.slice(offset) };
+}
+
+export function boundReceiptText(text: string, suffix = '') {
+    const limit = DINGTALK_FORWARD_CHUNK_MAX_CHARS;
+    const tail = suffix ? '\n\n' + suffix : '';
+    // boundBotReplyText counts Unicode code points; also keep the wire payload
+    // within 4000 UTF-16 units, including astral characters and the suffix.
+    const body = text.trim();
+    const room = limit - tail.length;
+    const max = body.length > room ? Array.from(body.slice(0, room)).length + tail.length : limit;
+    return boundBotReplyText(body, suffix, max);
+}
+
+type MediaDeps = { fetch: FetchLike; getAppToken: () => Promise<string>; log?: (message: string) => void };
+type Uploaded = { image: boolean; name: string; mediaId: string; fileType: string };
+
+function failed(deps: MediaDeps, operation: string, detail: DingtalkSendFailure): false {
+    // Upstream 'code' can be arbitrary text. Only numeric API codes and fixed local categories are loggable.
+    const code = detail.code && /^(?:-?\d{1,8}|invalid_staff|flow_controlled|media_upload_failed|missing_target)$/.test(detail.code)
+        ? detail.code : 'unknown';
+    deps.log?.('DingTalk native attachment stage=' + operation + '.' + detail.stage
+        + ' status=' + (Number.isInteger(detail.status) ? detail.status : 0) + ' code=' + code);
+    return false;
+}
+
+async function prepareNativeFile(deps: MediaDeps, file: BotMediaFile): Promise<Uploaded | false> {
     const name = nativeBotMediaName(file);
-    if (!name) return failed('validate', { stage: 'invalid' });
+    if (!name) return failed(deps, 'validate', { stage: 'invalid' });
     const upload = await classifyDingtalkForwardFileAsync(file.bytes, name);
-    if (upload.bytes.length > BOT_MEDIA_MAX_FILE_BYTES) return failed('package', { stage: 'invalid' });
+    if (upload.bytes.length > BOT_MEDIA_MAX_FILE_BYTES) return failed(deps, 'package', { stage: 'invalid' });
     const media = await uploadDingtalkRobotMedia({ getAppToken: deps.getAppToken, fetch: deps.fetch as unknown as DingtalkMediaFetchLike },
         { type: upload.uploadType, bytes: upload.bytes, fileName: upload.uploadName, mimeType: upload.mimeType });
-    if (!media.ok) return failed('upload', media);
-    const image = upload.msgKind === 'image';
-    const msgParam: Record<string, string> = image ? { photoURL: media.mediaId }
-        : { mediaId: media.mediaId, fileName: upload.uploadName, fileType: upload.fileType };
-    const message = { robotCode: target.robotCode, msgKey: image ? 'sampleImageMsg' as const : 'sampleFile' as const, msgParam };
+    if (!media.ok) return failed(deps, 'upload', media);
+    return { image: upload.msgKind === 'image', name: upload.uploadName, mediaId: media.mediaId, fileType: upload.fileType };
+}
+
+async function sendUploaded(deps: MediaDeps, target: AiCardTarget, file: Uploaded) {
+    const msgParam: Record<string, string> = file.image ? { photoURL: file.mediaId }
+        : { mediaId: file.mediaId, fileName: file.name, fileType: file.fileType };
+    const message = { robotCode: target.robotCode, msgKey: file.image ? 'sampleImageMsg' as const : 'sampleFile' as const, msgParam };
     const result = target.isGroup
         ? await sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId })
         : await sendProactiveDmMessage(deps, { ...message, userId: target.senderStaffId });
-    return result.ok || failed('send', result);
+    return result.ok || failed(deps, 'send', result);
+}
+
+export async function deliverNativeFile(deps: MediaDeps, target: AiCardTarget, file: BotMediaFile): Promise<boolean> {
+    const upload = await prepareNativeFile(deps, file);
+    return upload && sendUploaded(deps, target, upload);
+}
+
+function attachmentNotice(count: number) {
+    return count ? '（另有 ' + count + ' 个附件未能送达）' : '';
+}
+
+function canAppendImage(text: string) {
+    // An unfinished code block would display image syntax as plain text.
+    let fence = '';
+    for (const line of text.split('\n')) {
+        const marker = /^\s*(?:>\s*)*(\x60{3,}|~{3,})/.exec(line)?.[1];
+        if (marker) fence = !fence ? marker : marker.startsWith(fence) ? '' : fence;
+    }
+    return !fence;
+}
+
+/** Only the Markdown send controls the receipt journal. Attachment failures are best effort. */
+export async function deliverRichReceipt(deps: MediaDeps & {
+    origin?: string;
+    tryGroupWebhook?: (text: string) => Promise<boolean>;
+}, target: AiCardTarget, title: string, body: string, attachments: readonly BotAttachment[]): Promise<boolean> {
+    const uploads: Array<Uploaded & { assetId?: string }> = [];
+    const selected = attachments.slice(0, MAX_RECEIPT_ASSETS);
+    for (const read of selected) {
+        try {
+            const file = await read();
+            if (!file) {
+                failed(deps, 'read', { stage: 'invalid' });
+                continue;
+            }
+            const upload = await prepareNativeFile(deps, file);
+            if (upload) uploads.push({ ...upload, assetId: read.assetId });
+        } catch {
+            failed(deps, 'prepare', { stage: 'invalid' });
+        }
+    }
+
+    const notice = target.isGroup ? attachmentNotice(selected.length - uploads.length) : '';
+    const original = target.isGroup
+        ? body.replace(/(?:https?:\/\/[^\s/]+)?\/saved-files\/[^\s)]+/gi, '附件') : body;
+    const separate: Uploaded[] = [];
+    const embedded = new Set<string>();
+    const render = (value: string) => {
+        const raw = value.trim() || title;
+        const wrapped = wrapDingtalkExternalLinks(raw);
+        // Do not let external-browser URL expansion displace fallback links.
+        return !target.isGroup && wrapped.length > DINGTALK_FORWARD_CHUNK_MAX_CHARS && raw.includes('/saved-files/')
+            ? raw : wrapped;
+    };
+    let text = render(original);
+    let tags = '';
+    for (const upload of uploads) {
+        if (upload.image && /^[@A-Za-z0-9_.+=/-]+$/.test(upload.mediaId)) {
+            const alt = upload.name.replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 64) || '图片';
+            const tag = '\n\n![' + alt + '](' + upload.mediaId + ')';
+            // Trial-render the full message, including wrapping and any failure
+            // notice. Never discard a link for a tag that won't be delivered.
+            let candidate = text;
+            if (!target.isGroup && upload.assetId) {
+                const ids = new Set([...embedded, upload.assetId]);
+                candidate = render(savedFileReferences(original, deps.origin ?? '', undefined, ids).text);
+            }
+            const size = candidate.length + tags.length + tag.length + (notice ? notice.length + 2 : 0);
+            if (size <= DINGTALK_FORWARD_CHUNK_MAX_CHARS && canAppendImage(candidate)) {
+                if (upload.assetId) embedded.add(upload.assetId);
+                text = candidate;
+                tags += tag;
+                continue;
+            }
+        }
+        separate.push(upload);
+    }
+    text = boundReceiptText(text + tags, notice);
+    const message = { robotCode: target.robotCode, msgKey: 'sampleMarkdown' as const, msgParam: { title, text }, wrapLinks: false };
+    const viaWebhook = target.isGroup && await deps.tryGroupWebhook?.(text);
+    if (!viaWebhook) {
+        const sent = target.isGroup
+            ? await sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId })
+            : await sendProactiveDmMessage(deps, { ...message, userId: target.senderStaffId });
+        if (!sent.ok) return failed(deps, 'markdown', sent);
+    }
+    let unsent = 0;
+    for (const upload of separate) {
+        try { if (!await sendUploaded(deps, target, upload)) unsent++; }
+        catch { unsent++; failed(deps, 'send', { stage: 'network' }); }
+    }
+    // The original webhook/Markdown is already committed. Never replay it or
+    // expose a private link when a subsequent native file send fails.
+    if (target.isGroup && unsent) {
+        const result = await sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId,
+            msgParam: { title, text: attachmentNotice(unsent) } });
+        if (!result.ok) failed(deps, 'notice', result);
+    }
+    return true;
 }

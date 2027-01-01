@@ -1,3 +1,4 @@
+import type { BotAttachment } from '../access/dingtalk/botPresentation';
 import type { AccountRole } from '../access/policy';
 import { buildDingtalkGroupApprovalCardDescriptor, type ApprovalCardDescriptor } from '../access/dingtalk/approvalCards';
 import type { DingtalkGroupAllowlistRequest } from '../access/dingtalk/botBridge';
@@ -33,7 +34,8 @@ export interface UnifiedNotifierDeps {
         accountId: string,
         message: { title: string; body: string; kind: string; sessionId: string | null; url: string },
     ) => Promise<unknown>;
-    deliverDingtalkDm?: (input: { userId: string; title: string; text: string; accountId?: string }) => Promise<boolean>;
+    deliverDingtalkDm?: (input: { userId: string; title: string; text: string; accountId?: string;
+        attachments?: readonly BotAttachment[]; recipientCurrent?: () => Promise<boolean> }) => Promise<boolean>;
     /** Optional interactive approval card sender; returns true on card delivery, false to fall back to Markdown DM. */
     deliverDingtalkApprovalCard?: (input: {
         accountId: string;
@@ -976,12 +978,19 @@ export async function notifySpecialMedalGranted(
     });
 }
 
-export async function notifyConsoleDm(deps: UnifiedNotifierDeps, accountId: string, title: string, body: string) {
-    const recipient = await deps.loadRecipient?.(accountId);
-    if (!recipient?.dingtalkUserId || !deps.deliverDingtalkDm) return false;
-    const prefs = notificationPrefsStore.getAccountPrefs(accountId);
-    if (!canMemberReceiveDingtalkDm(recipient.role, notificationPrefsStore.getGlobalPolicy(), prefs)) return false;
-    return deps.deliverDingtalkDm({ accountId, userId: recipient.dingtalkUserId, title, text: body.slice(0, 4000) });
+export async function notifyConsoleDm(deps: UnifiedNotifierDeps, accountId: string, title: string, body: string,
+    attachments: readonly BotAttachment[] = []) {
+    const activeRecipient = async () => {
+        const recipient = await deps.loadRecipient?.(accountId);
+        if (!recipient?.dingtalkUserId || recipient.accountId !== accountId) return null;
+        const prefs = notificationPrefsStore.getAccountPrefs(accountId);
+        return canMemberReceiveDingtalkDm(recipient.role, notificationPrefsStore.getGlobalPolicy(), prefs)
+            ? recipient.dingtalkUserId : null;
+    };
+    const userId = await activeRecipient();
+    if (!userId || !deps.deliverDingtalkDm) return false;
+    return deps.deliverDingtalkDm({ accountId, userId, title, text: body.slice(0, 4000),
+        ...(attachments.length ? { attachments, recipientCurrent: async () => await activeRecipient() === userId } : {}) });
 }
 
 /**

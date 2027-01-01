@@ -35,7 +35,7 @@ import type { DingtalkGroupReplyTarget } from '../../specialists/types';
 import { missionStore } from '../../missions/store';
 import { type BotReplySession, createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, sendProactiveGroupMessage, boundBotReplyText, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
 import { botErrorText, botSessionError, caughtBotSessionFailure, createBotSessionNoticeReader, readBotSessionFailure, type BotSessionFailure } from './botSessionFailure';
-import { mobileAnswer, reportLink, deliverNativeFile } from './botPresentation';
+import { mobileAnswer, reportLink, deliverNativeFile, deliverRichReceipt, savedFileReferences, type BotAttachment } from './botPresentation';
 import type { TurnAsset } from './botAssets';
 import { describeBotMediaFailures, downloadBotInboundAudio, downloadBotInboundMedia, extractBotInboundMedia, type BotInboundMedia, type BotMediaFile } from './botMedia';
 import { GROUP_AUDIO_MAX_MS, groupAudioContainerMs, groupAudioDurationMs } from '../../voice/groupAudio';
@@ -1189,7 +1189,7 @@ export function createDingtalkBotBridge(deps: {
     groupTopDeptId(sessionId: string): string | undefined;
     resolveDingtalkGroupReplyTarget(sessionId: string): DingtalkGroupReplyTarget | null;
     registerDingtalkGroupReceipt(sessionId: string, expected: DingtalkGroupReplyTarget): boolean;
-    sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean>;
+    sendGroupMarkdown(target: DingtalkGroupReplyTarget & { attachments?: readonly BotAttachment[] }, title: string, text: string): Promise<boolean>;
 } {
     const now = deps.now ?? Date.now;
     const log = deps.log ?? (() => {});
@@ -1295,7 +1295,7 @@ export function createDingtalkBotBridge(deps: {
         return createHash('sha256').update(JSON.stringify([app, corp, id, turn, staff, account, ...(dept ? [dept] : [])])).digest('hex');
     }
 
-    async function sendGroupMarkdown(target: DingtalkGroupReplyTarget, title: string, text: string): Promise<boolean> {
+    async function sendGroupMarkdown(target: DingtalkGroupReplyTarget & { attachments?: readonly BotAttachment[] }, title: string, text: string): Promise<boolean> {
         const { conversationId: id, turnId, senderStaffId: staff } = target;
         if (target.personalOwnerAccountId !== personal?.ownerAccountId || (personal && !turnId)) return false;
         const key = receiptKey(id);
@@ -1337,18 +1337,32 @@ export function createDingtalkBotBridge(deps: {
         };
         // Validate at the actual send boundary, including after token I/O or a failed webhook.
         let denied = false;
+        const canDeliver = async () => permitted() && await recipientCurrent().catch(() => false) && permitted();
         const fetch: FetchLike = async (url, init) => {
-            if (!permitted() || !await recipientCurrent().catch(() => false) || !permitted()) {
+            if (denied || !await canDeliver()) {
                 denied = true;
                 throw new Error('群聊或收件人已失效');
             }
             return deps.fetch(url, init);
         };
-        const channel = replyChannels.get(id);
-        const markdown = boundBotReplyText(mobileAnswer(text, { isGroup: true }));
-        if (channel && channel.until > now() && await replyViaSessionWebhook({ fetch }, {
-            sessionWebhook: channel.webhook, title, text: markdown, isGroup: true, senderStaffId: staff,
-        })) return true;
+        const answer = mobileAnswer(text, { isGroup: true });
+        const tryGroupWebhook = async (markdown: string, wrapLinks: boolean) => {
+            const channel = replyChannels.get(id);
+            return !!channel && channel.until > now() && replyViaSessionWebhook({ fetch }, {
+                sessionWebhook: channel.webhook, title, text: markdown, isGroup: true, senderStaffId: staff, wrapLinks,
+            });
+        };
+        if (target.attachments?.length) {
+            if (!turnId || !await canDeliver()) return false;
+            // Recheck before reading, then guard each upload and send after token acquisition.
+            const attachments = target.attachments.map(read => async () => !denied && await canDeliver() ? read() : null);
+            return deliverRichReceipt({ fetch, getAppToken: deps.backend.getAppToken, log,
+                tryGroupWebhook: body => tryGroupWebhook(body, false) },
+                { isGroup: true, senderStaffId: staff, conversationId: id, robotCode: appKey },
+                title, answer, attachments);
+        }
+        const markdown = boundBotReplyText(answer);
+        if (await tryGroupWebhook(markdown, true)) return true;
         if (denied || !permitted()) return false;
         const sent = await sendProactiveGroupMessage({ fetch, getAppToken: deps.backend.getAppToken }, {
             robotCode: appKey, openConversationId: id,
@@ -2531,10 +2545,10 @@ export function createDingtalkBotBridge(deps: {
                 };
                 for (const image of images) await send(image);
                 const ids = new Set(publications);
-                for (const match of body.matchAll(/\/saved-files\/([a-f0-9-]{36})\b/gi)) {
+                for (const id of savedFileReferences(body, origin).ids) {
                     // Body links may fill the original four slots. Only publication events can use slots five to eight.
                     if (ids.size >= BOT_MAX_LINK_ASSETS) break;
-                    ids.add(match[1]);
+                    ids.add(id);
                 }
                 for (const id of ids) {
                     if (!deps.backend.readTurnAsset || !stillAllowed()) break;
@@ -2542,7 +2556,7 @@ export function createDingtalkBotBridge(deps: {
                     try {
                         asset = await deps.backend.readTurnAsset({ id, sessionId, since: turnStartedAt, accountId: sender.accountId,
                             directPublication: !inbound.isGroup && publications.has(id),
-                            ...(speaker ? { groupId: inbound.conversationId } : {}) });
+                            ...(inbound.isGroup ? { groupId: inbound.conversationId } : {}) });
                     } catch (error) {
                         const status = error instanceof AccessError && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 0;
                         log(`DingTalk native attachment stage=read status=${status} code=read_failed`);

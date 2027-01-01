@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDingtalkQueue } from '../access/dingtalk/durableQueue';
 import { describe, expect, it, vi } from 'vitest';
+import { specialistFileIds } from './groupReceipt';
 import { deliverSpecialistReceipt } from './receipts';
 import { frameUntrustedSpecialistInput } from './inputFrame';
-import type { SpecialistRun } from './types';
+import type { BotAttachment } from '../access/dingtalk/botPresentation';
+import type { DigitalSpecialist, SpecialistRun } from './types';
 
 const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', senderNick: 'Alice' };
 const run = {
@@ -27,11 +29,59 @@ const run = {
 function setup() {
     const group = {
         origin: 'https://example.com', isPublicReport: (id: string): boolean => id === 'r_public',
-        sendGroupMarkdown: vi.fn(async (_target: typeof target, _title: string, _text: string) => true),
+        sendGroupMarkdown: vi.fn(async (_target: typeof target & { attachments?: BotAttachment[] }, _title: string, _text: string) => true),
     };
     return { group, postUserMessage: vi.fn(), attachOrResumeSession: vi.fn(), ownsSession: vi.fn(), alreadyDelivered: vi.fn() };
 }
 describe('specialist group delivery', () => {
+    it('accepts exact configured origins and query parameters for file deliverables only', () => {
+        const origin = 'https://example.test';
+        const id = '87749962-1368-48cb-a826-e57a5f034fc1';
+        const path = '/saved-files/' + id + '?download=1';
+        const file = { kind: 'file' as const, url: 'https://files.test:9443' + path, label: 'report' };
+        expect(specialistFileIds([file], origin)).toEqual([]);
+        expect(specialistFileIds([file], origin, ['https://files.test:9443'])).toEqual([id]);
+        expect(specialistFileIds([file], origin, ['https://files.test'])).toEqual([]);
+        expect(specialistFileIds([{ ...file, kind: 'link' }], origin, ['https://files.test:9443'])).toEqual([]);
+        expect(specialistFileIds([{ ...file, url: 'https://other.test' + path }], origin, ['https://files.test'])).toEqual([]);
+    });
+
+    it('offers only declared files of the exact completed run through lazy, service-bound readers', async () => {
+        const port = setup();
+        const readAsset = vi.fn(async () => null);
+        const deps = { ...port, group: { ...port.group, readAsset } };
+        const id = '87749962-1368-48cb-a826-e57a5f034fc1';
+        const path = '/saved-files/' + id;
+        const spec = { id: 'sp1', badgeNumber: 1, serviceAccountId: 'service', enabled: true,
+            audience: { mode: 'all' } } as DigitalSpecialist;
+        const current: SpecialistRun = { ...run, specialistId: 'sp1', sessionId: 'execution', createdAt: 100,
+            executionSnapshot: { groupPublicAtDispatch: true } as SpecialistRun['executionSnapshot'],
+            dingtalkGroupReplyTarget: { ...target, turnId: 'registered' }, summary: 'Done ' + path,
+            deliverables: [
+                { kind: 'file', url: path, label: 'file' },
+                { kind: 'file', url: port.group.origin + path, label: 'duplicate' },
+                { kind: 'file', url: 'https://other.test' + path.slice(0, -1) + '2', label: 'external' },
+                { kind: 'link', url: path.slice(0, -1) + '3', label: 'not a file' },
+            ] };
+        expect(await deliverSpecialistReceipt(deps, current, spec)).toBe(true);
+        const [bound, , text] = port.group.sendGroupMarkdown.mock.calls[0];
+        expect(text).not.toContain('/saved-files/');
+        expect(bound.attachments).toHaveLength(1);
+        expect(readAsset).not.toHaveBeenCalled();
+        await bound.attachments![0]();
+        expect(readAsset).toHaveBeenCalledWith(id, [{ accountId: 'service', sessionId: 'execution', since: 100 }]);
+        for (const patch of [{ sessionId: null }, { executionSnapshot: undefined }, { specialistId: 'other' }, { status: 'failed' as const },
+            { status: 'cancelled' as const }, { dingtalkGroupReplyTarget: target }, { deliverables: [] }]) {
+            await deliverSpecialistReceipt(deps, { ...current, ...patch }, spec);
+            expect(port.group.sendGroupMarkdown.mock.calls.at(-1)![0].attachments).toBeUndefined();
+        }
+        for (const change of [{ enabled: false }, { boundContextSessionIds: ['private'] }, { serviceAccountId: null }]) {
+            await deliverSpecialistReceipt(deps, current, { ...spec, ...change });
+            expect(port.group.sendGroupMarkdown.mock.calls.at(-1)![0].attachments).toBeUndefined();
+        }
+        expect(readAsset).toHaveBeenCalledTimes(1);
+    });
+
     it('retries across restart, rechecks report visibility and retains a delivery fence after success', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'ding-receipt-'));
         vi.stubEnv('LMC_MASTER_KEY', 'ab'.repeat(32));

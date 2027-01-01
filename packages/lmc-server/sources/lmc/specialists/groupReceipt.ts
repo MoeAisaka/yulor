@@ -1,4 +1,5 @@
 import { sanitizeBotReplyMarkdownForDingtalk } from '../access/dingtalk/forwardFormat';
+import { MAX_RECEIPT_ASSETS, savedFileId } from '../access/dingtalk/botPresentation';
 import type { SpecialistDeliverable, SpecialistRun } from './types';
 
 const internalLines = [
@@ -32,7 +33,7 @@ export function cleanGroupSummary(value: string): string {
         .join('\n')
         .replace(/<\/?[a-z][^>]*>/gi, '')
         .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
-        .replace(/(?:[a-z][\w+.-]*:\/\/|www\.|\/(?:resources|session|v1)\/)\S+/gi, '')
+        .replace(/(?:[a-z][\w+.-]*:\/\/|www\.|\/(?:resources|session|v1|saved-files)\/)\S+/gi, '')
         .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
         .replace(/@/g, '＠').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -54,6 +55,17 @@ export function publicGroupReports(items: SpecialistDeliverable[], origin: strin
             url: new URL('/resources/' + id, origin).href });
     }
     return [...links.values()];
+}
+
+export function specialistFileIds(items: readonly SpecialistDeliverable[], origin: string, trustedOrigins?: readonly string[]) {
+    const ids = new Set<string>();
+    for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const id = savedFileId(item.url, origin, trustedOrigins);
+        if (id) ids.add(id);
+        if (ids.size === MAX_RECEIPT_ASSETS) break;
+    }
+    return [...ids];
 }
 
 export function groupReceipt(run: SpecialistRun, origin: string, isPublic: (id: string) => boolean) {

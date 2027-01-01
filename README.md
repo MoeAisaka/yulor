@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.240` · `Agent 1.2.380`** — Specialists dispatched from group chats and their workers keep their approved tools. The group bot itself can still use only read-only tools approved for groups.
+> **`v2.10.241` · `Agent 1.2.380`** — DingTalk replies can now show images inline and deliver files as attachments in direct messages and group chats. Each asynchronous reply can include up to four attachments.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { fileAssetManifestSchema, FILE_ASSET_PART_SIZE, FILE_ASSET_CIPHER_OVERHEAD } from 'lmc-wire';
+import { boundReceiptText, MAX_RECEIPT_ASSETS, mobileAnswer, savedFileReferences, type BotAttachment } from './botPresentation';
+import { specialistFileIds } from '../../specialists/groupReceipt';
+import type { DigitalSpecialist, SpecialistRun } from '../../specialists/types';
 import { db } from '@/storage/db';
 import { isLocalStorage, readLocalFile, s3bucket, s3client } from '@/storage/files';
 import { lmcAuth } from '../../auth';
@@ -16,21 +19,85 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 const open = (bytes: Uint8Array, key: Uint8Array) =>
     nacl.secretbox.open(bytes.subarray(24), bytes.subarray(0, 24), key);
 
-// Never dereference a model-provided URL, path or share token. Only read this turn's own sealed assets.
-export async function readTurnAsset(input: TurnAsset): Promise<BotMediaFile | null> {
-    if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(input.id)) return null;
+export type DingtalkAssetScope = { accountId: string; sessionId: string; since: number };
+
+// Pair each service account with its own execution session and start time. Never
+// combine independent account/session lists, or trust scopes supplied in messages.
+export function completedDmSources(accountId: string, sessionId: string, runs: readonly SpecialistRun[],
+    lookup: (id: string) => DigitalSpecialist | null, now = Date.now()) {
+    return runs.filter(run => run.status === 'completed' && !run.dingtalkGroupReplyTarget
+        && run.sourceSessionId === sessionId && run.triggeredByAccountId === accountId
+        && run.sessionId && run.sessionId !== sessionId && run.createdAt > 0
+        && run.completedAt && run.completedAt >= run.createdAt && run.completedAt <= now
+        && now - run.completedAt <= 30 * 60_000)
+        .sort((a, b) => b.completedAt! - a.completedAt!)
+        .flatMap(run => {
+            const specialist = lookup(run.specialistId);
+            if (!specialist?.serviceAccountId || specialist.id !== run.specialistId) return [];
+            return [{ run, scope: { accountId: specialist.serviceAccountId, sessionId: run.sessionId!, since: run.createdAt } }];
+        });
+}
+
+/** Resolve links in the final answer plus files omitted from the current specialist wake(s).
+ * A stale receipt from another request in this chat must not re-send its attachments. */
+export function consoleDmReceipt(body: string, origin: string, accountId: string, sessionId: string,
+    sources: ReturnType<typeof completedDmSources>, wakeKeys: ReadonlySet<string>) {
+    const { ids, text } = savedFileReferences(mobileAnswer(body), origin);
+    const reads = new Map<string, BotAttachment>();
+    const scopes = sources.map(s => s.scope);
+    for (const id of ids) {
+        const read = () => readTurnAsset({ id, accountId, sessionId, since: 0, directPublication: false }, scopes);
+        reads.set(id, Object.assign(read, { assetId: id }));
+    }
+    for (const { run, scope } of sources) {
+        if (!wakeKeys.has('specialist-receipt:' + run.id + ':completed:-')) continue;
+        for (const id of specialistFileIds(run.deliverables, origin)) {
+            if (reads.size >= MAX_RECEIPT_ASSETS) break;
+            if (!reads.has(id)) reads.set(id, () => readScopedDingtalkAsset(id, [scope]));
+        }
+    }
+    // The generic notification service slices text to 4000 units.
+    return { text: boundReceiptText(text), attachments: [...reads.values()] };
+}
+
+export function readTurnAsset(input: TurnAsset, authorizedScopes: readonly DingtalkAssetScope[] = []) {
+    return readAsset(input.id, authorizedScopes, input);
+}
+
+export function readScopedDingtalkAsset(id: string, authorizedScopes: readonly DingtalkAssetScope[]) {
+    return readAsset(id, authorizedScopes);
+}
+
+// Never dereference a model-provided URL, path or share token.
+async function readAsset(id: string, scopes: readonly DingtalkAssetScope[], own?: TurnAsset): Promise<BotMediaFile | null> {
+    if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id)) return null;
+    const valid = (scope: DingtalkAssetScope) => scope.accountId && scope.sessionId
+        && Number.isSafeInteger(scope.since) && scope.since >= 0;
+    if ((own && !valid(own)) || (!own && !scopes.length) || scopes.some(s => !valid(s) || !s.since)) return null;
+    const caller = own && { accountId: own.accountId, createdAt: { gte: new Date(own.since) },
+        OR: [{ runtimeSessionId: own.sessionId }, ...(own.directPublication ? [{ runtimeSessionId: null }] : [])] };
+    const access = caller && !scopes.length ? caller : { OR: [
+        ...(caller ? [caller] : []),
+        ...scopes.map(s => ({ accountId: s.accountId, runtimeSessionId: s.sessionId, createdAt: { gte: new Date(s.since) } })),
+    ] };
     const file = await db.fileAsset.findFirst({
-        where: { id: input.id, accountId: input.accountId, state: 'ready', keyMode: { in: ['sealed', 'legacy'] },
-            createdAt: { gte: new Date(input.since) }, size: { gt: 0n, lte: BigInt(BOT_MEDIA_MAX_FILE_BYTES) },
-            OR: [{ runtimeSessionId: input.sessionId }, ...(input.directPublication ? [{ runtimeSessionId: null }] : [])] },
+        where: { id, ...access, state: 'ready', keyMode: { in: ['sealed', 'legacy'] },
+            size: { gt: 0n, lte: BigInt(BOT_MEDIA_MAX_FILE_BYTES) } },
         include: { parts: { orderBy: { index: 'asc' } } },
     });
     if (!file?.manifest || file.parts.length !== file.partCount || file.partCount !== Math.ceil(Number(file.size) / FILE_ASSET_PART_SIZE)) return null;
+    if (file.id !== id || file.state !== 'ready' || (file.keyMode !== 'sealed' && file.keyMode !== 'legacy')) return null;
+    const matches = (scope: DingtalkAssetScope) => file.accountId === scope.accountId
+        && file.runtimeSessionId === scope.sessionId && file.createdAt.getTime() >= scope.since;
+    const callerMatch = own && (matches(own) || (own.directPublication && file.runtimeSessionId === null
+        && file.accountId === own.accountId && file.createdAt.getTime() >= own.since));
+    if (!callerMatch && !scopes.some(matches)) return null;
+    if (file.size <= 0n || file.size > BigInt(BOT_MEDIA_MAX_FILE_BYTES)) return null;
     const blocks: Buffer[] = [];
     for (const part of file.parts) {
         const size = Math.min(FILE_ASSET_PART_SIZE, Number(file.size) - blocks.length * FILE_ASSET_PART_SIZE);
         if (part.index !== blocks.length || !/^[a-f0-9]{64}$/.test(part.sha256) || part.size !== size + FILE_ASSET_CIPHER_OVERHEAD) return null;
-        const path = 'assets/' + input.id + '/' + part.sha256 + '.enc';
+        const path = 'assets/' + id + '/' + part.sha256 + '.enc';
         let block: Buffer;
         if (isLocalStorage()) block = await readLocalFile(path);
         else {
@@ -53,7 +120,7 @@ export async function readTurnAsset(input: TurnAsset): Promise<BotMediaFile | nu
         let manifest;
         try { manifest = fileAssetManifestSchema.parse(JSON.parse(Buffer.from(raw).toString('utf8'))); }
         catch { return null; }
-        if (manifest.id !== input.id || manifest.size !== Number(file.size) || manifest.parts.length !== blocks.length) return null;
+        if (manifest.id !== id || manifest.size !== Number(file.size) || manifest.parts.length !== blocks.length) return null;
         const parts: Uint8Array[] = [];
         for (const [i, block] of blocks.entries()) {
             const bytes = open(block, key);
