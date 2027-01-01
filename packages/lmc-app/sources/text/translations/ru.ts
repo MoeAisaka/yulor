@@ -1404,6 +1404,7 @@ export const ru: TranslationStructure = {
         cliAvailability: "Доступность CLI",
         cliInstalled: "Установлен",
         cliNotFound: "Не найден",
+        cliDisabled: "Отключено на панели квот",
         lastDetected: "Последнее обнаружение",
         untitledSession: "Безымянная сессия",
         back: "Назад",

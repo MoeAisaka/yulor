@@ -3459,7 +3459,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     const dingtalkBot = createDingtalkBotBridge({
         runtime: resolveDingtalkRuntime,
         onGroupAllowlistRequest,
-        backend: dingtalkBotBackend,
+        backend: { ...dingtalkBotBackend, runControl: () => runControl },
         fetch: fetch as unknown as FetchLike,
         origin,
         onGroupTitleSeen: (conversationId, title) => {
@@ -3560,7 +3560,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     });
     // Personal independent robots (v2.10.50): one per permitted member, on that member's own app credentials.
     const personalBots = createPersonalBotManager({
-        backend: dingtalkBotBackend,
+        backend: { ...dingtalkBotBackend, runControl: () => runControl },
         onGroupAllowlistRequest,
         isPermitted: async (accountId: string) => {
             const access = await personalBotAccess(accountId);
@@ -4718,6 +4718,25 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         }) => ReturnType<SpecialistRouteDeps['dispatchSpecialistSession']>;
         stopSpecialistSession: NonNullable<SpecialistRouteDeps['stopSpecialistSession']>;
     } = {
+        onRunUpdated: async run => {
+            await Promise.all([dingtalkBot.updateRun(run), personalBots.updateRun(run)]);
+        },
+        countRunningChildren: async (spec, run) => {
+            if (!spec.serviceAccountId || !run.sessionId) return 0;
+            return db.session.count({ where: { accountId: spec.serviceAccountId, active: true, tag: { in: childSlots(run.sessionId) } } });
+        },
+        steerSession: async (spec, run, framed) => {
+            const current = specialistStore.getSpecialist(spec.id);
+            const accountId = current?.serviceAccountId;
+            const sessionId = run.sessionId;
+            if (!current?.enabled || !accountId || !sessionId || current.id !== run.specialistId
+                || executionDigest(current) !== run.executionSnapshot?.executionDigest
+                || specialistStore.getRun(run.id)?.status !== 'running') throw new Error('specialist_session_unavailable');
+            await dingtalkBotBackend.postUserMessage({ accountId, sessionId, specialistRunId: run.id, record: {
+                role: 'user', localKey: randomUUID(), content: { type: 'text', text: framed },
+                meta: { intent: 'queue', sentFrom: 'specialist', displayText: '钉钉补充要求' },
+            } });
+        },
         loadSessionActivity: ids => db.session.findMany({
             where: { id: { in: ids } }, select: { id: true, active: true, lastActiveAt: true },
         }),
@@ -5787,7 +5806,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         },
         log: (message: string) => console.warn(message),
     };
-    const { settleTurn, retryDeferredTurns, scheduler: specialistScheduler, applyDecision: applySpecialistDecision, applyPublishReview } = registerSpecialistRoutes(app, specialistRunner);
+    const { runControl, settleTurn, retryDeferredTurns, scheduler: specialistScheduler, applyDecision: applySpecialistDecision, applyPublishReview } = registerSpecialistRoutes(app, specialistRunner);
 
     specialistDecisionBridge = applySpecialistDecision;
     publishDecisionBridge = applyPublishReview;

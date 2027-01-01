@@ -31,7 +31,7 @@ import { assertModelSelectionAllowed, type EffectiveMemberPolicy } from '../memb
 import { AccessError, type AccountRole } from '../policy';
 import { sanitizeDingtalkDisplayName, type FetchLike, type MemberLookup } from './client';
 import { BOT_ENGINES, type DingtalkBotEngine, type DingtalkRuntime } from './config';
-import type { DingtalkGroupReplyTarget } from '../../specialists/types';
+import type { DingtalkGroupReplyTarget, SpecialistRun } from '../../specialists/types';
 import { missionStore } from '../../missions/store';
 import { type BotReplySession, createAndDeliverInteractiveCard, createBotReplySession, replyViaSessionWebhook, sendProactiveDmAudio, sendProactiveDmMarkdown, sendProactiveGroupMessage, boundBotReplyText, updateInteractiveCard, uploadDingtalkRobotMedia, type BotReplyTimers, type DingtalkMediaFetchLike } from './botReply';
 import { botErrorText, botSessionError, caughtBotSessionFailure, createBotSessionNoticeReader, readBotSessionFailure, type BotSessionFailure } from './botSessionFailure';
@@ -46,6 +46,9 @@ import type { AccountDepartmentInfo } from './departments';
 import { DINGTALK_USER_ID_RE } from './service';
 import type { DeliveryJournal } from './durableQueue';
 import { createDingtalkStreamClient, streamErrorText, type DingtalkStreamClient, type DingtalkStreamStatus } from './streamClient';
+
+import { createRunCards, type RunTarget } from './runCards';
+import type { RunControl, RunActor } from '../../specialists/dingtalkRuns';
 
 export const BOT_SENT_FROM_DM = 'dingtalk-dm';
 export const BOT_SENT_FROM_GROUP = 'dingtalk-group';
@@ -1051,6 +1054,7 @@ export type BotOwner = BotSender & { corpId: string; userId: string };
 
 /** Everything the bridge needs from the rest of the server. Production: botBackend.ts. */
 export interface DingtalkBotBackend {
+    runControl?: () => RunControl;
     /**
      * Company robot, unified group sessions: the admin account that hosts them and the engines the
      * group's compute pool can run right now. Null when there is no enabled admin.
@@ -1118,6 +1122,8 @@ export interface DingtalkBotBackend {
         accountId: string;
         sessionId: string;
         record: ReturnType<typeof buildBotUserRecord>;
+        /** Recheck the captured specialist binding at the encrypted message write. */
+        specialistRunId?: string;
         /** Unified group session: the typed text passes the strict prompt review whatever the host account's own level is. */
         strictReview?: { text: string; engine: DingtalkBotEngine };
     }): Promise<{ seq: number }>;
@@ -1186,6 +1192,7 @@ export function createDingtalkBotBridge(deps: {
     handleCardCallback: (payload: Record<string, unknown>) => Promise<void>;
     stop: () => void;
     activeTurns: () => number;
+    updateRun(run: SpecialistRun): Promise<void>;
     groupTopDeptId(sessionId: string): string | undefined;
     resolveDingtalkGroupReplyTarget(sessionId: string): DingtalkGroupReplyTarget | null;
     registerDingtalkGroupReceipt(sessionId: string, expected: DingtalkGroupReplyTarget): boolean;
@@ -1265,6 +1272,7 @@ export function createDingtalkBotBridge(deps: {
     // delayed tagged messages even after an otherwise successful turn on the same session.
     const previousTurns = new Map<string, string[]>();
     const isolatedGroups = new Map<string, string>();
+    const dmRunTargets = new Map<string, RunTarget>();
     const groupTargets = new Map<string, DingtalkGroupReplyTarget>();
     // Keep the mention-capable reply channel in memory only. Never store it on runs or in prompts.
     const replyChannels = new Map<string, { webhook: unknown; until: number }>();
@@ -2373,6 +2381,7 @@ export function createDingtalkBotBridge(deps: {
             // Usage reported from here on came through the robot (single chat or group chat).
             setActiveBotTurnChannel(sessionId, inbound.isGroup ? 'dingtalk_group' : 'dingtalk_dm');
             channelTracked = true;
+            if (!inbound.isGroup && botAppKey) dmRunTargets.set(sessionId, runTarget(inbound, sender.accountId, runtime));
             // Usage reported from here on belongs to the speaker, not to the host account.
             if (speaker) {
                 if (inbound.isGroup && botAppKey && mayReplyToGroup()) {
@@ -2650,6 +2659,7 @@ export function createDingtalkBotBridge(deps: {
                     markBotTurnAttributionEnded(sessionId);
                 }
                 if (channelTracked) {
+                    dmRunTargets.delete(sessionId);
                     if (replyOpen) markBotTurnChannelEnded(sessionId);
                     else clearActiveBotTurnChannel(sessionId);
                 }
@@ -2699,7 +2709,8 @@ export function createDingtalkBotBridge(deps: {
         conversationId: string;
         isGroup: boolean;
         quick?: { sessionId: string; key: string; appKey: string; speakerId: string | null };
-        kind: 'control' | 'ai';
+        kind: 'control' | 'ai' | 'run';
+        runTarget?: RunTarget;
         /** Slot -> command, decided here. A click can only ever run one of these. */
         slots: Record<string, string>;
         updatedAt: number;
@@ -2729,6 +2740,102 @@ export function createDingtalkBotBridge(deps: {
             cardInstances.delete(oldest);
         }
     };
+
+    function runTarget(inbound: BotInbound, accountId: string | null, runtime: DingtalkRuntime): RunTarget {
+        return { accountId, staffId: inbound.senderStaffId, corpId: inbound.senderCorpId, conversationId: inbound.conversationId,
+            appKey: runtime.credentials!.appKey, isGroup: inbound.isGroup,
+            department: inbound.isGroup ? boundDepartment(runtime, inbound.conversationId) : undefined };
+    }
+    async function handleRunCommand(inbound: BotInbound, accountId: string | null, runtime: DingtalkRuntime) {
+        if (!deps.backend.runControl || !inbound.typed || inbound.isAudioMessage || inbound.media.length) return false;
+        const handled = await runCards.command(runTarget(inbound, accountId, runtime), inbound.typed);
+        if (handled) inbound.journal?.replied();
+        return handled;
+    }
+    function currentSpace(t: RunTarget) {
+        const runtime = t.isGroup ? allowedGroupRuntime(t.conversationId) : deps.runtime();
+        return !bridgeStopped && !!runtime?.botActive && runtime.credentials?.appKey === t.appKey
+            && (runtime.credentials.corpId === t.corpId || (!!personal && !runtime.credentials.corpId))
+            && (!t.isGroup || boundDepartment(runtime, t.conversationId) === t.department);
+    }
+    async function currentActor(t: RunTarget) {
+        if (!currentSpace(t) || !DINGTALK_USER_ID_RE.test(t.staffId)) return false;
+        const owner = personal ? await deps.backend.findOwner?.(personal.ownerAccountId) : null;
+        if (personal && (!owner || owner.accountId !== personal.ownerAccountId || owner.userId !== t.staffId || owner.corpId !== t.corpId)) return false;
+        const sender = owner ?? await deps.backend.findSender(t.corpId, t.staffId);
+        if (!sender) return t.isGroup && !t.accountId && (await deps.backend.lookupEmployee?.(t.staffId))?.kind === 'active';
+        if (sender.accountId !== t.accountId || sender.offboardedAt || !sender.enabled || sender.approvalPending) return false;
+        if (sender.role !== 'admin') {
+            const member = await deps.backend.memberStatus(t.staffId, sender.unionId);
+            if (member.kind !== 'active' || member.userId !== t.staffId) return false;
+            if (!t.isGroup || personal) {
+                const access = (await deps.backend.resolveAccess(sender.accountId, sender.role)).policy.dingtalkBotAccess;
+                if (!(personal ? access?.personalBot : access?.companyBot)) return false;
+            }
+        }
+        return currentSpace(t);
+    }
+    function runTransport(t: RunTarget, visible: () => boolean) {
+        const guarded: FetchLike = async (url, init) => {
+            if (!await currentActor(t) || !currentSpace(t) || !visible()) throw new Error('run_card_revoked');
+            return deps.fetch(url, init);
+        };
+        return { fetch: guarded, getAppToken: deps.backend.getAppToken };
+    }
+    async function runMarkdown(t: RunTarget, text: string, visible = () => true) {
+        const title = '专员任务';
+        if (t.isGroup) await sendProactiveGroupMessage(runTransport(t, visible), { robotCode: t.appKey, openConversationId: t.conversationId,
+            msgKey: 'sampleMarkdown', msgParam: { title, text } });
+        else await sendProactiveDmMarkdown(runTransport(t, visible), { robotCode: t.appKey, userId: t.staffId, title, text });
+    }
+    const runCards = createRunCards({
+        now, timers, control: () => deps.backend.runControl?.(), hint: runMarkdown,
+        async actor(t, retry): Promise<RunActor> {
+            const hostId = retry && t.isGroup ? personal?.ownerAccountId ?? (await deps.backend.resolveGroupHost?.())?.accountId : undefined;
+            return {
+                accountId: t.accountId, staffId: t.staffId, groupId: t.isGroup ? t.conversationId : undefined,
+                personalOwner: personal?.ownerAccountId, hostId, current: () => currentActor(t),
+                recognizes(run) {
+                    if (!t.isGroup) return !run.dingtalkGroupReplyTarget;
+                    const target = run.dingtalkGroupReplyTarget;
+                    const k = receiptKey(t.conversationId);
+                    return !!target?.turnId && !!target.senderStaffId && currentSpace(t) && sessions.get(k)?.groupTopDeptId === t.department
+                        && sessions.hasReceipt(k, receiptFingerprint(t.appKey, t.corpId, t.conversationId,
+                            target.turnId, target.senderStaffId, run.triggeredByAccountId));
+                },
+            };
+        },
+        async retire(t, track, visible) {
+            // Revoke stale slots even if DingTalk refuses the cosmetic update.
+            cardInstances.delete(track);
+            const message = '已在新卡片中更新';
+            await updateInteractiveCard(runTransport(t, visible), {
+                outTrackId: track, cardParamMap: botPanelParams({ title: message, body: message, buttons: [], footer: [] }),
+            });
+        },
+        async paint(t, panel, visible, track, fallback) {
+            if (!currentSpace(t)) return undefined;
+            const template = deps.runtime().botControlCardTemplateId;
+            if (track || template) {
+                const cardParamMap = botPanelParams(panel);
+                const transport = runTransport(t, visible);
+                const id = track ? await updateInteractiveCard(transport, { outTrackId: track, cardParamMap }) && track
+                    : await createAndDeliverInteractiveCard(transport, { cardTemplateId: template!, cardParamMap,
+                        outTrackId: 'yrun_' + randomUUID(),
+                        target: { privateCard: true, senderStaffId: t.staffId, robotCode: t.appKey, groupId: t.isGroup ? t.conversationId : undefined } });
+                if (id && currentSpace(t)) {
+                    const slots: Record<string, string> = {};
+                    panel.buttons.forEach((b, i) => { slots['b' + i] = b.command; });
+                    panel.footer.forEach((b, i) => { slots['f' + i] = b.command; });
+                    registerCard(id, { ...t, accountId: t.accountId ?? '', kind: 'run', runTarget: t, slots, updatedAt: now() });
+                    return id;
+                }
+            }
+            if (!track || fallback) await runMarkdown(t, ['**' + panel.title + '**', panel.body,
+                [...panel.buttons, ...panel.footer].map(b => dtmdLink(b.label, b.command)).join(' · ')].join('\n\n'), visible);
+            return undefined;
+        },
+    });
 
     type PanelKind = 'sessions' | 'switched' | 'model' | 'model-set' | 'effort' | 'status' | 'new';
     type PanelRun = { kind: PanelKind; page: number; inbound: BotInbound; sender: BotSender; runtime: DingtalkRuntime; access: BotAccess };
@@ -2927,6 +3034,46 @@ export function createDingtalkBotBridge(deps: {
         const click = parseDingtalkCardCallback(payload);
         if (!click.userId || !DINGTALK_USER_ID_RE.test(click.userId)) return;
         const original = click.outTrackId ? cardInstances.get(click.outTrackId) : null;
+        const expiredRunHint = '卡片已过期，请发送 /runs 查看最新任务';
+        // The prefix survives a restart. An unknown card can only produce a fixed hint, never a command.
+        if (!original && /^yrun_[0-9a-f-]{36}$/.test(click.outTrackId ?? '')) {
+            const isGroup = click.spaceType === 'im_group';
+            if (!click.corpId || !click.spaceId || typeof click.params.slot !== 'string'
+                || !/^(?:b(?:[0-9]|1[01])|f[0-3])$/.test(click.params.slot)
+                || (isGroup ? !allowedGroupRuntime(click.spaceId) : click.spaceType !== 'im_robot' || click.spaceId !== click.userId)
+                || (runtime.credentials.corpId && runtime.credentials.corpId !== click.corpId)) return;
+            const sender = personal ? await deps.backend.findOwner?.(personal.ownerAccountId)
+                : await deps.backend.findSender(click.corpId, click.userId);
+            const target = { staffId: click.userId, accountId: sender?.accountId ?? null, corpId: click.corpId,
+                appKey: runtime.credentials.appKey, conversationId: click.spaceId, isGroup,
+                department: isGroup ? boundDepartment(runtime, click.spaceId) : undefined };
+            if (await currentActor(target)) await runMarkdown(target, expiredRunHint);
+            return;
+        }
+        if (original?.kind === 'run') {
+            const t = original.runTarget;
+            const slot = click.params.slot;
+            if (!t || !currentSpace(t) || click.corpId !== t.corpId || typeof slot !== 'string'
+                || !/^(?:b(?:[0-9]|1[01])|f[0-3])$/.test(slot) || !original.slots[slot]) return;
+            if (t.isGroup ? click.spaceType !== 'im_group' || click.spaceId !== t.conversationId
+                : click.spaceType !== 'im_robot' || click.userId !== t.staffId
+                    || (click.spaceId !== t.staffId && click.spaceId !== t.conversationId)) return;
+            let actor = t;
+            if (click.userId !== t.staffId) {
+                const sender = await deps.backend.findSender(t.corpId, click.userId);
+                if (personal || sender?.role !== 'admin') return;
+                actor = { ...t, staffId: click.userId, accountId: sender.accountId };
+            }
+            if (!await currentActor(actor)) return;
+            if (cardEntry(click.outTrackId) !== original) {
+                await runMarkdown(actor, expiredRunHint);
+                return;
+            }
+            const command = original.slots[slot];
+            const refresh = slot === 'b0' && original.slots.b1?.startsWith('/run-steer ');
+            await runCards.command(actor, command, command.startsWith('/runs ') ? click.outTrackId! : undefined, refresh);
+            return;
+        }
         if (original && (original.staffId !== click.userId || (click.corpId && click.corpId !== original.corpId))) return;
         const entry = cardEntry(click.outTrackId);
         if (click.params.replyAction !== undefined || click.params.replyToken !== undefined) {
@@ -3002,6 +3149,7 @@ export function createDingtalkBotBridge(deps: {
     function helpText(isGroup: boolean): string {
         return [
             '**Yulor 机器人**',
+            '- /runs 查看专员任务、刷新进度、中止或续跑。/run-steer 运行单号 补充内容 可追加要求。',
             '- 直接发送文字即可提问，回复会同步保存在你的 Yulor 会话中。',
             isGroup ? '- `/new` 开启新的会话上下文' : '- `/new` 另开一个全新的默认承接会话',
             ...(isGroup ? ['- 可发送截图、PDF、Office 文档和文本，单个最多 20MB，合计最多 30MB。请只发送群内可公开的内容。'] : [
@@ -3429,6 +3577,7 @@ export function createDingtalkBotBridge(deps: {
             || activeGroups.has(inbound.conversationId) || !allowedGroupRuntime(inbound.conversationId))) return;
         const who = `staff:${speaker.staffId}`;
         const groupId = inbound.conversationId;
+        if (!quick && await handleRunCommand(inbound, speaker.accountId, runtime)) return;
         if (stopRequested(inbound)) return stopCurrent(inbound, unifiedGroupSessionKey(groupId), observedEpoch);
 
         if (!inbound.text && inbound.media.length) inbound = { ...inbound, text: BOT_MEDIA_ONLY_TEXT };
@@ -3688,6 +3837,7 @@ export function createDingtalkBotBridge(deps: {
         if (inbound.journal && await recoverDelivery(inbound, runtime)) return;
         const bindingKey = sessionKeyOf(inbound, sender.accountId);
         const turnKey = personal ? bindingKey : sender.accountId;
+        if (!cardOrigin && await handleRunCommand(inbound, sender.accountId, runtime)) return;
         if (stopRequested(inbound)) return stopCurrent(inbound, bindingKey, observedEpoch);
 
         // Single-chat inbound voice fallback: when DingTalk omits or returns empty `recognition`,
@@ -3965,6 +4115,9 @@ export function createDingtalkBotBridge(deps: {
         }
         replyChannels.clear();
         groupTargets.clear();
+        dmRunTargets.clear();
+        runCards.clear();
+        for (const [id, entry] of cardInstances) if (entry.kind === 'run') cardInstances.delete(id);
         stream = null;
         streamKey = null;
     }
@@ -4039,6 +4192,23 @@ export function createDingtalkBotBridge(deps: {
             return true;
         },
         sendGroupMarkdown,
+        async updateRun(run) {
+            if (bridgeStopped || !deps.backend.runControl) return;
+            const group = run.dingtalkGroupReplyTarget;
+            if (!group) {
+                const dm = !run.retryOf && run.sourceSessionId ? dmRunTargets.get(run.sourceSessionId) : undefined;
+                return runCards.updated(run, dm?.accountId === run.triggeredByAccountId ? dm : undefined);
+            }
+            if (group.personalOwnerAccountId !== personal?.ownerAccountId || !group.turnId || !group.senderStaffId) return;
+            const runtime = allowedGroupRuntime(group.conversationId);
+            const creds = runtime?.credentials;
+            if (!runtime || !creds) return;
+            const corpId = creds.corpId || (personal && (await deps.backend.findOwner?.(personal.ownerAccountId))?.corpId);
+            if (!corpId) return;
+            return runCards.updated(run, { accountId: run.triggeredByAccountId, appKey: creds.appKey, corpId,
+                staffId: group.senderStaffId, isGroup: true, conversationId: group.conversationId,
+                department: boundDepartment(runtime, group.conversationId) });
+        },
         activeTurns: () => activeUsers.size + activeGroups.size,
     };
 }

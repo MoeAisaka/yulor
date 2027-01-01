@@ -869,7 +869,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: session.claudeArgs,
                     onMessage,
-                    onStreamActivity: session.reliability?.monitoring ? () => session.reliability?.alive() : undefined,
+                    // A live hub can become a worker without restarting the SDK stream.
+                    onStreamActivity: () => { if (session.reliability?.monitoring) session.reliability.alive(); },
                     onCompletionEvent: (message: string) => {
                         logger.debug(`[remote]: Completion event: ${message}`);
                         session.client.sendSessionEvent({ type: 'message', message });

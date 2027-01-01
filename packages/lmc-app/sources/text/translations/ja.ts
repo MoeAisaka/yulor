@@ -1404,6 +1404,7 @@ export const ja: TranslationStructure = {
         cliAvailability: "CLI利用可否",
         cliInstalled: "インストール済み",
         cliNotFound: "未検出",
+        cliDisabled: "クォータパネルでオフ",
         lastDetected: "最終検出",
         untitledSession: "無題のセッション",
         back: "戻る",

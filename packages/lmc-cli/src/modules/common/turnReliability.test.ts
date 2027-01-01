@@ -71,7 +71,7 @@ describe('one logical turn across continuations', () => {
             turn.call('b', name, {});
             expect(turn.end(true)).toBe('finish');
         });
-    it('times out a stuck tool once at 45 minutes even with other calls and heartbeats', () => {
+    it('probes at 45 minutes and times out a silent stuck tool only after the grace period', () => {
         vi.useFakeTimers();
         const { turn, hooks } = fixture(true);
         turn.call('stuck', 'bash', {});
@@ -83,15 +83,62 @@ describe('one logical turn across continuations', () => {
         expect(hooks.nudge).not.toHaveBeenCalled();
         expect(hooks.timeout).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1);
+        expect(hooks.nudge).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(119_999);
+        expect(hooks.timeout).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
         expect(hooks.timeout).toHaveBeenCalledOnce();
         expect(turn.end(false)).toBe('failed');
         expect(turn.failureReason).toContain('工具执行超时');
         vi.advanceTimersByTime(60_000);
         expect(hooks.timeout).toHaveBeenCalledOnce();
     });
+    it.each(['text', 'tool'])('defers the long-tool deadline during recent %s progress', kind => {
+        vi.useFakeTimers();
+        const { turn, hooks } = fixture(true);
+        turn.call('old', 'bash', {});
+        vi.advanceTimersByTime(44 * 60_000);
+        if (kind === 'text') turn.text('step completed');
+        else {
+            turn.call('other', 'read', {});
+            turn.result('other', {});
+        }
+        vi.advanceTimersByTime(239_999);
+        expect(hooks.timeout).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(hooks.nudge).toHaveBeenCalledOnce();
+        turn.agyMessage({ type: 'event', name: 'thinking', payload: {} });
+        vi.advanceTimersByTime(239_999);
+        expect(hooks.timeout).not.toHaveBeenCalled();
+        expect(hooks.nudge).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(1);
+        expect(hooks.nudge).toHaveBeenCalledTimes(2);
+        vi.advanceTimersByTime(120_000);
+        expect(hooks.timeout).toHaveBeenCalledOnce();
+    });
+    it('protects a ten-minute foreground test after 50 minutes alongside a resident command', () => {
+        vi.useFakeTimers();
+        const { turn, hooks } = fixture(true);
+        turn.call('background', 'bash', {});
+        for (let i = 0; i < 50; i++) {
+            vi.advanceTimersByTime(60_000);
+            turn.alive();
+        }
+        turn.call('foreground', 'bash', { command: 'npm test' });
+        for (const minutes of [4, 6]) {
+            vi.advanceTimersByTime(minutes * 60_000);
+            expect(hooks.timeout).not.toHaveBeenCalled();
+            expect(hooks.nudge).not.toHaveBeenCalled();
+        }
+        turn.result('foreground', {});
+        vi.advanceTimersByTime(240_000);
+        expect(hooks.nudge).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(120_000);
+        expect(hooks.timeout).toHaveBeenCalledOnce();
+    });
     it('respects waits and the individual deadline of each remaining tool', () => {
         vi.useFakeTimers();
-        const { turn, hooks } = fixture(true, 20_000);
+        const { turn, hooks } = fixture(true, 300_000);
         turn.call('first', 'bash', {});
         hooks.waiting.mockReturnValue(true);
         vi.advanceTimersByTime(60_000);
@@ -99,9 +146,12 @@ describe('one logical turn across continuations', () => {
         vi.advanceTimersByTime(10_000);
         turn.call('second', 'read', {});
         turn.result('first', {});
-        vi.advanceTimersByTime(19_999);
-        expect(hooks.timeout).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(299_999);
+        expect(hooks.nudge).not.toHaveBeenCalled();
         vi.advanceTimersByTime(1);
+        expect(hooks.nudge).toHaveBeenCalledOnce();
+        expect(hooks.timeout).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(120_000);
         expect(hooks.timeout).toHaveBeenCalledOnce();
     });
     it('exempts a ten-minute build, then restarts the full silence window', () => {

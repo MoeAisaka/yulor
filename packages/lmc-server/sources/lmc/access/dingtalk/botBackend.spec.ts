@@ -44,6 +44,8 @@ vi.mock('@/storage/files', () => ({
 
 vi.mock('@/storage/db', () => {
     const tx = {
+        session: { findFirst: async ({ where }: { where: Record<string, string> }) =>
+            h.session && h.session.id === where.id && h.session.tag === where.tag && h.session.accountId === where.accountId ? h.session : null },
         sessionMessage: {
             create: async ({ data }: { data: Record<string, unknown> }) => {
                 h.order.push('store');
@@ -179,6 +181,19 @@ describe('robot backend: governance before persistence', () => {
         expect(JSON.stringify(h.stored)).not.toContain('你好');
         expect(h.emitted[0]).toMatchObject({ userId: 'acct-1', recipientFilter: { type: 'all-interested-in-session', sessionId: 'sess-1' } });
         expect(h.emitted[0].payload.body).toMatchObject({ t: 'new-message', sid: 'sess-1' });
+    });
+
+    it('rejects a retagged or cross-account specialist session at the final write boundary', async () => {
+        const backend = createDingtalkBotBackend({ client: () => null });
+        const input = { sessionId: 'sess-1', accountId: 'acct-1', specialistRunId: 'sr_abcdef123456', record: record() };
+        Object.assign(h.session!, { tag: 'specialist:' + input.specialistRunId, accountId: input.accountId });
+        await expect(backend.postUserMessage({ ...input, accountId: 'other' })).rejects.toMatchObject({ code: 'specialist_session_changed' });
+        h.governance.mockImplementationOnce(() => { h.session!.tag = 'specialist:next'; });
+        await expect(backend.postUserMessage(input)).rejects.toMatchObject({ code: 'specialist_session_changed' });
+        expect(h.stored).toEqual([]);
+        expect(h.emitted).toEqual([]);
+        h.session!.tag = 'specialist:' + input.specialistRunId;
+        await expect(backend.postUserMessage(input)).resolves.toMatchObject({ seq: 42 });
     });
 
     it('stores and announces nothing when governance refuses the message', async () => {

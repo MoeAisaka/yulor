@@ -1404,6 +1404,7 @@ export const zhSG: TranslationStructure = {
         cliAvailability: "CLI 可用性",
         cliInstalled: "已安装",
         cliNotFound: "未找到",
+        cliDisabled: "已在配额面板停用",
         lastDetected: "最近检测",
         untitledSession: "无标题会话",
         back: "返回",

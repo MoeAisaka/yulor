@@ -23,7 +23,7 @@ import type { Session } from '@/sync/storageTypes';
 import { machineStopDaemon, machineUpdateMetadata, machineDelete } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { getSessionName, getSessionSubtitle } from '@/utils/sessionUtils';
-import { isMachineOnline } from '@/utils/machineUtils';
+import { isMachineOnline, machineCliStatus } from '@/utils/machineUtils';
 import { formatBytes, formatMemoryUsage, machineResourcesOf } from '@/utils/lmc/machineResources';
 import { sync } from '@/sync/sync';
 import { useUnistyles } from 'react-native-unistyles';
@@ -365,35 +365,24 @@ export default function MachineDetailScreen({ machineId: suppliedId, onClose }: 
                 {/* CLI Availability */}
                 {metadata?.cliAvailability && (
                     <ItemGroup title={t('machine.cliAvailability')}>
-                        {metadata.cliAvailability.agy !== undefined && (
-                            <Item
-                                title="Antigravity"
-                                showChevron={false}
-                                rightElement={
-                                    <Text style={{ color: metadata.cliAvailability.agy ? '#34C759' : theme.colors.textSecondary, fontSize: 14 }}>
-                                        {metadata.cliAvailability.agy ? t('machine.cliInstalled') : t('machine.cliNotFound')}
-                                    </Text>
-                                }
-                            />
-                        )}
-                        <Item
-                            title="Claude"
-                            showChevron={false}
-                            rightElement={
-                                <Text style={{ color: metadata.cliAvailability.claude ? '#34C759' : theme.colors.textSecondary, fontSize: 14 }}>
-                                    {metadata.cliAvailability.claude ? t('machine.cliInstalled') : t('machine.cliNotFound')}
-                                </Text>
-                            }
-                        />
-                        <Item
-                            title="Codex"
-                            showChevron={false}
-                            rightElement={
-                                <Text style={{ color: metadata.cliAvailability.codex ? '#34C759' : theme.colors.textSecondary, fontSize: 14 }}>
-                                    {metadata.cliAvailability.codex ? t('machine.cliInstalled') : t('machine.cliNotFound')}
-                                </Text>
-                            }
-                        />
+                        {(['agy', 'claude', 'codex'] as const).map(engine => {
+                            const status = machineCliStatus(metadata, engine);
+                            if (!status) return null;
+                            return (
+                                <Item
+                                    key={engine}
+                                    title={{ agy: 'Antigravity', claude: 'Claude', codex: 'Codex' }[engine]}
+                                    subtitleLines={0}
+                                    subtitle={status === 'disabled' ? t('machine.cliDisabled') : undefined}
+                                    showChevron={false}
+                                    rightElement={status === 'disabled' ? undefined : (
+                                        <Text style={{ color: status === 'installed' ? '#34C759' : theme.colors.textSecondary, fontSize: 14 }}>
+                                            {status === 'installed' ? t('machine.cliInstalled') : t('machine.cliNotFound')}
+                                        </Text>
+                                    )}
+                                />
+                            );
+                        })}
                         <Item
                             title="Gemini"
                             showChevron={false}

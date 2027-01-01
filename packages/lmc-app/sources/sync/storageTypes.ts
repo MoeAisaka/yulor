@@ -796,6 +796,7 @@ export const MachineMetadataSchema = z.object({
     daemonLastKnownPid: z.number().optional(),
     shutdownRequestedAt: z.number().optional(),
     shutdownSource: z.enum(['happy-app', 'happy-cli', 'os-signal', 'unknown']).optional(),
+    disabledCliProviders: z.array(z.enum(['agy', 'codex', 'claude'])).optional(),
     cliAvailability: z.object({
         claude: z.boolean(),
         codex: z.boolean(),

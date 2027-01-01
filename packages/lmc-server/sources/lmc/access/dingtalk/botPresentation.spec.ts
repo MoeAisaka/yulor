@@ -360,3 +360,25 @@ it('replaces only the trusted origin of an embedded image, even if a foreign lin
     expect(text).not.toContain(origin + link(0));
     expect(text).toContain('](@media_1)');
 });
+
+it('extracts trusted attachments after full-width separators without trusting foreign URLs', () => {
+    for (const separator of ['：', '；']) {
+        const prefix = '图片/文件' + separator;
+        expect(savedFileReferences(prefix + origin + link(1), origin).ids).toEqual([fileId(1)]);
+        expect(savedFileReferences(prefix + link(2), origin).ids).toEqual([fileId(2)]);
+        expect(savedFileReferences('https://other.test/' + prefix + link(2), origin).ids).toEqual([]);
+        expect(savedFileReferences(prefix + 'https://other.test' + link(2), origin).ids).toEqual([]);
+    }
+    const body = '图片：' + origin + link(1) + '；文件；' + origin + link(2) + '；https://other.test' + link(3);
+    expect(savedFileReferences(body, origin).ids).toEqual([fileId(1), fileId(2)]);
+});
+
+it.each([true, false])('counts overflow and failed automatic attachments once (group=%s)', async isGroup => {
+    const api = receiptApi('sampleFile');
+    const missing = Object.assign(async () => null, { automatic: true });
+    const file = Object.assign(documentFile.bind(null), { automatic: true });
+    expect(await deliverRichReceipt(api, { ...target, isGroup }, 'Result', 'Body', [missing, file, chart, chart, chart, chart])).toBe(true);
+    expect(api.sent[0].param.text).toContain('另有 3 个附件未能送达');
+    expect(api.sent.at(-1)?.param.text).toBe('（另有 1 个附件未能送达）');
+    expect(api.uploads()).toBe(3);
+});

@@ -1,5 +1,5 @@
 import { sanitizeBotReplyMarkdownForDingtalk } from '../access/dingtalk/forwardFormat';
-import { MAX_RECEIPT_ASSETS, savedFileId } from '../access/dingtalk/botPresentation';
+import { savedFileId } from '../access/dingtalk/botPresentation';
 import type { SpecialistDeliverable, SpecialistRun } from './types';
 
 const internalLines = [
@@ -63,7 +63,6 @@ export function specialistFileIds(items: readonly SpecialistDeliverable[], origi
         if (item.kind !== 'file') continue;
         const id = savedFileId(item.url, origin, trustedOrigins);
         if (id) ids.add(id);
-        if (ids.size === MAX_RECEIPT_ASSETS) break;
     }
     return [...ids];
 }

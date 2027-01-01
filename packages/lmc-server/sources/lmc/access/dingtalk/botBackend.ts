@@ -531,6 +531,10 @@ export function createDingtalkBotBackend(deps: {
             });
             const message = await db.$transaction(async (tx) => {
                 const [seq] = await allocateSessionSeqBatch(input.sessionId, 1, tx);
+                if (input.specialistRunId && !await tx.session.findFirst({
+                    where: { id: input.sessionId, accountId: input.accountId, tag: 'specialist:' + input.specialistRunId, account: { enabled: true } },
+                    select: { id: true },
+                })) throw new AccessError(409, 'specialist_session_changed', '专员会话已变更');
                 return tx.sessionMessage.create({
                     data: { sessionId: input.sessionId, localId: input.record.localKey, seq, content: { t: 'encrypted', c: ciphertext } },
                 });

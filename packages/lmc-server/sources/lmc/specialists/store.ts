@@ -571,6 +571,8 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
         ? {
             ...(!target.data && rawSnap.inheritMember === true ? { inheritMember: true as const } : {}),
             ...(rawSnap.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
+            ...(typeof rawSnap.requestedAgent === 'string' && VALID_AGENTS.has(rawSnap.requestedAgent)
+                ? { requestedAgent: rawSnap.requestedAgent as SpecialistAgent } : {}),
             ...(typeof rawSnap.dispatchedAgent === 'string' && VALID_AGENTS.has(rawSnap.dispatchedAgent)
                 ? { dispatchedAgent: rawSnap.dispatchedAgent as SpecialistAgent } : {}),
             machineId: rawSnap.machineId.trim().slice(0, 191),
@@ -621,6 +623,8 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
         machineId: typeof obj.machineId === 'string' ? obj.machineId.trim().slice(0, 191) : '',
         ...(executionSnapshot ? { executionSnapshot } : {}),
         sessionId: typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim().slice(0, 191) : null,
+        ...(typeof obj.pendingSteer === 'string' ? { pendingSteer: scrubSpecialistText(obj.pendingSteer, 2000, true) } : {}),
+        ...(typeof obj.retryOf === 'string' && SPECIALIST_RUN_ID_RE.test(obj.retryOf) ? { retryOf: obj.retryOf } : {}),
         ...(Array.isArray(obj.progressTrail) ? { progressTrail: trail(obj.progressTrail.slice(-8)) } : {}),
         ...(obj.partialResult === true && status === 'failed' ? { partialResult: true } : {}),
         ...(typeof obj.retryCount === 'number' && Number.isInteger(obj.retryCount) && obj.retryCount > 0
@@ -892,6 +896,8 @@ export function computeSpecialistStats(
 }
 
 interface CreateRunInput {
+    requestedAgent?: SpecialistAgent;
+    retryOf?: string;
     specialistId: string;
     triggerKind: SpecialistTriggerKind;
     triggeredByAccountId: string | null;
@@ -938,6 +944,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
             : !roomRun && !inheritMember && isGroupPublicSpecialist(spec) ? { groupPublicAtDispatch: true as const } : {}),
         triggeredByAccountId: input.triggeredByAccountId,
         triggeredByName: target && !input.triggeredByAccountId ? '钉钉群聊' : scrubSpecialistText(input.triggeredByName, 60, false) || '成员',
+        ...(input.retryOf ? { retryOf: input.retryOf } : {}),
         ...(cleanSourceSessionId ? { sourceSessionId: cleanSourceSessionId } : {}),
         inputTitle: scrubSpecialistText(input.inputTitle, 120, false) || `${spec.name} 任务`,
         inputPrompt: scrubSpecialistText(input.inputPrompt, 4000, true),
@@ -946,6 +953,7 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         machineId: spec.execution.machineId,
         executionSnapshot: {
             ...(spec.audience.mode === 'all' ? { groupPublicAtDispatch: true as const } : {}),
+            ...(input.requestedAgent ? { requestedAgent: input.requestedAgent } : {}),
             ...(inheritMember ? { inheritMember: true as const } : {}),
             ...(spec.isHrSpecialist && input.triggerKind === 'manual' && input.triggeredByAccountId
                 ? { hrAtDispatch: true as const } : {}),
@@ -1328,7 +1336,7 @@ export const specialistStore = {
                 machineId: patch.execution.machineId?.trim() || cur.execution.machineId,
                 directory: patch.execution.directory?.trim() || cur.execution.directory,
                 agent: patch.execution.agent ?? cur.execution.agent,
-                allowedEngines: patch.execution.allowedEngines ?? cur.execution.allowedEngines,
+                allowedEngines: patch.execution.allowedEngines === null ? undefined : patch.execution.allowedEngines ?? cur.execution.allowedEngines,
                 ...(patch.execution.model !== undefined
                     ? (patch.execution.model && patch.execution.model.trim() ? { model: patch.execution.model.trim() } : {})
                     : (cur.execution.model ? { model: cur.execution.model } : {})),
@@ -1834,6 +1842,17 @@ export const specialistStore = {
         writeFileState(state);
     },
 
+    setPendingSteer(runId: string, text: string, nowMs: number) {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find(r => r.id === runId);
+        if (!run || !ACTIVE_STATUSES.has(run.status) || text.length > 2000) return false;
+        if (text) run.pendingSteer = text;
+        else delete run.pendingSteer;
+        state.updatedAt = run.updatedAt = nowMs;
+        writeFileState(state);
+        return true;
+    },
+
     markRunDispatched(runId: string, sessionId: string, nowMs = Date.now()): SpecialistRun | null {
         const state = cloneFileState(readFileState(true));
         const run = state.runs.find((r) => r.id === runId);
@@ -2010,7 +2029,7 @@ export const specialistStore = {
 
     cancelRun(input: {
         runId: string;
-        actorId: string;
+        actorId: string | null;
         actorName: string;
         note?: string | null;
     }, nowMs = Date.now()): { run: SpecialistRun; specialist: DigitalSpecialist | null } {

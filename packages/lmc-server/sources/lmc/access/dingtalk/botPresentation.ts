@@ -84,7 +84,7 @@ export function collectInlineImages(text: string, images?: BotMediaFile[]): stri
 }
 
 export const MAX_RECEIPT_ASSETS = 4;
-export type BotAttachment = (() => Promise<BotMediaFile | null>) & { assetId?: string };
+export type BotAttachment = (() => Promise<BotMediaFile | null>) & { assetId?: string; automatic?: boolean; overflow?: number };
 
 function savedFileOrigins(origin: string, trustedOrigins?: readonly string[]) {
     const extras = trustedOrigins ?? [process.env.LMC_SAVED_FILE_ORIGINS, process.env.EXPO_PUBLIC_LMC_SAVED_FILE_ORIGINS]
@@ -114,7 +114,8 @@ function parseSavedFile(value: string, allowed: ReadonlySet<string>): string | n
 }
 
 export function savedFileId(value: string, origin: string, trustedOrigins?: readonly string[]): string | null {
-    return parseSavedFile(value, savedFileOrigins(origin, trustedOrigins));
+    // A labeled deliverable still has to be exactly one trusted saved-file URL.
+    return parseSavedFile(value.replace(/^(?:图片|文件)[：；]\s*/u, ''), savedFileOrigins(origin, trustedOrigins));
 }
 
 // Extraction leaves text intact. Only a fully budgeted inline image can replace
@@ -123,7 +124,7 @@ export function savedFileReferences(body: string, origin: string, trustedOrigins
     embedded: ReadonlySet<string> = new Set()) {
     const allowed = savedFileOrigins(origin, trustedOrigins);
     const ids = new Set<string>();
-    const links = /(?:https?:\/\/[^\s/()<>\x60|*（）【】，。、《》]{1,256})?\/saved-files\/[a-f\d-]{36}(?:\?[a-z\d_.~%&=+-]+)?/gi;
+    const links = /(?:https?:\/\/[^\s/()<>\x60|*（）【】，。、：；《》]{1,256})?\/saved-files\/[a-f\d-]{36}(?:\?[a-z\d_.~%&=+-]+)?/gi;
     let offset = 0;
     let previousEnd = 0;
     let text = '';
@@ -137,10 +138,12 @@ export function savedFileReferences(body: string, origin: string, trustedOrigins
         const prefix = body.slice(previousEnd, start);
         previousEnd = end;
         const slash = prefix.lastIndexOf('/');
-        if (slash >= 0 && !/[\s(<>"'（）【】，。、|]/u.test(prefix.slice(slash + 1))) continue;
+        if (slash >= 0 && !/[\s(<>"'（）【】，。、|：；]/u.test(prefix.slice(slash + 1))) continue;
+        const authority = prefix.lastIndexOf('//');
+        if (authority >= 0 && !/[\s(<>"'（）【】，。、|]/u.test(prefix.slice(authority))) continue;
         const id = parseSavedFile(m[0], allowed);
         if (!id) continue;
-        if (ids.size < MAX_RECEIPT_ASSETS) ids.add(id);
+        ids.add(id);
         if (!embedded.has(id)) continue;
         const label = body[end] === ')' && /!?\[([^\]\n]{0,256})\]\($/.exec(body.slice(Math.max(offset, start - 260), start));
         text += body.slice(offset, label ? start - label[0].length : start) + (label && label[1] || '图片');
@@ -217,9 +220,11 @@ export async function deliverRichReceipt(deps: MediaDeps & {
     origin?: string;
     tryGroupWebhook?: (text: string) => Promise<boolean>;
 }, target: AiCardTarget, title: string, body: string, attachments: readonly BotAttachment[]): Promise<boolean> {
-    const uploads: Array<Uploaded & { assetId?: string }> = [];
+    const uploads: Array<Uploaded & { assetId?: string; automatic?: boolean }> = [];
+    let missed = Math.max(0, attachments.length - MAX_RECEIPT_ASSETS) + (attachments[0]?.overflow ?? 0);
     const selected = attachments.slice(0, MAX_RECEIPT_ASSETS);
     for (const read of selected) {
+        const prior = uploads.length;
         try {
             const file = await read();
             if (!file) {
@@ -227,16 +232,18 @@ export async function deliverRichReceipt(deps: MediaDeps & {
                 continue;
             }
             const upload = await prepareNativeFile(deps, file);
-            if (upload) uploads.push({ ...upload, assetId: read.assetId });
+            if (upload) uploads.push({ ...upload, assetId: read.assetId, automatic: read.automatic });
         } catch {
             failed(deps, 'prepare', { stage: 'invalid' });
+        } finally {
+            if (uploads.length === prior && (target.isGroup || read.automatic)) missed++;
         }
     }
 
-    const notice = target.isGroup ? attachmentNotice(selected.length - uploads.length) : '';
+    const notice = attachmentNotice(missed);
     const original = target.isGroup
         ? body.replace(/(?:https?:\/\/[^\s/]+)?\/saved-files\/[^\s)]+/gi, '附件') : body;
-    const separate: Uploaded[] = [];
+    const separate: typeof uploads = [];
     const embedded = new Set<string>();
     const render = (value: string) => {
         const raw = value.trim() || title;
@@ -268,7 +275,7 @@ export async function deliverRichReceipt(deps: MediaDeps & {
         }
         separate.push(upload);
     }
-    text = boundReceiptText(text + tags, notice);
+    text = tags && notice ? boundReceiptText(text + '\n\n' + notice + tags) : boundReceiptText(text + tags, notice);
     const message = { robotCode: target.robotCode, msgKey: 'sampleMarkdown' as const, msgParam: { title, text }, wrapLinks: false };
     const viaWebhook = target.isGroup && await deps.tryGroupWebhook?.(text);
     if (!viaWebhook) {
@@ -279,14 +286,17 @@ export async function deliverRichReceipt(deps: MediaDeps & {
     }
     let unsent = 0;
     for (const upload of separate) {
-        try { if (!await sendUploaded(deps, target, upload)) unsent++; }
-        catch { unsent++; failed(deps, 'send', { stage: 'network' }); }
+        try { if (await sendUploaded(deps, target, upload)) continue; }
+        catch { failed(deps, 'send', { stage: 'network' }); }
+        if (target.isGroup || upload.automatic) unsent++;
     }
     // The original webhook/Markdown is already committed. Never replay it or
     // expose a private link when a subsequent native file send fails.
-    if (target.isGroup && unsent) {
-        const result = await sendProactiveGroupMessage(deps, { ...message, openConversationId: target.conversationId,
-            msgParam: { title, text: attachmentNotice(unsent) } });
+    if (unsent) {
+        const note = { ...message, msgParam: { title, text: attachmentNotice(unsent) } };
+        const result = target.isGroup
+            ? await sendProactiveGroupMessage(deps, { ...note, openConversationId: target.conversationId })
+            : await sendProactiveDmMessage(deps, { ...note, userId: target.senderStaffId });
         if (!result.ok) failed(deps, 'notice', result);
     }
     return true;

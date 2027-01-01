@@ -280,3 +280,11 @@ describe('Yulor multi-language localization completeness (11 locales)', () => {
         expect(translateLmcServerMessage('账号或密码错误')).toBe('Incorrect username or password');
     });
 });
+
+it('distinguishes an explicit CLI quota opt-out from an absent executable in all catalogs', () => {
+    for (const [code, table] of [['_default', defaultEn], ...ALL_CATALOGS] as const) {
+        if (!code.startsWith('zh')) expect(table.machine.cliDisabled).not.toMatch(CJK_RE);
+        expect(table.machine.cliDisabled.trim()).toBeTruthy();
+        expect(table.machine.cliDisabled).not.toBe(table.machine.cliNotFound);
+    }
+});

@@ -46,21 +46,26 @@ export function consoleDmReceipt(body: string, origin: string, accountId: string
     const { ids, text } = savedFileReferences(mobileAnswer(body), origin);
     const reads = new Map<string, BotAttachment>();
     const waking = sources.filter(({ run }) => wakeKeys.has('specialist-receipt:' + run.id + ':' + run.status + ':-'));
-    for (const id of ids) {
+    for (const id of ids.slice(0, MAX_RECEIPT_ASSETS)) {
         // A partial receipt authorizes only the files explicitly registered on that exact run.
         const scopes = sources.filter(s => s.run.status === 'completed' || (waking.includes(s)
             && specialistFileIds(s.run.deliverables, origin).includes(id))).map(s => s.scope);
         const read = () => readTurnAsset({ id, accountId, sessionId, since: 0, directPublication: false }, scopes);
         reads.set(id, Object.assign(read, { assetId: id }));
     }
+    const seen = new Set(ids);
     for (const { run, scope } of waking) {
         for (const id of specialistFileIds(run.deliverables, origin)) {
-            if (reads.size >= MAX_RECEIPT_ASSETS) break;
-            if (!reads.has(id)) reads.set(id, () => readScopedDingtalkAsset(id, [scope]));
+            if (seen.has(id)) continue;
+            seen.add(id);
+            if (reads.size < MAX_RECEIPT_ASSETS)
+                reads.set(id, Object.assign(() => readScopedDingtalkAsset(id, [scope]), { automatic: true }));
         }
     }
     // The generic notification service slices text to 4000 units.
-    return { text: boundReceiptText(text), attachments: [...reads.values()] };
+    const attachments = [...reads.values()];
+    if (seen.size > attachments.length) attachments[0].overflow = seen.size - attachments.length;
+    return { text: boundReceiptText(text), attachments };
 }
 
 export function readTurnAsset(input: TurnAsset, authorizedScopes: readonly DingtalkAssetScope[] = []) {

@@ -251,6 +251,8 @@ export interface SpecialistApprovalRecord {
 
 export interface SpecialistRunExecutionSnapshot {
     dispatchedAgent?: SpecialistAgent;
+    /** Server-selected explicit retry. Never fall back to the failed engine on a transport retry. */
+    requestedAgent?: SpecialistAgent;
     executionDigest?: string;
     /** Set only by the server for a direct human dispatch, never restored from request metadata. */
     inheritMember?: true;
@@ -301,6 +303,9 @@ export interface SpecialistRun {
     machineId: string;
     executionSnapshot?: SpecialistRunExecutionSnapshot;
     sessionId: string | null;
+    /** Server-only supplements waiting for a session or an approval. */
+    pendingSteer?: string;
+    retryOf?: string;
     progressTrail?: string[];
     partialResult?: boolean;
     retryCount?: number;
@@ -492,7 +497,7 @@ export const SpecialistExecutionInputSchema = z.object({
     machineId: z.string().trim().regex(SAFE_MACHINE_ID_RE),
     directory: z.string().trim().min(1).max(500),
     agent: z.enum(SPECIALIST_AGENTS).default('agy'),
-    allowedEngines: z.array(z.enum(SPECIALIST_AGENTS)).max(3).optional(),
+    allowedEngines: z.array(z.enum(SPECIALIST_AGENTS)).max(3).nullable().optional(),
     model: z.string().trim().max(120).nullable().optional(),
     effort: z.enum(SPECIALIST_EFFORTS).nullable().optional(),
     useWorktree: z.boolean().default(false),

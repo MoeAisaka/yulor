@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.242` · `Agent 1.2.381`** — Endet eine Runde ohne Antwort, kann Yulor einmal um eine Zusammenfassung der Ergebnisse bitten. Bei kurzen Ausfällen können Spezialisten es erneut versuchen. Doppelte Hinweise werden unterdrückt.
+> **`v2.10.243` · `Agent 1.2.382`** — Mit /runs in DingTalk sehen Sie den Fortschritt und können Aufgaben direkt auf der Karte fortsetzen. Die Gerätedetails zeigen, ob ein Anbieter deaktiviert ist oder die CLI fehlt.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

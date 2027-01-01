@@ -171,6 +171,7 @@ export const MachineMetadataSchema = z.object({
   happyHomeDir: z.string(),
   lmcHomeDir: z.string().optional(),
   happyLibDir: z.string(),
+  disabledCliProviders: z.array(z.enum(['agy', 'codex', 'claude'])).optional(),
   cliAvailability: z.object({
     claude: z.boolean(),
     codex: z.boolean(),

@@ -1404,6 +1404,7 @@ export const zhMO: TranslationStructure = {
         cliAvailability: "CLI 可用性",
         cliInstalled: "已安裝",
         cliNotFound: "未找到",
+        cliDisabled: "已在配額面板停用",
         lastDetected: "最近檢測",
         untitledSession: "無標題會話",
         back: "返回",

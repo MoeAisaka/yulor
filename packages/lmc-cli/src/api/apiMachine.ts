@@ -178,6 +178,7 @@ export class ApiMachineClient {
     private socket!: Socket<ServerToDaemonEvents, DaemonToServerEvents>;
     private stopQuotaHistory: (() => void) | null = null;
     private keepAliveInterval: NodeJS.Timeout | null = null;
+    private lastDisabledProviders?: string;
     private lastKnownCLIAvailability: CLIAvailability | null = null;
     onCliAvailabilityChanged?: (availability: CLIAvailability) => void;
     private lastKnownResumeSupport: ResumeSupport | null = null;
@@ -794,7 +795,9 @@ export class ApiMachineClient {
         this.socket.emit('machine-alive', payload);
 
         // Re-detect CLI availability and push metadata update if changed
-        const newAvailability = applyDisabledCliProviders(detectCLIAvailability(), readDisabledCliProviders());
+        const disabled = readDisabledCliProviders();
+        const disabledCliProviders = [...disabled];
+        const newAvailability = applyDisabledCliProviders(detectCLIAvailability(), disabled);
         const prev = this.lastKnownCLIAvailability;
         const newResumeSupport = detectResumeSupport();
         const prevResume = this.lastKnownResumeSupport;
@@ -812,13 +815,15 @@ export class ApiMachineClient {
             || prevResume.rpcAvailable !== newResumeSupport.rpcAvailable
             || prevResume.happyAgentAuthenticated !== newResumeSupport.happyAgentAuthenticated;
 
-        if (cliAvailabilityChanged || resumeSupportChanged) {
+        if (cliAvailabilityChanged || resumeSupportChanged || this.lastDisabledProviders !== disabledCliProviders.join(',')) {
+            this.lastDisabledProviders = disabledCliProviders.join(',');
             this.lastKnownCLIAvailability = newAvailability;
             this.lastKnownResumeSupport = newResumeSupport;
             if (cliAvailabilityChanged) this.onCliAvailabilityChanged?.(newAvailability);
             this.updateMachineMetadata((metadata) => ({
                 ...(metadata || {} as any),
                 cliAvailability: newAvailability,
+                disabledCliProviders,
                 resumeSupport: { ...newResumeSupport, rpcAvailable: !!this.resumeSessionHandler },
             })).catch((err) => {
                 logger.debug('[API MACHINE] Failed to update machine capabilities:', err);

@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.242` · `Agent 1.2.381`** — If a turn ends without an answer, Yulor can ask once for a summary of the results. Specialists can retry brief outages, and duplicate alerts are suppressed.
+> **`v2.10.243` · `Agent 1.2.382`** — Use /runs in DingTalk to check progress and recover a task from its card. Device details now distinguish disabled providers from missing CLIs.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

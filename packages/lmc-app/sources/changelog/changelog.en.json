@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.242 — Empty turn recovery and specialist retries",
+  "latestTitle": "Yulor 2.10.243 — DingTalk progress cards and task dashboard",
   "entries": [
+    {
+      "title": "Yulor 2.10.243 — DingTalk progress cards and task dashboard",
+      "summary": "2027-01-01 · Send /runs in a direct or group chat to check tasks, add instructions, stop work or recover a run.",
+      "markdown": "- **Progress cards** See elapsed time, engine, workers and recent milestones in place. Only the requester can control a direct task. Group controls are limited to the requester and administrators. Quick commands are available when cards are unavailable.\n- **Recovery** Resume from recorded progress, restart, or retry with another healthy, authorized engine. Attachment notices count excess files and failed automatic deliveries.\n- **Agent 1.2.382** Device details distinguish disabled providers from missing CLIs. Background tools no longer interrupt productive turns. Claude tracks thinking activity after a session becomes a worker."
+    },
     {
       "title": "Yulor 2.10.242 — Empty turn recovery and specialist retries",
       "summary": "2027-01-01 · Sessions can request a missing answer once. Interrupted specialist runs retain recorded progress and outputs.",

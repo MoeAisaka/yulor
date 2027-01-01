@@ -112,7 +112,7 @@ function world(opts: {
     manualRelease?: boolean;
     log?: (message: string) => void;
     transcribeAudio?: (bytes: Uint8Array) => Promise<string | null>;
-    dingtalk?: { createStatus?: number; webhookStatus?: number; proactiveStatus?: number; groupStatus?: number };
+    dingtalk?: { createStatus?: number; updateStatuses?: number[]; webhookStatus?: number; proactiveStatus?: number; groupStatus?: number };
     /** Bytes served for a robot message file, by download code; `url` overrides where DingTalk says it is. */
     files?: Record<string, { bytes: Uint8Array; url?: string; contentLength?: number }>;
     sessionFile?: string;
@@ -248,6 +248,7 @@ function world(opts: {
             };
         }
         const status = url === DINGTALK_CARD_CREATE_URL ? (opts.dingtalk?.createStatus ?? 200)
+            : url === DINGTALK_CARD_UPDATE_URL && init?.method === 'PUT' ? (opts.dingtalk?.updateStatuses?.shift() ?? 200)
             : url === WEBHOOK ? (opts.dingtalk?.webhookStatus ?? 200)
             : url === DINGTALK_GROUP_SEND_URL ? (opts.dingtalk?.groupStatus ?? 200)
             : url === DINGTALK_PROACTIVE_DM_URL ? (opts.dingtalk?.proactiveStatus ?? 200)
@@ -2684,6 +2685,390 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         return all.sort((a, b) => a.at - b.at).pop()!.map as Record<string, string>;
     };
     const models = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `gemini-test-${index}`, name: `Gemini Test ${index}`, efforts: ['low', 'medium', 'high'] }));
+
+    function runWorld(template: string | null = CTRL, updateStatuses?: number[]) {
+        const w = world({ dingtalk: { updateStatuses }, runtime: { botControlCardTemplateId: template, botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 } });
+        w.member('staff001');
+        const view: import('../../specialists/dingtalkRuns').RunView = {
+            id: 'sr_abcdef123456', status: 'running', name: 'Report', created: w.now(), ended: null, engine: 'codex',
+            note: 'Collecting', milestones: ['agy → codex'], partial: false, children: 2, canSwitch: false, canControl: true,
+        };
+        const act = vi.fn(async () => ({ id: view.id }));
+        const list = vi.fn(async () => [view]);
+        const read = vi.fn(async () => view);
+        w.backend.runControl = () => ({ list, view: read, act, canDisplay: () => true });
+        const update = (sourceSessionId?: string, target?: unknown) => w.bridge.updateRun({
+            id: view.id, sourceSessionId, triggerKind: 'manual', triggeredByAccountId: 'acct-staff001',
+            status: view.status, dingtalkGroupReplyTarget: target,
+        } as import('../../specialists/types').SpecialistRun);
+        return { w, view, act, list, update };
+    }
+    it('delivers a single live card on a DM turn, coalesces progress, and updates terminal actions immediately', async () => {
+        const { w, view, update, act } = runWorld();
+        await w.turn(dm('请派发任务'), async sid => {
+            await update(sid);
+            w.emit(sid, agentText('已派发'));
+            w.emit(sid, turnEnd);
+        });
+        expect(cards(w)).toHaveLength(1);
+        const outTrackId = cards(w)[0].body.outTrackId;
+        expect(lastParams(w).body).toContain('在途子节点 2');
+        expect(lastParams(w).body).toContain('agy → codex');
+        expect(lastParams(w).b1).toBe('补充要求');
+        view.note = 'Almost done';
+        await Promise.all([update(), update()]);
+        expect(updates(w)).toHaveLength(0);
+        w.advance(3000);
+        w.fireTimer(3000);
+        await settle();
+        expect(lastParams(w).body).toContain('Almost done');
+        await update();
+        view.status = 'failed';
+        view.canSwitch = view.partial = true;
+        await update();
+        await update();
+        expect(lastParams(w).title).toContain('部分完成已抢救');
+        expect(lastParams(w)).toMatchObject({ b2: '', f0: '基于已有进度续跑', f1: '重新执行', f2: '换引擎重跑' });
+        expect(updates(w).map(u => u.body.outTrackId)).toEqual([outTrackId, outTrackId]);
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId }));
+        expect(act).not.toHaveBeenCalled();
+        for (const slot of ['f0', 'f1', 'f2']) await w.bridge.handleCardCallback(click({ slot, command: '/run-cancel' }, { outTrackId }));
+        expect(act.mock.calls.map(call => (call as unknown[])[2])).toEqual(['resume', 'restart', 'switch']);
+    });
+
+    it.each([1, 3, 4])('retries terminal writes with capped backoff after %i failed attempts', async failures => {
+        const { w, view, update } = runWorld(CTRL, Array(failures).fill(429));
+        await w.turn(dm('/run ' + view.id));
+        const outTrackId = cards(w)[0].body.outTrackId;
+        view.status = 'completed';
+        await Promise.all([update(), update()]);
+        expect(updates(w)).toHaveLength(1);
+        for (const ms of [3000, 10_000, 30_000].slice(0, failures)) {
+            expect(w.live().map(timer => timer.ms)).toEqual([ms]);
+            w.advance(ms);
+            w.fireTimer(ms);
+            await settle();
+        }
+        await update();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(Math.min(failures + 1, 4)).fill(outTrackId));
+        expect(lastParams(w)).toMatchObject({ b2: '', title: '已完成 · Report' });
+        expect(w.live()).toHaveLength(0);
+        expect(w.proactive()).toHaveLength(0);
+    });
+    it('resets the terminal retry budget on manual refresh after all four writes failed', async () => {
+        const { w, view, update } = runWorld(CTRL, [429, 429, 429, 429, 503]);
+        await w.turn(dm('/run ' + view.id));
+        const outTrackId = cards(w)[0].body.outTrackId;
+        view.status = 'completed';
+        await update();
+        for (const ms of [3000, 10_000, 30_000]) {
+            w.advance(ms);
+            w.fireTimer(ms);
+            await settle();
+        }
+        expect(updates(w)).toHaveLength(4);
+        expect(w.live()).toHaveLength(0);
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId }));
+        expect(updates(w)).toHaveLength(5);
+        expect(w.live().map(timer => timer.ms)).toEqual([3000]);
+        w.advance(3000);
+        w.fireTimer(3000);
+        await settle();
+        await update();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(6).fill(outTrackId));
+        expect(lastParams(w)).toMatchObject({ title: '已完成 · Report', b0: '', b2: '' });
+        expect(w.live()).toHaveLength(0);
+    });
+    it('distinguishes a disabled specialist from a finished run and still closes the card later', async () => {
+        const { w, view, update, act } = runWorld();
+        await w.turn(dm('/run ' + view.id));
+        let ended = false;
+        w.backend.runControl = () => ({ list: async () => [], act, view: async () => null,
+            canDisplay: () => false, closure: () => ended ? 'ended' : 'disabled' });
+        w.advance(3000);
+        await update();
+        expect(lastParams(w)).toMatchObject({ title: '专员已停用，任务状态请到网页查看', b0: '', b1: '', b2: '', f0: '' });
+        expect(JSON.stringify(lastParams(w))).not.toContain(view.name);
+        w.advance(3000);
+        await update();
+        expect(updates(w)).toHaveLength(1);
+        ended = true;
+        view.status = 'cancelled';
+        await update();
+        expect(updates(w)).toHaveLength(2);
+        expect(lastParams(w).title).toBe('任务已结束');
+    });
+    it.each([
+        { existing: true, board: false }, { existing: true, board: true },
+        { existing: false, board: false }, { existing: false, board: true },
+    ])('keeps the initiator on an admin-opened group card (existing=$existing, board=$board)', async ({ existing, board }) => {
+        const { w, view, update, act } = runWorld();
+        const sender = 'staff001';
+        const admin = 'staff003';
+        w.member(admin, { role: 'admin' });
+        w.member('staff002');
+        const target = { conversationId: 'cidGROUP0001', senderStaffId: sender, turnId: 'turn' };
+        if (existing) await update(undefined, target);
+        else view.groupInitiator = { staffId: sender, accountId: 'acct-' + sender };
+        const press = (userId: string, slot: string) => w.bridge.handleCardCallback(click({ slot },
+            { outTrackId: cards(w).at(-1)!.body.outTrackId, spaceType: 'IM_GROUP', spaceId: target.conversationId, userId }));
+        await w.turn(group(board ? '/runs' : '/run ' + view.id, { senderStaffId: admin }));
+        if (board) await press(admin, 'b0');
+        expect(cards(w)).toHaveLength(1 + Number(board) + Number(existing));
+        const progress = cards(w).at(-1)!.body;
+        expect(JSON.stringify(progress.cardData)).not.toContain(sender);
+        if (existing) expect(lastParams(w)).toMatchObject({ title: '已在新卡片中更新', b0: '', b2: '' });
+        await press('staff002', 'b2');
+        expect(act).not.toHaveBeenCalled();
+        for (const user of [sender, admin]) {
+            w.advance(3000);
+            await press(user, 'b0');
+            expect(updates(w).at(-1)!.body.outTrackId).toBe(progress.outTrackId);
+            await press(user, 'b1');
+            await w.turn(group('include totals', { senderStaffId: user }));
+            await press(user, 'b2');
+        }
+        view.status = 'failed';
+        view.canSwitch = true;
+        await update(undefined, target);
+        for (const user of [sender, admin]) {
+            for (const slot of ['f0', 'f1', 'f2']) await press(user, slot);
+        }
+        expect(act.mock.calls.map(c => {
+            const [actor, , action] = c as unknown as [{ staffId: string; accountId: string }, string, string];
+            return [actor.staffId, actor.accountId, action];
+        })).toEqual([
+            ...[sender, admin].flatMap(user => ['steer', 'cancel'].map(action => [user, 'acct-' + user, action])),
+            ...[sender, admin].flatMap(user => ['resume', 'restart', 'switch'].map(action => [user, 'acct-' + user, action])),
+        ]);
+    });
+    it.each(['stop', 'replace'])('clears scheduled terminal retries on %s', async method => {
+        const { w, view, update } = runWorld(CTRL, [503]);
+        await w.turn(dm('/run ' + view.id));
+        view.status = 'failed';
+        await update();
+        expect(w.live().map(timer => timer.ms)).toEqual([3000]);
+        if (method === 'stop') w.bridge.stop();
+        else {
+            await w.turn(dm('/run ' + view.id));
+            expect(cards(w)).toHaveLength(2);
+            expect(cards(w)[1].body.cardData.cardParamMap.f1).toBe('重新执行');
+        }
+        expect(w.live()).toHaveLength(0);
+        expect(w.proactive()).toHaveLength(0);
+    });
+    it('replaces a disabled or deleted specialist card with a neutral closure only on the existing track', async () => {
+        const { w, view, update, act } = runWorld();
+        await w.turn(dm('/run ' + view.id));
+        const outTrackId = cards(w)[0].body.outTrackId;
+        w.backend.runControl = () => ({ list: async () => [], act, view: async () => null,
+            canDisplay: () => false, closure: (_actor, id) => id === view.id ? 'ended' : null });
+        view.status = 'cancelled';
+        await update();
+        await update();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual([outTrackId]);
+        expect(lastParams(w)).toMatchObject({ title: '任务已结束', body: '任务已结束', b0: '', b1: '', b2: '', f0: '' });
+        expect(JSON.stringify(lastParams(w))).not.toContain(view.name);
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId }));
+        expect(act).not.toHaveBeenCalled();
+        expect(w.proactive()).toHaveLength(0);
+    });
+    it('retains the previous terminal retry if opening a replacement falls back to Markdown', async () => {
+        const { w, view, update } = runWorld(CTRL, [429]);
+        await w.turn(dm('/run ' + view.id));
+        view.status = 'completed';
+        await update();
+        w.runtime.botControlCardTemplateId = null;
+        await w.turn(dm('/run ' + view.id));
+        expect(w.proactive()).toHaveLength(1);
+        w.advance(3000);
+        w.fireTimer(3000);
+        await settle();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual(Array(2).fill(cards(w)[0].body.outTrackId));
+        expect(w.live()).toHaveLength(0);
+    });
+    it('revokes old buttons without disturbing the new card when the retirement PUT fails', async () => {
+        const { w, view, update, act } = runWorld(CTRL, [503]);
+        await w.turn(dm('/run ' + view.id));
+        const old = cards(w)[0].body.outTrackId;
+        await w.turn(dm('/run ' + view.id));
+        const current = cards(w)[1].body.outTrackId;
+        expect(w.proactive()).toHaveLength(0);
+        await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId: old }));
+        expect(act).not.toHaveBeenCalled();
+        view.status = 'completed';
+        await update();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual([old, current]);
+        expect(lastParams(w).title).toContain('已完成');
+        expect(w.live()).toHaveLength(0);
+    });
+    it('moves live updates to a fresh card for both direct and board opens', async () => {
+        const { w, view, update } = runWorld();
+        await w.turn(dm('/run ' + view.id));
+        await update();
+        expect(w.live().map(timer => timer.ms)).toEqual([3000]);
+        await w.turn(dm('/run ' + view.id));
+        expect(w.live()).toHaveLength(0);
+        await w.turn(dm('/runs'));
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId: cards(w)[2].body.outTrackId }));
+        const tracks = cards(w).map(c => c.body.outTrackId);
+        expect(new Set(tracks).size).toBe(4);
+        w.advance(3000);
+        await update();
+        view.status = 'completed';
+        await update();
+        expect(updates(w).map(c => c.body.outTrackId)).toEqual([tracks[0], tracks[1], tracks[3], tracks[3]]);
+        for (const c of updates(w).slice(0, 2)) {
+            expect(c.body.cardData.cardParamMap).toMatchObject({
+                title: '已在新卡片中更新', body: '已在新卡片中更新', b0: '', b1: '', b2: '', f0: '', f1: '', f2: '',
+            });
+        }
+    });
+    it.each(['停止', '/stop'])('leaves pending steer mode and processes %s as a stop request', async stop => {
+        const { w, view, act } = runWorld();
+        await w.turn(dm('/run-steer ' + view.id));
+        await w.turn(dm(stop));
+        expect(w.replies().at(-1)).toContain('当前没有你可以停止的任务');
+        await w.turn(dm('hello'));
+        expect(w.posted[0].record.content.text).toBe(BOT_DM_PREFIX + 'hello');
+        expect(act).not.toHaveBeenCalled();
+    });
+    it('coalesces only identical normalized concurrent supplements', async () => {
+        const { w, view, act } = runWorld();
+        await Promise.all(['Include totals', 'Include   totals', 'Split by region'].map(text =>
+            w.bridge.handleMessage(dm('/run-steer ' + view.id + ' ' + text))));
+        expect(act.mock.calls.map(c => (c as unknown[])[3])).toEqual(['Include totals', 'Split by region']);
+    });
+    it.each(['/run ', '/runs'])('gives a safe /runs hint for a stale %s card and after a restart', async command => {
+        const { w, view, act } = runWorld();
+        await w.turn(dm(command === '/runs' ? command : command + view.id));
+        const outTrackId = cards(w)[0].body.outTrackId;
+        const press = click({ slot: 'b0', command: '/run-cancel ' + view.id }, { outTrackId });
+        w.advance(BOT_CARD_REGISTRY_TTL_MS + 1);
+        await w.bridge.handleCardCallback(press);
+        const restarted = runWorld();
+        await restarted.w.bridge.handleCardCallback({ ...press, corpId: 'other' });
+        await restarted.w.bridge.handleCardCallback({ ...press, spaceId: 'other' });
+        await restarted.w.bridge.handleCardCallback(press);
+        for (const bot of [w, restarted.w]) {
+            expect(bot.proactive()).toHaveLength(1);
+            expect(bot.proactive()[0].msgParam).toContain('卡片已过期，请发送 /runs 查看最新任务');
+            expect(bot.posted).toHaveLength(0);
+        }
+        expect(act).not.toHaveBeenCalled();
+        expect(restarted.act).not.toHaveBeenCalled();
+    });
+    it('only hints in a currently authorized group for a lost board registration', async () => {
+        const before = runWorld();
+        await before.w.turn(group('/runs'));
+        const outTrackId = cards(before.w)[0].body.outTrackId;
+        const { w, list, act } = runWorld();
+        const press = (spaceId: string) => w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId, spaceType: 'IM_GROUP', spaceId }));
+        await press('cidOTHER');
+        await press('cidGROUP0001');
+        w.runtime.botAllowedGroups = [];
+        await press('cidGROUP0001');
+        expect(w.http.filter(c => c.url === DINGTALK_GROUP_SEND_URL).map(c => c.body)).toEqual([
+            expect.objectContaining({ openConversationId: 'cidGROUP0001', msgParam: expect.stringContaining('卡片已过期，请发送 /runs') }),
+        ]);
+        expect(list).not.toHaveBeenCalled();
+        expect(act).not.toHaveBeenCalled();
+    });
+    it('exposes /runs, accepts only registered slots and verified DM owners, and consumes steering within 3 minutes', async () => {
+        const { w, view, act, list } = runWorld();
+        await w.turn(dm('/runs'));
+        expect(list).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'acct-staff001', groupId: undefined }));
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId: cards(w)[0].body.outTrackId }));
+        const outTrackId = cards(w)[1].body.outTrackId;
+        for (const over of [{ userId: 'staff002' }, { spaceType: 'IM_GROUP' }, { corpId: 'other' }, { spaceId: 'other' }]) {
+            await w.bridge.handleCardCallback(click({ slot: 'b2' }, { outTrackId, ...over }));
+        }
+        expect(act).not.toHaveBeenCalled();
+        w.advance(3000);
+        await w.bridge.handleCardCallback(click({ slot: 'b0' }, { outTrackId }));
+        expect(updates(w)[0].body.outTrackId).toBe(outTrackId);
+        const steer = () => w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId }));
+        await steer();
+        await w.turn(dm('取消'));
+        await steer();
+        w.advance(180_001);
+        await w.turn(dm('expired'));
+        expect(w.posted[0].record.content.text).toBe(BOT_DM_PREFIX + 'expired');
+        expect(w.proactive().some(p => p.msgParam.includes('补充已超时'))).toBe(false);
+        expect(act).not.toHaveBeenCalled();
+        await steer();
+        await w.turn(dm('按行业分组'));
+        await w.turn(dm('/run-steer ' + view.id + ' Include totals'));
+        await w.bridge.handleCardCallback(click({ slot: 'b2', command: 'do something else' }, { outTrackId }));
+        expect(act.mock.calls.map(c => (c as unknown[]).slice(1))).toEqual([
+            [view.id, 'steer', '按行业分组'], [view.id, 'steer', 'Include totals'], [view.id, 'cancel', undefined],
+        ]);
+        expect(w.posted).toHaveLength(1);
+    });
+    it('binds group progress and control callbacks to the exact group, current bot and initiator or admin', async () => {
+        const { w, act, update, list } = runWorld();
+        w.member('staff002');
+        w.member('staff003', { role: 'admin' });
+        await w.turn(group('/runs'));
+        expect(list).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'cidGROUP0001' }));
+        await update(undefined, { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', turnId: 'turn' });
+        const card = cards(w).at(-1)!.body;
+        expect(card.openSpaceId).toBe('dtv1.card//IM_GROUP.cidGROUP0001');
+        expect(card.imGroupOpenSpaceModel.supportForward).toBe(false);
+        const press = (userId: string, spaceId = 'cidGROUP0001') => w.bridge.handleCardCallback(click({ slot: 'b2' },
+            { outTrackId: card.outTrackId, spaceType: 'IM_GROUP', spaceId, userId }));
+        await press('staff002');
+        await press('staff001', 'cidOTHER');
+        expect(act).not.toHaveBeenCalled();
+        await press('staff003');
+        await press('staff001');
+        expect(act).toHaveBeenCalledTimes(2);
+        w.runtime.botAllowedGroups = [];
+        await press('staff001');
+        expect(act).toHaveBeenCalledTimes(2);
+    });
+    it('requires an issued group turn receipt and checks it again after obtaining the app token', async () => {
+        const { w, view, update } = runWorld();
+        await w.turn(group('生成报告'), async sid => {
+            const target = w.bridge.resolveDingtalkGroupReplyTarget(sid)!;
+            const run = { triggeredByAccountId: 'acct-staff001', dingtalkGroupReplyTarget: target } as import('../../specialists/types').SpecialistRun;
+            const sees = (actor: import('../../specialists/dingtalkRuns').RunActor) => actor.recognizes(run);
+            w.backend.runControl = () => ({ list: async () => [], view: async actor => sees(actor) ? view : null, act: vi.fn(), canDisplay: sees });
+            await update(undefined, target);
+            expect(cards(w)).toHaveLength(0);
+            expect(w.bridge.registerDingtalkGroupReceipt(sid, target)).toBe(true);
+            await update(undefined, target);
+            expect(cards(w)).toHaveLength(1);
+            w.advance(3100);
+            w.backend.getAppToken = async () => { w.runtime.botAllowedGroups = []; return 'stub'; };
+            await update(undefined, target);
+            expect(updates(w)).toHaveLength(0);
+            w.emit(sid, turnEnd);
+        });
+    });
+    it('downgrades a rejected card creation to a single Markdown with actionable links', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL }, dingtalk: { createStatus: 403 } });
+        w.member('staff001');
+        const { view } = runWorld();
+        w.backend.runControl = () => ({ list: async () => [view], view: async () => view, act: vi.fn(), canDisplay: () => true });
+        await w.turn(dm('/runs'));
+        expect(w.proactive()).toHaveLength(1);
+        expect(w.proactive()[0].msgParam).toContain('%2Frun%20' + view.id);
+    });
+
+    it('falls back to actionable Markdown once without a template and never resends progress text', async () => {
+        const { w, view, update } = runWorld(null);
+        await w.turn(dm('/run ' + view.id));
+        expect(w.proactive()[0].msgParam).toContain('dtmd://');
+        w.advance(4000);
+        await update();
+        expect(w.proactive()).toHaveLength(1);
+        view.status = 'completed';
+        await update();
+        expect(w.proactive()).toHaveLength(1);
+        await w.turn(dm('/runs'));
+        expect(w.proactive()[1].msgParam).toContain('%2Frun%20' + view.id);
+    });
 
     it('parses the click from content or value, with string or object params', () => {
         expect(parseDingtalkCardCallback(click({ slot: 'b3' }))).toEqual({ outTrackId: 'unknown-track', userId: 'staff001', corpId: CORP, spaceType: 'im_robot', spaceId: 'staff001', params: { slot: 'b3' } });

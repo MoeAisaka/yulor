@@ -226,12 +226,11 @@ export class TurnReliability {
             this.alive();
             return;
         }
-        if (this.calls.size) {
-            // Map insertion order keeps the oldest unresolved call first. Other
-            // activity must not mask a stuck tool or shorten a long build.
-            const oldest = this.calls.values().next().value;
-            if (!oldest || now - oldest.startedAt < (this.hooks.inFlightToolTimeoutMs ?? 45 * 60_000)) return;
-        } else if (this.probedAt === undefined) {
+        // A stale background call cannot shorten another tool's execution window.
+        const budget = this.hooks.inFlightToolTimeoutMs ?? 45 * 60_000;
+        for (const call of this.calls.values()) if (now - call.startedAt < budget) return;
+        // Even when every tool is overdue, honor live streams and probe before aborting.
+        if (this.probedAt === undefined) {
             if (now - this.lastAliveAt >= 240_000) {
                 this.probedAt = now;
                 this.hooks.nudge(PROBE);

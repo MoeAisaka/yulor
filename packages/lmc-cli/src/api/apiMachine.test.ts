@@ -253,6 +253,12 @@ describe('ApiMachineClient socket reconnection', () => {
             const expected = [{ ...detected, agy: false }, { ...detected, agy: false, codex: false }, detected];
             expect(changed.mock.calls.map(([availability]) => availability)).toEqual(expected);
             expect(publishedMetadata(mockSocket).map((m: any) => m.cliAvailability)).toEqual(expected);
+            expect(publishedMetadata(mockSocket).map((m: any) => m.disabledCliProviders)).toEqual([['agy'], ['agy', 'codex'], []]);
+            vi.mocked(detectCLIAvailability).mockReturnValue({ ...detected, codex: false });
+            await vi.advanceTimersByTimeAsync(20_000);
+            disabled.add('codex');
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(publishedMetadata(mockSocket).slice(-2).map((m: any) => m.disabledCliProviders)).toEqual([[], ['codex']]);
             expect(detected.agy).toBe(true);
         } finally {
             client.shutdown();

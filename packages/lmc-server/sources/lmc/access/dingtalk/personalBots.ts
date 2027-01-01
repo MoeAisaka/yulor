@@ -426,7 +426,7 @@ export function resetPersonalBotStoreCacheForTest(): void {
 
 type Bridge = ReturnType<typeof createDingtalkBotBridge>;
 
-export type PersonalBotManager = Pick<Bridge, 'resolveDingtalkGroupReplyTarget' | 'registerDingtalkGroupReceipt' | 'sendGroupMarkdown'> & {
+export type PersonalBotManager = Pick<Bridge, 'resolveDingtalkGroupReplyTarget' | 'registerDingtalkGroupReceipt' | 'sendGroupMarkdown' | 'updateRun'> & {
     /** Starts, retunes or stops one account's robot to match its settings and permission. */
     reconcileAccount(accountId: string): Promise<void>;
     /** Stops one account's robot now: connection closed, waiting turns released. */
@@ -556,6 +556,10 @@ export function createPersonalBotManager(deps: {
         },
         registerDingtalkGroupReceipt(sessionId, target) {
             return bridges.get(target.personalOwnerAccountId ?? '')?.registerDingtalkGroupReceipt(sessionId, target) ?? false;
+        },
+        async updateRun(run) {
+            const owner = run.dingtalkGroupReplyTarget?.personalOwnerAccountId ?? run.triggeredByAccountId;
+            if (owner) await bridges.get(owner)?.updateRun(run);
         },
         async sendGroupMarkdown(target, title, text) {
             const owner = target.personalOwnerAccountId;

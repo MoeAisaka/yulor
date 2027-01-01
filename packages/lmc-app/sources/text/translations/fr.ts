@@ -1404,6 +1404,7 @@ export const fr: TranslationStructure = {
         cliAvailability: "Disponibilité du CLI",
         cliInstalled: "Installé",
         cliNotFound: "Introuvable",
+        cliDisabled: "Désactivé dans le panneau des quotas",
         lastDetected: "Dernière détection",
         untitledSession: "Session sans titre",
         back: "Retour",

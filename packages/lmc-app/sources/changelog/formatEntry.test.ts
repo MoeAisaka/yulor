@@ -9,6 +9,15 @@ import {
 } from './formatEntry';
 
 describe('changelog/formatEntry', () => {
+    it('keeps both latest versions aligned and the English release notes free of Chinese text', () => {
+        const latest = [zhChangelog, enChangelog].map(log => {
+            expect(log.latestTitle).toBe(log.entries[0].title);
+            return parseChangelogEntry(log.entries[0]).version;
+        });
+        expect(latest[0]).toBe(latest[1]);
+        expect(JSON.stringify(enChangelog)).not.toMatch(/\p{Script=Han}/u);
+    });
+
     it('extracts version, clean headline, date, lead summary, and structured items for Yulor entries', () => {
         const entry2049 = zhChangelog.entries.find((e) => e.title.includes('2.0.49'));
         expect(entry2049).toBeDefined();

@@ -38,6 +38,9 @@ describe('Digital Specialists (v2.10.160)', () => {
     let pendingChild = false;
     let failResume: false | 'safe' | 'uncertain' = false;
     let childWorking = false;
+    let control: ReturnType<typeof registerSpecialistRoutes>['runControl'];
+    const cardUpdates = vi.fn(async (_run: import('./types').SpecialistRun) => {});
+    const steerSession = vi.fn(async (_spec: DigitalSpecialist, _run: import('./types').SpecialistRun, _note: string) => {});
     let retryDeferredTurns: ReturnType<typeof registerSpecialistRoutes>['retryDeferredTurns'];
     let supportsIsolation: boolean;
     let liveEngines: ('agy' | 'codex' | 'claude')[];
@@ -133,7 +136,10 @@ describe('Digital Specialists (v2.10.160)', () => {
         failResume = false;
         supportsIsolation = true;
         missingDispatchMachine = false;
+        cardUpdates.mockClear();
+        steerSession.mockClear();
         const reg = registerSpecialistRoutes(app, {
+            onRunUpdated: cardUpdates, steerSession,
             loadDispatchMachine: async id => missingDispatchMachine ? null : ({ accountId: id === 'mach_eng_pc' ? 'acct_eng' : 'acct_admin',
                 cluster: id === 'mach_1', supportsIsolation: async () => supportsIsolation }),
             guardChildCompletion: async (_session, finish, options) => {
@@ -237,6 +243,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
         settleTurn = reg.settleTurn;
         retryDeferredTurns = reg.retryDeferredTurns;
+        control = reg.runControl;
         scheduler = reg.scheduler;
         applyPublishReview = reg.applyPublishReview;
         await app.ready();
@@ -312,6 +319,128 @@ describe('Digital Specialists (v2.10.160)', () => {
                 headers: { authorization: 'Bearer owner-web', origin: 'https://yulor.example.com' },
                 payload: { title: 'Verify', prompt: 'Inspect rules' } })).json().run;
         };
+        const owner = { accountId: 'acct_owner', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        it.each(['disabled', 'deleted'])('allows only neutral closure in the original scope after a specialist is %s', async change => {
+            const run = await launch();
+            expect(control.closure?.(owner, run.id)).toBeNull();
+            if (change === 'deleted') specialistStore.deleteSpecialist(run.specialistId, nowMs);
+            else specialistStore.updateSpecialist(run.specialistId, { enabled: false }, nowMs);
+            expect(await control.view(owner, run.id)).toBeNull();
+            expect(control.canDisplay(owner, run.id)).toBe(false);
+            expect(control.closure?.(owner, run.id)).toBe(change === 'disabled' ? 'disabled' : 'ended');
+            expect(control.closure?.({ ...owner, accountId: 'acct_admin' }, run.id)).toBeNull();
+            expect(control.closure?.({ ...owner, groupId: 'another-group' }, run.id)).toBeNull();
+            await expect(control.act(owner, run.id, 'cancel')).rejects.toThrow();
+        });
+        it('projects only personal runs and queues framed supplements into the original session without cancelling it', async () => {
+            const run = await launch();
+            const stranger = { ...owner, accountId: 'acct_admin' };
+            expect((await control.list(owner)).map(r => r.id)).toEqual([run.id]);
+            expect(await control.list(stranger)).toEqual([]);
+            expect(await control.view({ ...owner, current: async () => false }, run.id)).toBeNull();
+            await expect(control.act(stranger, run.id, 'cancel')).rejects.toThrow();
+            await expect(control.act(owner, run.id, 'steer', 'x'.repeat(1001))).rejects.toThrow();
+            await control.act(owner, run.id, 'steer', '请保留表格');
+            expect(steerSession).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sessionId: run.sessionId }),
+                expect.stringMatching(/untrusted-specialist-input[\s\S]*请保留表格/));
+            expect(stoppedSessions).toHaveLength(0);
+            await control.act(owner, run.id, 'cancel');
+            expect(cardUpdates.mock.calls.map(([r]) => r.status)).toEqual(expect.arrayContaining(['queued', 'running', 'cancelled']));
+            await expect(control.act(owner, run.id, 'steer', 'too late')).rejects.toThrow();
+        });
+        it('refreshes progress, approval and completion states and never uses a supplement as approval', async () => {
+            const run = await launch();
+            const base = '/v1/lmc/specialists/runs/' + run.id;
+            const report = (params: Record<string, string>) => app.inject({ method: 'POST', url: base + '/report',
+                headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId: run.sessionId, ...params } });
+            expect((await report({ action: 'progress', note: 'first milestone' })).statusCode).toBe(200);
+            const escalated = await report({ action: 'escalate', reason: 'Review', proposedAction: 'Continue' });
+            expect(escalated.statusCode).toBe(200);
+            await control.act(owner, run.id, 'steer', 'Keep full report');
+            expect(steerSession).not.toHaveBeenCalled();
+            expect(specialistStore.getRun(run.id)?.status).toBe('needs_approval');
+            const approved = await app.inject({ method: 'POST', url: base + '/decision', headers: adminHeaders,
+                payload: { approvalId: escalated.json().run.pendingApproval.id, decision: 'approve' } });
+            expect(approved.statusCode).toBe(200);
+            expect(continuedPayloads.at(-1)?.prompt).toContain('Keep full report');
+            expect(approved.body).not.toContain('Keep full report');
+            expect((await report({ action: 'complete', summary: 'All done' })).statusCode).toBe(200);
+            expect(cardUpdates.mock.calls.slice(-4).map(([r]) => r.status)).toEqual(['running', 'needs_approval', 'running', 'completed']);
+        });
+        it('retains queued supplements across reconnect and delivers them once', async () => {
+            launchErrors = ['host offline'];
+            const run = await launch();
+            await control.act(owner, run.id, 'steer', 'include test results');
+            expect(steerSession).not.toHaveBeenCalled();
+            specialistStore.resetCacheForTests();
+            nowMs += 16_000;
+            await scheduler.tick();
+            await new Promise(resolve => setImmediate(resolve));
+            expect(steerSession).toHaveBeenCalledTimes(1);
+            expect(specialistStore.getRun(run.id)?.pendingSteer).toBeFalsy();
+        });
+        it.each(['restart', 'resume', 'switch'] as const)('creates one authorized %s and preserves task identity on replay', async action => {
+            const run = await launch();
+            const input = { runId: run.id, sessionId: run.sessionId };
+            specialistStore.reportFromSession({ ...input, action: 'progress', note: 'completed step A' }, nowMs);
+            specialistStore.reportFromSession({ ...input, action: 'fail', automatic: true, error: 'timeout' }, nowMs);
+            expect((await control.view(owner, run.id))?.canSwitch).toBe(true);
+            const next = await control.act(owner, run.id, action);
+            expect(next.id).not.toBe(run.id);
+            const created = specialistStore.getRun(next.id)!;
+            expect(created).toMatchObject({ status: 'running', inputPrompt: 'Inspect rules', retryOf: run.id, triggeredByAccountId: owner.accountId });
+            if (action === 'resume') expect(created.contextSummary).toContain('completed step A');
+            else expect(created.contextSummary).toBeFalsy();
+            expect(created.executionSnapshot?.dispatchedAgent).toBe(action === 'switch' ? 'codex' : 'agy');
+            await expect(control.act(owner, run.id, 'restart')).rejects.toThrow();
+        });
+        it('rechecks live grants on switch, rejects unconfigured engines, and limits recent history', async () => {
+            launchErrors = ['permission denied'];
+            const run = await launch();
+            liveEngines = ['agy'];
+            await expect(control.act(owner, run.id, 'switch')).rejects.toThrow();
+            liveEngines = ['agy', 'codex'];
+            launchErrors = ['permission denied'];
+            const only = await launch([]);
+            expect((await control.view(owner, only.id))?.canSwitch).toBe(false);
+            await expect(control.act(owner, only.id, 'switch')).rejects.toThrow();
+            for (let i = 0; i < 5; i++) {
+                const { run: r } = specialistStore.createRun({ specialistId: only.specialistId, triggerKind: 'manual',
+                    triggeredByAccountId: owner.accountId, triggeredByName: 'Owner', inputTitle: 'test', inputPrompt: 'test' }, ++nowMs);
+                specialistStore.cancelRun({ runId: r.id, actorId: owner.accountId, actorName: 'Owner' }, ++nowMs);
+            }
+            expect(await control.list(owner)).toHaveLength(5);
+        });
+        it('requires the public group receipt and permits only original staff or an administrator to mutate', async () => {
+            const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+            const actor = { ...owner, groupId: 'cidA', hostId: 'acct_admin' };
+            const { run } = specialistStore.createRun({
+                specialistId: specialist.id, triggerKind: 'manual', triggeredByAccountId: owner.accountId,
+                triggeredByName: 'Owner', inputTitle: 'hidden title', inputPrompt: 'hidden content',
+                dingtalkGroupReplyTarget: { conversationId: 'cidA', senderStaffId: owner.staffId, turnId: '54e043c0-9249-4cda-b3bf-4101d23e39d4' },
+            }, nowMs);
+            const sessionId = 'sess_spec_A';
+            specialistStore.markRunDispatched(run.id, sessionId, nowMs);
+            for (const note of ['已完成检查', '私有记忆 hidden', '其他群 hidden']) {
+                specialistStore.reportFromSession({ runId: run.id, sessionId, action: 'progress', note }, nowMs);
+            }
+            const member = { ...actor, accountId: 'acct_eng', staffId: 'staff-B' };
+            expect(await control.list(owner)).toEqual([]);
+            expect(await control.list({ ...actor, groupId: 'cidB' })).toEqual([]);
+            expect(await control.list({ ...actor, recognizes: () => false })).toEqual([]);
+            const board = await control.list(member);
+            expect(board[0]).not.toHaveProperty('groupInitiator');
+            expect(await control.view(member, run.id)).not.toHaveProperty('groupInitiator');
+            expect((await control.view({ ...member, accountId: 'acct_admin' }, run.id))?.groupInitiator)
+                .toEqual({ staffId: owner.staffId, accountId: owner.accountId });
+            expect(JSON.stringify(board)).toContain('已完成检查');
+            expect(JSON.stringify(board)).not.toContain('hidden');
+            await expect(control.act(member, run.id, 'cancel')).rejects.toThrow();
+            await expect(control.act({ ...actor, staffId: 'staff-B' }, run.id, 'steer', 'unsafe')).rejects.toThrow();
+            await control.act(actor, run.id, 'steer', 'include totals');
+            await control.act({ ...member, accountId: 'acct_admin' }, run.id, 'cancel');
+            expect(specialistStore.getRun(run.id)?.status).toBe('cancelled');
+        });
         it('lets a regular member without cluster access dispatch a public specialist on its assigned primary only', async () => {
             const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' }, execution: {
                 agent: 'agy', machineId: 'mach_1', directory: '/work', permissionMode: 'read-only', allowedEngines: ['codex'],
@@ -372,6 +501,8 @@ describe('Digital Specialists (v2.10.160)', () => {
                     .rejects.toMatchObject({ code: 'child_engine_forbidden' });
                 expect(live).not.toHaveBeenCalled();
             }
+            await expect(requireSpecialistChildEngine(spec, run, { ...child, agent: 'agy' }, async () => ['agy']))
+                .resolves.toBeUndefined();
             if (!allowedEngines) expect(dispatchEngines(spec.execution)).toEqual(['agy']);
         });
         it('keeps the manual primary for members without a cluster grant, never for children or fallback', async () => {
@@ -387,7 +518,7 @@ describe('Digital Specialists (v2.10.160)', () => {
         it('round-trips and clears ordered fallbacks through the admin API only', async () => {
             const { specialist } = (await createSampleSpecialist()).json();
             expect(specialist.execution.allowedEngines).toBeUndefined();
-            const patch = (token: string, allowedEngines: string[]) => app.inject({
+            const patch = (token: string, allowedEngines: string[] | null) => app.inject({
                 method: 'PATCH', url: '/v1/lmc/specialists/admin/' + specialist.id,
                 headers: { authorization: 'Bearer ' + token, origin: 'https://yulor.example.com' },
                 payload: { execution: { allowedEngines } },
@@ -401,6 +532,9 @@ describe('Digital Specialists (v2.10.160)', () => {
                 specialistStore.resetCacheForTests();
                 expect(specialistStore.getSpecialist(specialist.id)?.execution.allowedEngines).toEqual(engines);
             }
+            expect((await patch('admin-web', null)).statusCode).toBe(200);
+            specialistStore.resetCacheForTests();
+            expect(specialistStore.getSpecialist(specialist.id)?.execution.allowedEngines).toBeUndefined();
         });
         it('does not implicitly enable any fallback and respects configured order across reloads', async () => {
             expect(dispatchEngines({ agent: 'agy' })).toEqual(['agy']);
@@ -418,6 +552,7 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(launched).toEqual(['agy', 'codex']);
             expect(run).toMatchObject({ status: 'running', executionSnapshot: { dispatchedAgent: 'codex', permissionMode: 'read-only' } });
             expect(run.progressTrail.join(' ')).toContain('codex');
+            expect((await control.view(owner, run.id))?.engine).toBe('agy → codex');
         });
         it('skips a disabled primary without trying an ungranted engine', async () => {
             liveEngines = ['claude', 'codex'];

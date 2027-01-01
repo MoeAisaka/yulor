@@ -49,6 +49,12 @@ describe('specialist group delivery', () => {
         const path = '/saved-files/' + id + '?download=1';
         const file = { kind: 'file' as const, url: 'https://files.test:9443' + path, label: 'report' };
         expect(specialistFileIds([file], origin)).toEqual([]);
+        for (const prefix of ['图片：', '文件；']) {
+            expect(specialistFileIds([{ ...file, url: prefix + origin + path }], origin)).toEqual([id]);
+            expect(specialistFileIds([{ ...file, url: prefix + file.url }], origin)).toEqual([]);
+        }
+        const six = Array.from({ length: 6 }, (_, n) => ({ ...file, url: origin + '/saved-files/' + id.slice(0, -1) + n }));
+        expect(specialistFileIds([...six, six[0]], origin)).toHaveLength(6);
         expect(specialistFileIds([file], origin, ['https://files.test:9443'])).toEqual([id]);
         expect(specialistFileIds([file], origin, ['https://files.test'])).toEqual([]);
         expect(specialistFileIds([{ ...file, kind: 'link' }], origin, ['https://files.test:9443'])).toEqual([]);

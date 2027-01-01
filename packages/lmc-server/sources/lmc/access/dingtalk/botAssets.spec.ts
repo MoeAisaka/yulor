@@ -105,6 +105,7 @@ it('attaches the waking run’s omitted file once, omits earlier receipts, and b
     const keys = new Set(['specialist-receipt:r1:completed:-']);
     const receipt = consoleDmReceipt('Ready', origin, 'caller', 'dm', sources, keys);
     expect(receipt.attachments).toHaveLength(1);
+    expect(receipt.attachments[0].automatic).toBe(true);
     expect(consoleDmReceipt('Ready', origin, 'caller', 'dm', sources, new Set()).attachments).toHaveLength(0);
     h.find.mockResolvedValue(null);
     await receipt.attachments[0]();
@@ -124,6 +125,7 @@ it('keeps all six DM links even though only four readers are created, and marks 
     const links = Array.from({ length: 6 }, (_, i) => '[Report](' + origin + '/saved-files/' + input.id.slice(0, -1) + i + '?download=1)');
     const receipt = consoleDmReceipt(links.join(' '), origin, 'caller', 'dm', [], new Set());
     expect(receipt.attachments).toHaveLength(4);
+    expect(receipt.attachments[0].overflow).toBe(2);
     expect(receipt.text).toBe(links.join(' '));
     const long = consoleDmReceipt('📎'.repeat(2400), origin, 'caller', 'dm', [], new Set());
     expect(long.text).toContain('内容较长，已截断');

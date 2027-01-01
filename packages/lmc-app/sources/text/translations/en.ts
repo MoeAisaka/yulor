@@ -1119,6 +1119,7 @@ export const en: TranslationStructure = {
         cliAvailability: 'CLI Availability',
         cliInstalled: 'Installed',
         cliNotFound: 'Not found',
+        cliDisabled: "Disabled in quota dashboard",
         lastDetected: 'Last Detected',
         untitledSession: 'Untitled Session',
         back: 'Back',

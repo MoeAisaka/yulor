@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.242` · `Agent 1.2.381`** — Si un turno termina sin respuesta, Yulor puede pedir una vez un resumen de los resultados. Los especialistas pueden reintentar la tarea tras una interrupción breve. Se omiten las alertas duplicadas.
+> **`v2.10.243` · `Agent 1.2.382`** — Usa /runs en DingTalk para consultar el progreso y reanudar una tarea desde su tarjeta. Los detalles del dispositivo distinguen los proveedores desactivados de las CLI que faltan.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

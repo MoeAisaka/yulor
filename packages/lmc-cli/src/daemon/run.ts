@@ -185,6 +185,7 @@ export function collectPublishedHostAddresses(): string[] {
 // share the same hostname and look identical).
 const hostSuffix = process.env.HAPPY_VARIANT === 'dev' ? '-dev' : '';
 const initialConcurrencyLimits = readConcurrencyLimits(null, configuration.lmcHomeDir);
+const initialDisabledProviders = readDisabledCliProviders();
 export const initialMachineMetadata: MachineMetadata = {
   poeBalance: true,
   accountQuota: hasAccountQuotaSource(),
@@ -209,7 +210,8 @@ export const initialMachineMetadata: MachineMetadata = {
   happyHomeDir: configuration.lmcHomeDir,
   lmcHomeDir: configuration.lmcHomeDir,
   happyLibDir: projectPath(),
-  cliAvailability: applyDisabledCliProviders(detectCLIAvailability(), readDisabledCliProviders()),
+  disabledCliProviders: [...initialDisabledProviders],
+  cliAvailability: applyDisabledCliProviders(detectCLIAvailability(), initialDisabledProviders),
   resumeSupport: { ...detectResumeSupport(), rpcAvailable: true },
 };
 
@@ -1639,7 +1641,7 @@ export async function startDaemon(): Promise<void> {
       notifyCapabilitiesChanged();
     };
     // Live detections keep their own refresh path; everything else is declared here.
-    const { cliAvailability: _cli, resumeSupport: _resume, ...initialDeclaredMetadata } = startupMachineMetadata;
+    const { cliAvailability: _cli, disabledCliProviders: _disabled, resumeSupport: _resume, ...initialDeclaredMetadata } = startupMachineMetadata;
     let declaredMachineMetadata: Partial<MachineMetadata> = { ...initialDeclaredMetadata };
     apiMachine.declareMetadata(declaredMachineMetadata);
     // Daemon-scoped browser handoff fallback for owner sessions that predate session-level browser RPCs or are idle.

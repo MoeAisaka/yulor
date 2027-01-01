@@ -461,14 +461,11 @@ export async function createAndDeliverAiCard(deps: { fetch: FetchLike; getAppTok
     return parseDingtalkSendResponse(result).ok ? outTrackId : null;
 }
 
-/**
- * Creates and delivers one interactive (non-streaming) card into the member's single chat with the
- * robot. Single chat only: there is no way to address a group from here.
- */
+/** Run controls may also target the authenticated, allowlisted group. */
 export async function createAndDeliverInteractiveCard(deps: { fetch: FetchLike; getAppToken: () => Promise<string>; timeoutMs?: number }, input: {
     cardTemplateId: string;
     cardParamMap: Record<string, string>;
-    target: { senderStaffId: string; robotCode: string };
+    target: { senderStaffId: string; robotCode: string; groupId?: string; privateCard?: boolean };
     outTrackId?: string;
 }): Promise<string | null> {
     if (!input.target.senderStaffId || !input.target.robotCode) return null;
@@ -488,11 +485,17 @@ export async function createAndDeliverInteractiveCard(deps: { fetch: FetchLike; 
         cardData: { cardParamMap },
         callbackType: 'STREAM',
         userIdType: 1,
-        openSpaceId: `dtv1.card//IM_ROBOT.${input.target.senderStaffId}`,
-        imRobotOpenSpaceModel: { supportForward: true },
-        imRobotOpenDeliverModel: { spaceType: 'IM_ROBOT', robotCode: input.target.robotCode },
+        ...(input.target.groupId ? {
+            openSpaceId: 'dtv1.card//IM_GROUP.' + input.target.groupId,
+            imGroupOpenSpaceModel: { supportForward: false },
+            imGroupOpenDeliverModel: { robotCode: input.target.robotCode },
+        } : {
+            openSpaceId: 'dtv1.card//IM_ROBOT.' + input.target.senderStaffId,
+            imRobotOpenSpaceModel: { supportForward: !input.target.privateCard },
+            imRobotOpenDeliverModel: { spaceType: 'IM_ROBOT', robotCode: input.target.robotCode },
+        }),
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    return result && result.status === 200 ? outTrackId : null;
+    return parseDingtalkSendResponse(result).ok ? outTrackId : null;
 }
 
 /** Rewrites the given fields of a delivered interactive card in place. */
@@ -515,7 +518,7 @@ export async function updateInteractiveCard(deps: { fetch: FetchLike; getAppToke
         cardData: { cardParamMap },
         cardUpdateOptions: { updateCardDataByKey: true },
     }, { 'x-acs-dingtalk-access-token': token }, deps.timeoutMs ?? 8_000);
-    return Boolean(result && result.status === 200);
+    return parseDingtalkSendResponse(result).ok;
 }
 
 /** Replaces the card's streamed field with `content` (always the full text so far). */

@@ -49,7 +49,9 @@ async function launch(
     // End the real /clear wait on its first queue check, after recording
     // whether delivery and the board update have already finished.
     const resetStates: (BoardEntry['state'] | undefined)[] = [];
+    const alive = vi.fn();
     const session = {
+        reliability: { get monitoring() { return metadata.orchestration?.role === 'worker'; }, alive, stop: vi.fn(), begin: vi.fn() },
         sessionId: null, path: process.cwd(), isSharedAccount: true,
         onTurnStarted: reporter.observeTurnPrompt, onTurnFailure, onAbort: vi.fn(),
         getRefreshSettings: () => ({}), getNativeMode: () => ({}), consumeOneTimeFlags: vi.fn(),
@@ -74,6 +76,11 @@ async function launch(
         },
     };
     vi.mocked(claudeRemote).mockImplementationOnce(async opts => {
+        if (!worker && outcome === 'idle') {
+            opts.onStreamActivity?.();
+            metadata = { ...metadata, orchestration: { role: 'worker', hub: { sessionId: 'H', boundAt: 1, by: 'manual' }, board: [] } };
+            opts.onStreamActivity?.();
+        }
         if (consume && outcome !== 'idle') await opts.nextMessage();
         if (outcome === 'reset' || outcome === 'missing') {
             const failure = outcome === 'reset'
@@ -96,10 +103,14 @@ async function launch(
     const callsBeforeBackoff = sendMail.mock.calls.length;
     await vi.advanceTimersByTimeAsync(500);
     await run;
-    return { sendMail, onTurnFailure, callsBeforeBackoff, resetStates, board: metadata.orchestration?.board };
+    return { alive, sendMail, onTurnFailure, callsBeforeBackoff, resetStates, board: metadata.orchestration?.board };
 }
 
 describe('Claude worker launch failures', () => {
+    it('listens for thinking activity after a live switch to worker mode', async () => {
+        const { alive } = await launch('idle', { worker: false });
+        expect(alive).toHaveBeenCalledOnce();
+    });
     it.each(['throw', 'eof'] as const)('reports only the consumed dispatch on early %s', async outcome => {
         const { sendMail, board, callsBeforeBackoff } = await launch(outcome);
         expect(callsBeforeBackoff).toBe(1);

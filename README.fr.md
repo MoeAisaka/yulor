@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.242` · `Agent 1.2.381`** — Si un tour se termine sans réponse, Yulor peut demander une seule fois un résumé des résultats. Les spécialistes peuvent réessayer après une brève interruption. Les alertes en double sont filtrées.
+> **`v2.10.243` · `Agent 1.2.382`** — Dans DingTalk, utilisez /runs pour suivre les tâches et les reprendre depuis leur carte. La fiche de chaque appareil distingue les fournisseurs désactivés des CLI manquantes.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
