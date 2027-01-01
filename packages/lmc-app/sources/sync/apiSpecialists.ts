@@ -104,6 +104,7 @@ export interface SpecialistExecution {
     machineName: string;
     directory: string;
     agent: SpecialistAgent;
+    allowedEngines?: SpecialistAgent[];
     model?: string;
     effort?: SpecialistEffort;
     useWorktree: boolean;
@@ -288,7 +289,7 @@ export interface SpecialistMemberInput {
     posterFile?: string | null;
     enabled: boolean;
     approverAccountIds: string[];
-    execution: Omit<SpecialistExecutionInput, 'directory' | 'allowChildWorkers'> & { directory?: string };
+    execution: Omit<SpecialistExecutionInput, 'directory' | 'allowChildWorkers' | 'allowedEngines'> & { directory?: string };
     triggers: { manualEnabled: boolean; schedule: SpecialistInput['triggers']['schedule'] };
     delivery: { notifyOwnerOnComplete: boolean };
 }

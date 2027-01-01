@@ -179,9 +179,9 @@ export const AgentWorkGroupView = React.memo<AgentWorkGroupViewProps>((props) =>
             : concise && !expanded ? viewCopy.showDetails
                 : t('toolGroup.timeline.operations', { count: tools.length });
     const delivery = React.useMemo(
-        () => (isCompleted && tools.length >= 2 ? summarizeTurnDelivery(tools.map(m => m.tool)) : null),
+        () => (isCompleted && group.hasFinalAnswer !== false && tools.length >= 2 ? summarizeTurnDelivery(tools.map(m => m.tool)) : null),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isCompleted, group.messages],
+        [isCompleted, group.messages, group.hasFinalAnswer],
     );
     // Things to look at open beside the chat; source files keep the file overlay.
     const handleOpenDeliveredFile = React.useCallback((path: string) => {

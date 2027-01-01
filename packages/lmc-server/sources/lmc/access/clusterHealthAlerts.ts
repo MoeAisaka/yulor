@@ -41,6 +41,7 @@ export function createClusterHealthAlerts(
     send: (accountId: string, text: string) => Promise<boolean>,
     displayName?: (machineId: string) => Promise<string | undefined>,
     breakers = clusterBreakers,
+    alertHoldMs = 45_000,
 ) {
     const machines = new Map<string, Incident>();
     const cooldown = 30 * 60_000;
@@ -88,6 +89,12 @@ export function createClusterHealthAlerts(
     function alert(machineId: string, incident: Incident) {
         clearTimeout(incident.timer);
         incident.timer = undefined;
+        // A newer health snapshot can clear a breaker without emitting a recovery event.
+        if (closed || machines.get(machineId) !== incident) return;
+        if (![...incident.keys].some(key => breakers.isTripped(key))) {
+            machines.set(machineId, emptyIncident(incident.lastAlert));
+            return;
+        }
         incident.lastAlert = Date.now();
         incident.delivery = deliver(machineId, incident, false);
     }
@@ -113,7 +120,11 @@ export function createClusterHealthAlerts(
                 }
                 continue;
             }
-            if (incident.timer) alert(machineId, incident);
+            if (incident.timer) {
+                clearTimeout(incident.timer);
+                machines.set(machineId, emptyIncident(incident.lastAlert));
+                continue;
+            }
             if (!incident.delivery) {
                 if (incident.lastAlert === -Infinity) machines.delete(machineId);
                 else machines.set(machineId, emptyIncident(incident.lastAlert));
@@ -163,7 +174,7 @@ export function createClusterHealthAlerts(
         incident.name ??= nodeName;
         if (engine) incident.engines.add(engine);
         if (!incident.timer && Date.now() - incident.lastAlert >= cooldown) {
-            incident.timer = setTimeout(() => alert(machineId, incident), 1000);
+            incident.timer = setTimeout(() => alert(machineId, incident), alertHoldMs);
             incident.timer.unref?.();
         }
     }

@@ -173,6 +173,7 @@ export function query(params: { prompt: QueryPrompt; options?: QueryOptions }): 
         model: opts?.model,
         fallbackModel: opts?.fallbackModel,
         maxTurns: opts?.maxTurns,
+        ...(opts?.includePartialMessages ? { includePartialMessages: true } : {}),
         permissionMode: opts?.permissionMode,
         allowDangerouslySkipPermissions: opts?.allowDangerouslySkipPermissions,
         allowedTools: opts?.allowedTools,

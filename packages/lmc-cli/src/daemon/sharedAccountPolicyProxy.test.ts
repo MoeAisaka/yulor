@@ -279,14 +279,15 @@ describe('sharedAccountPolicyProxy', () => {
         });
     });
 
-    it('proxies MCP requests with in-memory host auth inheritance, locked space headers, and SSE passthrough', async () => {
+    it('proxies MCP requests with in-memory host auth inheritance, locked spaces and negotiated single/multi-event responses', async () => {
         const upstream = await startMockUpstreamServer((req, _body, res) => {
             if (req.url === '/mcp') {
                 res.writeHead(200, {
                     'Content-Type': 'text/event-stream',
                     'mcp-session-id': 'upstream-sid-123',
                 });
-                res.write('event: message\n');
+                if (JSON.parse(_body).id === 2) res.write('data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n');
+                res.write('id: 0\nretry: 3000\nevent: message\n');
                 res.write('data: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n\n');
                 res.end();
                 return;
@@ -389,7 +390,7 @@ describe('sharedAccountPolicyProxy', () => {
             body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
         });
         expect(okRes.status).toBe(200);
-        expect(okRes.headers.get('content-type')).toContain('text/event-stream');
+        expect(okRes.headers.get('content-type')).toContain('application/json');
         expect(okRes.headers.get('mcp-session-id')).toBe('upstream-sid-123');
         expect(await okRes.text()).toContain('"ok":true');
 
@@ -401,6 +402,16 @@ describe('sharedAccountPolicyProxy', () => {
         expect(forwarded.headers['x-nmem-agent-id']).toBe('member-agent');
         expect(forwarded.headers['x-nmem-space-protocol']).toBe('exact-v1');
         expect(forwarded.headers['mcp-session-id']).toBe('client-sid-9');
+        for (const [id, accept] of [[1, 'text/event-stream'], [1, 'application/json;q=0, text/event-stream'],
+            [2, 'application/json, text/event-stream']] as const) {
+            const streamed = await fetch(managed.url, { method: 'POST',
+                headers: { Authorization: managed.headers.Authorization, 'Content-Type': 'application/json', Accept: accept },
+                body: JSON.stringify({ jsonrpc: '2.0', id, method: 'initialize' }) });
+            expect(streamed.headers.get('content-type')).toContain('text/event-stream');
+            const body = await streamed.text();
+            expect(body).toContain('retry: 3000');
+            if (id === 2) expect(body).toContain('notifications/progress');
+        }
     });
 
     it('enforces strict single-space allowlist on Antigravity scoped capture proxy and never leaks host spaces', async () => {
@@ -1974,7 +1985,12 @@ describe('sharedAccountPolicyProxy', () => {
         expect(asJson.result.tools.map((tool: { name: string }) => tool.name)).toEqual(readTools);
         expect(asJson).toMatchObject({ id: 3, result: { nextCursor: 'c2' } });
         nmem.replies.toolsList = 'sse';
-        const sse = (await list()).text;
+        const filtered = JSON.parse((await list()).text);
+        expect(filtered.result.tools.map((tool: { name: string }) => tool.name)).toEqual(readTools);
+        expect(JSON.stringify(filtered)).not.toContain('memory_add');
+        const sse = (await send({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, {
+            headers: { ...mcp.headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        })).text;
         const events = sse.split('\n\n').filter(Boolean);
         expect(events).toHaveLength(2);
         expect(events[0]).toContain('retry: 3000');
@@ -2889,4 +2905,15 @@ describe('sharedAccountPolicyProxy', () => {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
+});
+
+it('unwraps a finite FastMCP JSON-RPC response only, preserving multiple events and server requests', async () => {
+    const { singleMemoryRpcReply } = await import('./sharedAccountPolicyProxy');
+    const json = JSON.stringify({ jsonrpc: '2.0', id: 0, result: { tools: [] } });
+    const event = 'id: 0\r\nretry: 3000\r\ndata: ' + json + '\r\n\r\n';
+    expect(singleMemoryRpcReply(event)).toBe(json);
+    expect(singleMemoryRpcReply('data: \r\nid: 0\r\nretry: 3000\r\n\r\n' + event)).toBe(json);
+    expect(singleMemoryRpcReply(event + event)).toBeNull();
+    expect(singleMemoryRpcReply('data: {"jsonrpc":"2.0","method":"ping","id":1}\n\n')).toBeNull();
+    expect(singleMemoryRpcReply('data: not json')).toBeNull();
 });

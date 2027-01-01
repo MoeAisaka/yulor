@@ -1,3 +1,4 @@
+import { isTurnFailure } from '@/modules/common/turnReliability';
 import { boardOf, boardUpdate } from './board';
 import { formatReportEnvelope } from './envelope';
 import { isQuotaFailure, type QuotaReporterPort } from './quota';
@@ -8,7 +9,7 @@ import {
 } from './activeTaskTarget';
 
 /** Terminal provider failures must be reported by the runner: a rejected model cannot report itself. */
-export function createWorkerFailureReporter(port: QuotaReporterPort) {
+export function createWorkerFailureReporter(port: QuotaReporterPort & { toolCount?: () => number }) {
     const reported = new Set<string>();
     const inFlight = new Map<string, Promise<void>>();
     const bootDeliveredIds = new Set<string>();
@@ -44,7 +45,9 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
                 : /model.*(?:not supported|not found|unavailable|does not exist)|unsupported.*model|模型|模型目录/i.test(detail) ? 'configuration'
                 : /authentication|unauthorized|not logged in|\b401\b/i.test(detail) ? 'authentication' : 'runtime';
             const failed = fatal === 'pre-turn' || category === 'runtime' && (fatal || /\b(?:SIGKILL|SIGSEGV|SIGABRT|crashed|fatal error|exited unexpectedly)\b/i.test(detail));
-            const brief = detail.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').trim().slice(0, 600);
+            const brief = isTurnFailure(detail) ? detail : detail.replace(/\s+/g, ' ').replace(/(?:https?:\/\/|[A-Za-z]:[\\/]|\/)\S+/gi, '[path]')
+                .replace(/(?:bearer|password|secret|token|cookie|api[_-]?key|sk-|ghp_|密码|密钥|令牌).*$/i, '[redacted]')
+                .replace(/[\w.+-]+@[\w.-]+|[\w=-]{32,}/g, '[redacted]').trim().slice(0, 360);
             const board = boardOf(orchestration);
             const target = selectActiveDispatchedTask(board, {
                 activeTask: activeTurnTask,
@@ -66,7 +69,12 @@ export function createWorkerFailureReporter(port: QuotaReporterPort) {
                     id: entry.id, attempt: entry.attempt, status: failed ? 'failed' : 'blocked',
                     fields: { dispatch: entry.dispatchId,
                         summary: fatal === 'pre-turn' ? 'The engine could not start the assigned turn. Check the session before reassigning.'
-                            : failed ? 'The worker process exited unexpectedly before completing the task. Verify saved work before reassigning.'
+                            : failed ? [
+                                'Progress: ' + (port.toolCount?.() || 0) + ' tool calls observed. Completion not confirmed.',
+                                'Interruption: ' + (isTurnFailure(detail) ? detail
+                                    : detail.match(/SIGKILL|SIGSEGV|SIGABRT|fatal error|exited unexpectedly|crashed/i)?.[0] ?? category),
+                                'Resume: Verify saved work before reassigning. Original task ' + entry.id + '.',
+                            ].join('\n')
                             : 'The engine failed before completing this task. Configuration delivery was not proof of execution. No automatic retry or budget reset.',
                         ...(!failed ? { blocked: `${category} — ${brief}` } : {}) },
                 }) : `[notice] worker ${port.selfId} stopped after an engine failure (${category}): ${brief}`;

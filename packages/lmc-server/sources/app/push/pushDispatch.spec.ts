@@ -24,3 +24,33 @@ describe('dispatchSessionEventPush', () => {
         expect(outcome).toMatchObject({ result: 'sent', tokens: 1 });
     });
 });
+
+it('gates repeated pushes, exempts fresh approvals and avoids DingTalk echoes', async () => {
+    const send = async (requestId: string, sent = false, channel = '') => dispatchSessionEventPush({
+        userId: 'member', sessionId: 'cooldown', title: 'Confirm', body: 'Review', data: { kind: 'permission', requestId, channel },
+    }, {
+        notifyDingtalk: async () => ({ sent }),
+        findExpoTokens: async () => [{ id: '1', token: 'test' }],
+        sendExpo: async () => [{ status: 'ok', id: 'ok' }],
+        webPushRepo: { list: async () => [] } as any,
+    });
+    expect((await send('a')).result).toMatch(/sent|partial/);
+    expect(await send('a')).toEqual({ result: 'suppressed', reason: 'cooldown' });
+    expect((await send('b')).result).toMatch(/sent|partial/);
+    expect((await send('c', true)).result).toBe('suppressed');
+    expect((await send('d', false, 'dingtalk-dm')).result).toBe('sent');
+});
+
+it.each(['dingtalk-dm', 'dingtalk-group'])('retains approval and question pushes for %s but skips done', async channel => {
+    for (const kind of ['permission', 'question', 'done']) {
+        const result = await dispatchSessionEventPush({
+            userId: 'member', sessionId: channel + kind, title: 'Review', body: 'Review', data: { kind, channel, isDingtalkBot: true },
+        }, {
+            notifyDingtalk: async () => ({ sent: false, reason: 'dingtalk_origin_skipped' }),
+            findExpoTokens: async () => [{ id: '1', token: 'test' }],
+            sendExpo: async () => [{ status: 'ok', id: 'ok' }],
+            webPushRepo: {} as never,
+        });
+        expect(result.result).toBe(kind === 'done' ? 'suppressed' : 'sent');
+    }
+});

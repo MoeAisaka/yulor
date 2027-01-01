@@ -300,7 +300,7 @@ export class CodexAppServerClient {
 
     // Handlers set by the consumer (runCodex.ts)
     private eventHandler: ((msg: EventMsg) => void) | null = null;
-    private activityHandler: (() => void) | null = null;
+    private activityHandler: ((method?: string, params?: any) => void) | null = null;
     private approvalHandler: ApprovalHandler | null = null;
     private rateLimitsHandler: ((value: unknown) => void) | null = null;
 
@@ -342,7 +342,7 @@ export class CodexAppServerClient {
     }
 
     get processId(): number | undefined { return this.process?.pid; }
-    setActivityHandler(handler: (() => void) | null): void { this.activityHandler = handler; }
+    setActivityHandler(handler: ((method?: string, params?: any) => void) | null): void { this.activityHandler = handler; }
 
     setDefaultServiceTier(serviceTier?: CodexServiceTier): void {
         this.serviceTier = validateCodexServiceTier(serviceTier);
@@ -1746,7 +1746,7 @@ export class CodexAppServerClient {
         // Notification (no id)
         if (msg.method) {
             // Quota polling/keepalives aren't evidence of turn progress.
-            if (!/rateLimits|account\/|heartbeat/i.test(msg.method)) this.activityHandler?.();
+            if (!/rateLimits|account\/|heartbeat/i.test(msg.method)) this.activityHandler?.(msg.method, msg.params);
             this.handleNotification(msg.method, msg.params);
             return;
         }

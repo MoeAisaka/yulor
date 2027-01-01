@@ -2396,6 +2396,13 @@ export class AgyAcpSession {
       : 'replay_original_prompt';
   }
 
+  /** ACP cannot steer a running prompt. A read-only control probe must not
+   * replay it, count as progress, or replace its conversation. */
+  probeActiveTurn(): void {
+    if (!this.proc || !this.activeTurn?.inPromptPhase || this.activeTurn.cancelled) return;
+    void this.sendRpc(this.proc, 'session/list', {}, 5000).catch(() => {});
+  }
+
   async cancelTurn(): Promise<void> {
     const turn = this.activeTurn;
     if (!turn) {
@@ -3820,6 +3827,7 @@ export class AgyAcpSession {
     }
 
     if (kind === 'tool_call_update') {
+      if (update.status === 'in_progress') this.emit({ type: 'event', name: 'tool-progress', payload: null });
       turn.lastMessageTextTail = '';
       turn.sawToolActivity = true;
       const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';

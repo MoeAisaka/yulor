@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { registerCommonHandlers } from './registerCommonHandlers';
+import { registerCommonHandlers, boundShellOutput } from './registerCommonHandlers';
 import {
     applySharedRuntimeProcessEnv,
     buildSharedChildSshPathEnv,
@@ -65,6 +65,36 @@ describe('registerCommonHandlers security & host PATH isolation', () => {
         const ownerRes = await ownerHandlers.get('bash')!({ command: 'echo owner_ok', cwd: memberDir });
         expect(ownerRes.success).toBe(true);
         expect(ownerRes.stdout.trim()).toBe('owner_ok');
+        const large = await ownerHandlers.get('bash')!({
+            command: "node -e \"process.stdout.write('x'.repeat(1500000)); process.stderr.write('y'.repeat(400000))\"",
+            cwd: memberDir,
+        });
+        expect(large.success).toBe(true);
+        expect(large.truncated).toBe(true);
+        expect(large.stdout).toBe('x'.repeat(512 * 1024));
+        expect(large.stderr).toBe('y'.repeat(64 * 1024));
+        expect(Buffer.from(JSON.stringify(large)).toString('base64').length).toBeLessThan(800_000);
+        const failed = await ownerHandlers.get('bash')!({
+            command: "node -e \"process.stdout.write('x'.repeat(1500000)); process.exitCode=1\"",
+            cwd: memberDir,
+        });
+        expect(failed).toMatchObject({ success: false, truncated: true });
+        expect(failed.stdout.length).toBeLessThanOrEqual(64 * 1024);
+        const overflow = await ownerHandlers.get('bash')!({
+            command: "node -e \"process.stdout.write('x'.repeat(11*1024*1024))\"",
+            cwd: memberDir,
+        });
+        expect(overflow).toMatchObject({ success: false, truncated: true });
+        expect(overflow.stdout.length).toBeLessThanOrEqual(64 * 1024);
+        expect(Buffer.from(JSON.stringify(overflow)).toString('base64').length).toBeLessThan(800_000);
+        for (const [expression, expected] of [
+            ["('src/'+'a'.repeat(65)+'.ts'+'\\n').repeat(5050)", ('src/' + 'a'.repeat(65) + '.ts\n').repeat(5050)],
+            ["Buffer.alloc(300*1024).toString('base64')", Buffer.alloc(300 * 1024).toString('base64')],
+        ]) {
+            const data = await ownerHandlers.get('bash')!({ command: 'node -e "process.stdout.write(' + expression + ')"', cwd: memberDir });
+            expect(data).toMatchObject({ success: true, truncated: false });
+            expect(data.stdout).toBe(expected);
+        }
 
         // 2. Shared session: arbitrary shell & malicious git flags are REFUSED
         process.env.LMC_SHARED_USER_ROOT = memberDir;
@@ -328,4 +358,14 @@ describe('registerCommonHandlers security & host PATH isolation', () => {
         expect(hugeRes.success).toBe(false);
         expect(String(hugeRes.error ?? '')).toContain('文件过大');
     });
+});
+
+it('bounds encrypted bash frames even with escaped control bytes and multibyte text', () => {
+    for (const char of ['x', '文', '😀', '\0']) {
+        const stdout = boundShellOutput(char.repeat(1_500_000));
+        expect(stdout).not.toContain('truncated');
+        expect(Buffer.byteLength(JSON.stringify(stdout)) - 2).toBeLessThanOrEqual(512 * 1024);
+        expect(Buffer.from(JSON.stringify({ stdout, stderr: boundShellOutput(stdout, 64 * 1024) })).toString('base64').length).toBeLessThan(900_000);
+    }
+    expect(boundShellOutput('ok')).toBe('ok');
 });

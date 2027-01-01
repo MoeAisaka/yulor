@@ -364,7 +364,7 @@ describe('unified notifications store, service & routes', () => {
         expect(read).not.toHaveBeenCalled();
     });
 
-    it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 15s cooldown, bot anti-loop)', async () => {
+    it('enforces session-event DingTalk rules (done OFF by default, onlyWhenAway, 60s cooldown, bot anti-loop)', async () => {
         let nowMs = 1_000_000;
         let userActive = false;
         const sentDms: Array<{ userId: string; title: string; text: string }> = [];
@@ -412,16 +412,25 @@ describe('unified notifications store, service & routes', () => {
         expect(sentDms).toHaveLength(3);
         expect(sentDms[2].text).toContain(`${ORIGIN}/session/s1`);
 
-        // 15s cooldown blocks immediate duplicate, passes after 15s
+        // 60s cooldown blocks duplicates
         nowMs += 5_000;
         expect(await notifySessionEventDingtalk(deps, {
             userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
         })).toEqual({ sent: false, reason: 'cooldown' });
-        nowMs += 11_000;
+        nowMs += 54_999;
+        expect((await notifySessionEventDingtalk(deps, {
+            userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
+        })).reason).toBe('cooldown');
+        nowMs += 1;
         expect(await notifySessionEventDingtalk(deps, {
             userId: 'm1', sessionId: 's1', kind: 'done', title: '任务A', body: '已完成',
         })).toEqual({ sent: true, reason: 'sent' });
 
+        for (const requestId of ['first', 'second']) {
+            expect((await notifySessionEventDingtalk(deps, {
+                userId: 'm1', sessionId: 's1', kind: 'question', title: '确认', body: '继续', data: { requestId },
+            })).sent).toBe(true);
+        }
         // DingTalk-bot-originated session never echo-notifies
         expect(await notifySessionEventDingtalk(deps, {
             userId: 'm1', sessionId: 's2', kind: 'permission', title: '钉钉会话', body: '确认',
@@ -497,7 +506,7 @@ describe('unified notifications store, service & routes', () => {
             { userId: 'u1', sessionId: 's9', kind: 'done', title: 'Done', body: 'Finished', data: { kind: 'done' } } as never,
             { isActive: async () => true },
         );
-        expect(outcome).toEqual({ result: 'suppressed', reason: 'active-ui-client' });
+        expect(outcome).toEqual({ result: 'suppressed', reason: 'dingtalk' });
         await new Promise((r) => setTimeout(r, 10));
         expect(hook).toHaveBeenCalledWith(expect.objectContaining({
             userId: 'u1',
@@ -633,4 +642,66 @@ describe('unified notifications store, service & routes', () => {
 
         await app.close();
     });
+});
+
+it('deduplicates scheduled errors for two hours and pairs recovery with delivered alerts', async () => {
+    const { scheduledIncidentGate } = await import('./service');
+    let at = 0;
+    const gate = scheduledIncidentGate(() => at);
+    let calls = 0;
+    const send = async () => { calls++; return true; };
+    await gate('a', null, send);
+    await gate('a', 'timeout 10000ms', send);
+    at += 7_199_999;
+    expect((await gate('a', 'timeout 15000ms', send)).notify).toBe(false);
+    at++;
+    await gate('a', 'timeout 20000ms', send);
+    await gate('a', 'auth failed', send);
+    await gate('a', null, send);
+    await gate('a', null, send);
+    await gate('b', 'offline', async () => false);
+    await gate('b', null, send);
+    expect(calls).toBe(4);
+});
+
+it('pairs scheduled recovery to each confirmed delivery and avoids DM and push duplication', async () => {
+    const { notifyScheduledIncident, scheduledIncidentGate } = await import('./service');
+    const gate = scheduledIncidentGate();
+    const push: string[] = [];
+    const deps: import('./service').UnifiedNotifierDeps = {
+        origin: ORIGIN, loadRecipient: async accountId => ({ accountId, role: 'admin', dingtalkUserId: 'staff' }),
+        deliverDingtalkDm: async () => true,
+        deliverWebPush: async accountId => { push.push(accountId); return { delivered: accountId === 'miss' ? 0 : 1 }; },
+    };
+    const alert = (failure: string | null) => notifyScheduledIncident(deps, gate, {
+        specialistId: 's', name: 'Test', owner: 'owner', recipients: ['owner', 'ok', 'miss'], failure,
+    });
+    expect(await alert('offline')).toBe(true);
+    expect(await alert('offline')).toBe(false);
+    expect(await alert(null)).toBe(true);
+    expect(await alert(null)).toBe(false);
+    expect(push).toEqual(['ok', 'miss', 'miss', 'ok']);
+});
+
+it('retries an undelivered scheduled failure and locks only after successful delivery', async () => {
+    const { scheduledIncidentGate } = await import('./service');
+    const gate = scheduledIncidentGate();
+    const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect(await gate('retry', 'offline', send)).toEqual({ notify: true, sent: false });
+    expect((await gate('retry', 'offline', send)).sent).toBe(true);
+    expect((await gate('retry', 'offline', send)).notify).toBe(false);
+    expect((await gate('retry', null, send)).sent).toBe(true);
+    expect(send).toHaveBeenCalledTimes(3);
+});
+
+it.each(['completed', 'failed'] as const)('records group %s in the owner inbox without a duplicate push', async status => {
+    const recordInbox = vi.fn(), deliverWebPush = vi.fn(), deliverDingtalkDm = vi.fn();
+    await notifySpecialistRunFinished({
+        origin: ORIGIN, recordInbox, deliverWebPush, deliverDingtalkDm,
+        loadRecipient: async accountId => ({ accountId, role: 'admin', dingtalkUserId: 'staff' }),
+    }, { runId: 'run', status, specialistName: 'Guide', inputTitle: 'Group', recipientAccountIds: ['owner'],
+        triggerKind: 'manual', groupReceipt: true, sourceSessionId: 'group' });
+    expect(recordInbox).toHaveBeenCalledOnce();
+    expect(deliverWebPush).not.toHaveBeenCalled();
+    expect(deliverDingtalkDm).not.toHaveBeenCalled();
 });

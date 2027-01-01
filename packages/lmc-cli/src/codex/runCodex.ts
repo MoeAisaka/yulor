@@ -1,3 +1,4 @@
+import { hasCurrentReply, TurnReliability, RESCUE, SILENT_FAILURE } from '@/modules/common/turnReliability';
 import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { resolveNodeExecutable } from '@/utils/nodeExecutable';
@@ -37,7 +38,7 @@ import { render } from "ink";
 import React from "react";
 import { ApiClient } from '@/api/api';
 import { CodexAppServerClient } from './codexAppServerClient';
-import type { ReasoningEffort } from './codexAppServerTypes';
+import type { EventMsg, ReasoningEffort } from './codexAppServerTypes';
 import { CodexPermissionHandler } from './utils/permissionHandler';
 import { createDebouncedDoneNotifier, createSessionAttentionNotifier } from '@/modules/attention/attentionEvents';
 import { ReasoningProcessor } from './utils/reasoningProcessor';
@@ -1382,7 +1383,20 @@ export async function runCodex(opts: {
             : undefined,
     );
     let rawActivity = 0;
-    client.setActivityHandler(() => { rawActivity++; progress.progress(); });
+    client.setActivityHandler((method, params) => {
+        rawActivity++;
+        progress.progress();
+        // These v2 items have no legacy session envelope. Never count a child thread's output.
+        if ((!params?.threadId || params.threadId === client.threadId) && /(?:progress|delta|output|reasoning)/i.test(method ?? '')) reliability.alive();
+        const item = params?.item;
+        if (!item?.id || !['mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageGeneration', 'imageView'].includes(item.type)
+            || (params.threadId && params.threadId !== client.threadId)) return;
+        if (method === 'item/started') reliability.call(item.id, item.tool ?? item.type, { server: item.server, args: item.arguments ?? item.query });
+        if (method === 'item/completed') {
+            lastTurnAssistantText = '';
+            reliability.result(item.id, item.error ? item : item.result ?? item);
+        }
+    });
 
     const attention = createSessionAttentionNotifier(() => session);
     permissionHandler = new CodexPermissionHandler(session, attention);
@@ -1615,10 +1629,29 @@ export async function runCodex(opts: {
     let failures: ReturnType<typeof createWorkerFailureReporter> | null = null;
     let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
+    let retryEmptyTurn = false;
+    let resumingEmptyTurn = false;
+    const reliability = new TurnReliability({
+        metadata: () => session.getMetadata(),
+        headless: () => !!specialistBirth || isBackgroundWorker(session.getMetadata()?.orchestration),
+        waiting: () => shouldExit || ownershipLost || refreshHandoff || turnCancellation.requested || messageQueue.size() > 0
+            || permissionHandler.hasPendingRequests() || !!Object.keys(session.getAgentState()?.requests ?? {}).length
+            || codexActiveSubagents.size > 0,
+        nudge: text => { void client.steerTurn(text).catch(() => {}); },
+        timeout: () => {
+            // A frozen app-server may never acknowledge the interrupt.
+            session.sendSessionEvent({ type: 'message', message: SILENT_FAILURE });
+            void failures?.onFailure(SILENT_FAILURE, true);
+            void specialistGuard?.onTurnFailed(SILENT_FAILURE, { fatal: false });
+            void client.interruptTurn().catch(() => {});
+        },
+    });
     // A specialist child has its own worker dispatch and must never close the parent run.
     const specialistGuard = specialistBirth && !specialistBirth.specialistChildWorker
         ? createSpecialistUnreportedTurnGuard({
             runId: specialistBirth.runId,
+            metadata: () => session.getMetadata(),
+            hasPendingMessages: () => messageQueue.size() > 0,
             sessionId: session.sessionId,
             serverUrl: configuration.serverUrl,
             getAuthToken: () => typeof session.getAuthToken === 'function' ? session.getAuthToken() : opts.credentials.token,
@@ -1634,12 +1667,34 @@ export async function runCodex(opts: {
     };
 
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
-    client.setEventHandler((msg) => {
+    const handleEvent = (msg: EventMsg) => {
         providerActivity++;
         progress.progress();
         logger.debug(`[Codex] Event: ${JSON.stringify(msg)}`);
         const isSubagentScopedEvent = hasCodexSubagentReference(msg as Record<string, unknown>);
 
+        if (!isSubagentScopedEvent && /(?:reasoning|progress|output_delta)/.test(msg.type)) reliability.alive();
+        if (!isSubagentScopedEvent && msg.type === 'task_started' && resumingEmptyTurn) {
+            resumingEmptyTurn = false;
+            return; // Same visible turn and worker target.
+        }
+        if (!isSubagentScopedEvent && (msg.type === 'task_complete' || msg.type === 'turn_aborted')) {
+            const status = String(msg.stopReason ?? msg.stop_reason ?? msg.status ?? 'completed');
+            if (msg.type === 'turn_aborted' || ['cancelled', 'canceled', 'aborted', 'interrupted'].includes(status)) reliability.stop();
+            const abnormal = !['completed', 'end_turn', 'stop', 'success'].includes(status) ? status
+                : (describeCodexFailure(msg) || lastTurnFailed) ? 'failed' : undefined;
+            const decision = reliability.end(!abnormal, abnormal);
+            if (decision === 'retry') {
+                retryEmptyTurn = true;
+                lastTurnAssistantText = '';
+                return;
+            }
+            if (decision === 'failed') {
+                const reason = describeCodexFailure(msg) ?? reliability.failureReason;
+                msg = { ...msg, type: 'task_complete', status: 'failed', error: reason };
+                if (!reliability.timedOut) void specialistGuard?.onTurnFailed(reason, { fatal: false });
+            }
+        }
         // Add messages to the ink UI buffer based on message type
         if (msg.type === 'agent_message') {
             if (!isSubagentScopedEvent && typeof (msg as any).message === 'string') {
@@ -1682,18 +1737,18 @@ export async function runCodex(opts: {
                 if (!isSubagentScopedEvent) lastTurnFailed = true;
                 if (isEngineAuthError(failure)) void session.updateMetadata(m => ({ ...m, engineAuth: { status: 'required', checkedAt: Date.now() } }));
                 if (!isSubagentScopedEvent) {
-                    void failures?.onFailure(failure);
+                    if (!reliability.timedOut) void failures?.onFailure(failure, failure === reliability.failureReason || reliability.visible === 0);
                     void liveMissionRuntime?.onTurnError(failure);
                     void dynamicMission?.onTurnError(failure);
                 }
                 messageBuffer.addMessage(`Task failed: ${failure}`, 'status');
-                session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
+                if (!reliability.timedOut) session.sendSessionEvent({ type: 'message', message: `Codex error: ${failure}` });
             } else {
                 messageBuffer.addMessage('Task completed', 'status');
                 if (!isSubagentScopedEvent) {
                     const finalReply = lastTurnAssistantText;
                     lastTurnAssistantText = '';
-                    void unreportedTurnGuard?.onTurnCompleted(finalReply);
+                    if (hasCurrentReply(finalReply)) void unreportedTurnGuard?.onTurnCompleted(finalReply);
                     if (liveMissionRuntime) {
                         const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
                         void liveMissionRuntime.onTurnCompleted({
@@ -1837,10 +1892,15 @@ export async function runCodex(opts: {
             codexCollabReceiverThreadIdsByCall = mapped.collabReceiverThreadIdsByCall;
             codexCollabToolByCall = mapped.collabToolByCall;
             for (const envelope of mapped.envelopes) {
+                if (!isSubagentScopedEvent) {
+                    if (envelope.ev.t === 'tool-call-end') lastTurnAssistantText = '';
+                    reliability.codexMessage(envelope, msg);
+                }
                 session.sendSessionProtocolMessage(envelope);
             }
         }
-    });
+    };
+    client.setEventHandler(handleEvent);
 
     // Agent mail, same as Claude: the tools ride the MCP server the bridge
     // already forwards to, and the loop only polls for sessions that opted in.
@@ -1883,7 +1943,7 @@ export async function runCodex(opts: {
     // Start Happy MCP server (HTTP) and prepare STDIO bridge config for Codex
     // A worker refused by its engine reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
-    failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    failures = createWorkerFailureReporter({ toolCount: () => reliability.toolCount, selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
     unreportedTurnGuard = createWorkerUnreportedTurnGuard({
         selfId: session.sessionId,
         metadata: () => session.getMetadata(),
@@ -1957,10 +2017,13 @@ export async function runCodex(opts: {
         consumeQueuedReport,
         onSpecialistReported: (action, runId) => {
             if (runId && runId !== specialistBirth?.runId) return;
+            if (action === 'report_progress') return reliability.checkpoint();
+            reliability.report();
             if (action === 'request_approval') specialistGuard?.markAwaitingApproval();
             else specialistGuard?.markExplicitReport();
         },
         onReportDone: (taskId) => {
+            reliability.report();
             unreportedTurnGuard?.markExplicitReport();
             agentMail.autoArchive.scheduleAfterReportDone(taskId);
         },
@@ -2491,7 +2554,7 @@ export async function runCodex(opts: {
             failures?.observeTurnPrompt(message.message);
             agentMail.observeTurnPrompt(message.message);
             unreportedTurnGuard?.observeTurnPrompt(message.message);
-            specialistGuard?.onTurnStarted();
+            specialistGuard?.onTurnStarted(message.message);
             turnStarted = false;
             const signal = abortController.signal;
             turnCancellation = { requested: !!abortInProgress, signal };
@@ -2699,7 +2762,9 @@ export async function runCodex(opts: {
                 // start it, even an unrecognized provider notification blocks
                 // replay. Keep checking normalized events and disk afterwards.
                 const noProgress = () => providerActivity === events && unchanged();
-                const result = await sendWithThreadRecovery({
+                retryEmptyTurn = resumingEmptyTurn = false;
+                reliability.begin(message.message);
+                let result = await sendWithThreadRecovery({
                     threadId: activeThreadId, send,
                     cancelled: () => recoveryCancelled(signal) || (client.threadId !== null
                         && (client.threadId !== activeThreadId || session.getMetadata()?.codexThreadId !== activeThreadId)),
@@ -2712,6 +2777,16 @@ export async function runCodex(opts: {
                         promptOptions.includeFileDeliveryInstructions = true;
                     },
                 });
+                if (retryEmptyTurn && !result.aborted && !recoveryCancelled(signal) && reliability.canContinue
+                    && client.threadId === activeThreadId && session.getMetadata()?.codexThreadId === activeThreadId) {
+                    resumingEmptyTurn = true;
+                    result = await client.sendTurnAndWait(RESCUE, {
+                        model: effectiveTurnModel, approvalPolicy: executionPolicy.approvalPolicy,
+                        sandbox: executionPolicy.sandbox, effort: effectiveTurnEffort,
+                        ...(effectiveTurnMode.fastMode !== undefined ? { serviceTier: effectiveTurnMode.fastMode ? 'fast' : 'default' } : {}),
+                    });
+                    retryEmptyTurn = false;
+                }
                 first = false;
                 fileDeliveryInstructionsInjected = true;
                 if (catalogTurn.sentFullCatalog) {
@@ -2726,7 +2801,7 @@ export async function runCodex(opts: {
                     // Turn was aborted (user abort or permission cancel).
                     // UI handling already done by the event handler (turn_aborted).
                     logger.debug('[Codex] Turn aborted');
-                } else if (!lastTurnFailed) {
+                } else if (!lastTurnFailed && !retryEmptyTurn) {
                     turnCompletedCleanly = true;
                 }
             } catch (error) {
@@ -2741,6 +2816,14 @@ export async function runCodex(opts: {
                 messageBuffer.addMessage(detail, 'status');
                 session.sendSessionEvent({ type: 'message', message: `Codex 未完成本次请求：${detail}` });
             } finally {
+                reliability.stop();
+                // The initial empty completion was withheld. If a refresh, permission
+                // or rejected turn/start prevents recovery, release that logical turn
+                // without closing a newer native goal or announcing success.
+                if (retryEmptyTurn && !client.turnId && !client.hasPendingTurnCompletion()) {
+                    handleEvent({ type: 'turn_aborted', status: 'cancelled' });
+                }
+                retryEmptyTurn = resumingEmptyTurn = false;
                 // Reset permission handler, reasoning processor, and diff processor
                 permissionHandler.reset();
                 attention.settleAll();

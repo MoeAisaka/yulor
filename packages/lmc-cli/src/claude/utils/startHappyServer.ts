@@ -318,6 +318,14 @@ export function createMcpServer(
                 throw new Error('Group delivery requires a generated file under outputs/<session-id>/.');
             }
             const result = fileDeliveryResult(await publishFile(args) as FilePublication, configuration.webappUrl);
+            const birth = specialistSession && readSpecialistBirthFromEnv();
+            if (birth && !birth.specialistChildWorker && yulor && result.state === 'ready' && result.file
+                && z.string().uuid().safeParse(result.file.id).success) {
+                // Save only the sealed file reference, never a local path, download key or user-provided URL.
+                await runTeamSpecialist(yulor, { action: 'report_progress', run_id: birth.runId, note: '已发布文件',
+                    deliverables: [{ kind: 'file', label: '已发布文件', url: '/saved-files/' + result.file.id }],
+                }).catch(() => {});
+            }
             return { isError: result.state === 'failed', content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
         }
         catch (error) { return { isError: true, content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'File could not be saved' }] }; }
@@ -642,7 +650,7 @@ export function createMcpServer(
                 const res = await wrapYulor(() => runTeamSpecialist(scopedPort, args as any))();
                 const action = typeof (args as { action?: unknown })?.action === 'string' ? (args as { action: string }).action : '';
                 const runId = typeof (args as { run_id?: unknown })?.run_id === 'string' ? (args as { run_id: string }).run_id : undefined;
-                if (!res.isError && (action === 'report_complete' || action === 'report_fail' || action === 'request_approval')) {
+                if (!res.isError && (action === 'report_progress' || action === 'report_complete' || action === 'report_fail' || action === 'request_approval')) {
                     actorOptions?.onSpecialistReported?.(action, runId);
                 }
                 return res;

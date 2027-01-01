@@ -519,6 +519,25 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         }
     });
 
+    it('checkpoints only the current bound child report and drops sensitive details', () => {
+        const post = vi.fn(async () => {});
+        const row = { id: 'task', dispatchId: 'live', attempt: 2, state: 'done', counterpart: 'child' };
+        const guard = createSpecialistUnreportedTurnGuard({
+            runId: 'run', sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fixture',
+            metadata: () => ({ orchestration: { role: 'hub', workers: [{ sessionId: 'child' }], board: [row] } } as any),
+            httpClient: { post, get: async () => ({}) },
+        });
+        const report = '[from your worker child]\n[report task · attempt 2 · done]\ndispatch  live\nsummary  compiled';
+        guard.onTurnStarted(report.replace('live', 'stale'));
+        guard.onTurnStarted(report.replace('attempt 2', 'attempt 1'));
+        expect(post).not.toHaveBeenCalled();
+        guard.onTurnStarted(report);
+        expect(post).toHaveBeenCalledWith(expect.stringContaining('/run/report'),
+            { sessionId: 'lead', action: 'progress', note: '子节点已完成：compiled' }, expect.anything());
+        guard.onTurnStarted(report.replace('compiled', 'password=sample'));
+        expect(post).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ note: '子节点已完成' }), expect.anything());
+    });
+
     it.each(['dispatched', 'done', 'failed', 'blocked'])('defers lead settlement while a child is %s', async state => {
         const post = vi.fn(async () => {});
         const metadata: any = { orchestration: { role: 'hub', workers: [], board: [] } };
@@ -613,7 +632,7 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         });
         expect(await make().onTurnCompleted('final')).toBe(true);
         expect(await make('dispatched').onTurnFailed('fatal')).toBe(true);
-        expect(post).toHaveBeenLastCalledWith(expect.any(String), { sessionId: 'lead', action: 'fail', error: 'fatal' }, expect.anything());
+        expect(post).toHaveBeenLastCalledWith(expect.any(String), { sessionId: 'lead', action: 'fail', error: 'fatal', automatic: true }, expect.anything());
         const paused = make('dispatched');
         paused.markAwaitingApproval();
         expect(await paused.onTurnFailed('fatal')).toBe(false);

@@ -2,7 +2,7 @@ import { frameUntrustedSpecialistInput } from './inputFrame';
 import type { BotAttachment } from '../access/dingtalk/botPresentation';
 import type { readScopedDingtalkAsset } from '../access/dingtalk/botAssets';
 import { isGroupPublicSpecialist } from './groupAccess';
-import { groupReceipt, specialistFileIds } from './groupReceipt';
+import { failureDetail, groupReceipt, specialistFileIds } from './groupReceipt';
 import type { DigitalSpecialist, SpecialistRun, DingtalkGroupReplyTarget } from './types';
 import type { DingtalkBotBackend } from '../access/dingtalk/botBridge';
 
@@ -35,7 +35,7 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
             const target = run.dingtalkGroupReplyTarget;
             const read = port.group.readAsset;
             // Only a registered turn can carry files. A legacy target can still receive text.
-            if (read && target.turnId && status === 'completed' && run.sessionId && run.createdAt > 0
+            if (read && target.turnId && (status === 'completed' || (status === 'failed' && run.partialResult)) && run.sessionId && run.createdAt > 0
                 && specialist?.serviceAccountId && specialist.id === run.specialistId
                 && run.executionSnapshot?.groupPublicAtDispatch && isGroupPublicSpecialist(specialist)) {
                 const scope = { accountId: specialist.serviceAccountId, sessionId: run.sessionId, since: run.createdAt };
@@ -60,7 +60,7 @@ export async function deliverSpecialistReceipt(port: ReceiptPort, run: Specialis
         // Only the first line is a routing header. Do not let a display name add a second header.
         const name = run.specialistName.replace(/[\[\]\p{C}\p{Z}·]+/gu, ' ').trim() || 'Specialist';
         const summary = approval ? [approval.reason, approval.proposedAction].join('\n')
-            : run.error || run.summary || run.progressNote || '';
+            : status === 'failed' ? failureDetail(run) : run.error || run.summary || run.progressNote || '';
         const meta = {
             sentFrom: 'specialist',
             displayText: [name, run.inputTitle, summary].filter(Boolean).join('\n'),

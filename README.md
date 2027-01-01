@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.241` · `Agent 1.2.380`** — DingTalk replies can now show images inline and deliver files as attachments in direct messages and group chats. Each asynchronous reply can include up to four attachments.
+> **`v2.10.242` · `Agent 1.2.381`** — If a turn ends without an answer, Yulor can ask once for a summary of the results. Specialists can retry brief outages, and duplicate alerts are suppressed.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

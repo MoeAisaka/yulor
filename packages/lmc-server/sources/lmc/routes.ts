@@ -127,18 +127,19 @@ import {
     notifyLiaisonAutoAnswered,
     notifyLiaisonReplyReceived,
     notifySpecialistApprovalRequired,
-    notifySpecialistRunFinished,
+    notifySpecialistRunFinished, scheduledIncidentGate, notifyScheduledIncident,
 } from './notifications/service';
 import { guardChildCompletion, reconcileChildSlots, cleanupChildWorkers, cleanupMemberRunWorkspace, retireChildWorker, stopSpecialistSession } from './specialists/workerCleanup';
 import { canMintLead, requireLeadRun } from './specialists/leadWorkers';
-import { canUseChildMachine, childSlots, reserveChildSlot, resolveChildPermissionMode, sharedLeadAudience, executionDigest } from './specialists/leadPolicy';
+import { clusterBreakers, engineBreakerKey, machineBreakerKey } from './access/clusterScheduler';
+import { dispatchEngines, filterDispatchGrant, canUseChildMachine, childSlots, reserveChildSlot, resolveChildPermissionMode, sharedLeadAudience, executionDigest } from './specialists/leadPolicy';
 import { createDingtalkQueue } from './access/dingtalk/durableQueue';
 import { deliverSpecialistReceipt } from './specialists/receipts';
 import { recoverSpecialistReuse } from './specialists/continuation';
 import { specialistToolchainGrant, specialistWorkspacePolicy } from './specialists/workspace';
 import { isCurrentGroupBinding } from './specialists/groupAccess';
 import { isGroupPublicSpecialist } from './specialists/groupAccess';
-import { registerSpecialistRoutes, type SpecialistRouteDeps } from './specialists/routes';
+import { hasPrimaryDispatchGrant, registerSpecialistRoutes, requireSpecialistChildEngine, type SpecialistRouteDeps } from './specialists/routes';
 import { isOwnerExclusiveSpecialist, SPECIALIST_EFFORTS } from './specialists/types';
 import { resolveSpecialistMemoryGrant } from './specialists/memoryPolicy';
 import { indexIdentities, mayInspectIdentity, inspectableSpecialistSessions } from './specialists/identity';
@@ -1131,10 +1132,11 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
     };
 
     const allowIncident = incidentGate();
+    const scheduledIncident = scheduledIncidentGate();
     const deliveredDm = new Map<string, number>();
     const sessionDingtalkNotifier: SessionDingtalkNotifier = async (input) => {
         const { sessionId, userId, kind } = input;
-        if (getActiveBotTurnChannel(sessionId) === 'dingtalk_group') return;
+        if (getActiveBotTurnChannel(sessionId) === 'dingtalk_group') return kind === 'done' ? { reason: 'dingtalk_origin_skipped' } : undefined;
         const session = await db.session.findFirst({
             where: { id: sessionId, accountId: userId }, select: { id: true, accountId: true, tag: true, metadata: true },
         });
@@ -1146,7 +1148,10 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
         const reader = await dingtalkBotBackend.openSessionReader(userId, sessionId);
         try {
             const route = consoleNotificationRoute(session.tag, reader.decrypt(session.metadata), kind, hasDmOrigin(sessionId));
-            if (route === 'silent') return;
+            if (route === 'silent') return kind === 'done' ? { reason: 'dingtalk_origin_skipped' } : undefined;
+            if (route === 'session-event' && kind === 'done' && getActiveBotTurnChannel(sessionId) === 'dingtalk_dm') {
+                return { reason: 'dingtalk_origin_skipped' };
+            }
             if (route === 'session-event') return notifySessionEventDingtalk(deps, input);
             if (route === 'approvers') {
                 if (!run || kind === 'done') return;
@@ -1167,11 +1172,14 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 return { seq: row.seq, localId: row.localId, record: cipher ? reader.decrypt(cipher) : null };
             });
             const reply = lastConsoleReply(records);
-            if (runId && rows.length) return settleTurn(sessionId, userId, runId, reply?.summary ?? '', rows[0].seq);
-            if (!reply) return;
-            if (!reply.wake || !hasDmOrigin(sessionId) || (deliveredDm.get(sessionId) ?? -1) >= reply.seq) return;
+            if (runId && rows.length) {
+                await settleTurn(sessionId, userId, runId, reply?.summary ?? '', rows[0].seq);
+                return { reason: 'dingtalk_origin_skipped' };
+            }
+            if (!reply) return { reason: 'dingtalk_origin_skipped' };
+            if (!reply.wake || !hasDmOrigin(sessionId) || (deliveredDm.get(sessionId) ?? -1) >= reply.seq) return { reason: 'dingtalk_origin_skipped' };
             const runs = specialistStore.listRunsForSourceSession(sessionId);
-            if (runs.some(r => ['queued', 'running', 'needs_approval'].includes(r.status))) return;
+            if (runs.some(r => ['queued', 'running', 'needs_approval'].includes(r.status))) return { reason: 'dingtalk_origin_skipped' };
             const wakeKeys = new Set<string>();
             for (const row of records) {
                 if (row.seq <= (deliveredDm.get(sessionId) ?? -1)) break;
@@ -1179,13 +1187,13 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 if (!row.localId?.startsWith('specialist-receipt:')) break;
                 wakeKeys.add(row.localId);
             }
-            const sources = completedDmSources(userId, sessionId, runs, id => specialistStore.getSpecialist(id));
+            const sources = completedDmSources(userId, sessionId, runs, id => specialistStore.getSpecialist(id), Date.now(), wakeKeys);
             const receipt = consoleDmReceipt(reply.summary, origin, userId, sessionId, sources, wakeKeys);
             deliveredDm.set(sessionId, reply.seq);
             if (deliveredDm.size > 2000) deliveredDm.delete(deliveredDm.keys().next().value!);
-            if (!await notifyConsoleDm(deps, userId, '任务结果', receipt.text, receipt.attachments) && deliveredDm.get(sessionId) === reply.seq) {
-                deliveredDm.delete(sessionId);
-            }
+            const sent = await notifyConsoleDm(deps, userId, '任务结果', receipt.text, receipt.attachments);
+            if (!sent && deliveredDm.get(sessionId) === reply.seq) deliveredDm.delete(sessionId);
+            return { sent };
         } finally { reader.close(); }
     };
     setSessionDingtalkNotifier(sessionDingtalkNotifier);
@@ -3075,6 +3083,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 allowedMarketplaceItemIds: run.executionSnapshot!.allowedMarketplaceItemIds,
                 allowChildWorkers: false,
             };
+            await requireSpecialistChildEngine(spec, run, execution, specialistRunner.availableEngines);
             const result = await specialistRunner.dispatchSpecialistSession({
                 specialist: { ...spec, execution }, run, title: input.title, prompt: '', parentScope: scope,
             });
@@ -4881,6 +4890,45 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 .map((it) => ({ id: it.id, name: it.name, kind: it.kind }));
             return { machines, members, departments, marketplaceItems };
         },
+        availableEngines: async (spec, run, child = false, candidate) => {
+            const machine = await db.machine.findUnique({ where: { id: spec.execution.machineId },
+                select: { id: true, accountId: true, active: true, dataEncryptionKey: true, metadata: true } });
+            if (!machine?.dataEncryptionKey) return [];
+            if (clusterBreakers.isTripped(machineBreakerKey(machine.id))
+                || (!machine.active && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-dispatch')
+                    && !await hasOnlineMachineRpc(machine.accountId, machine.id, 'specialist-isolated-dispatch'))) {
+                throw new Error('目标宿主机离线');
+            }
+            const meta = await db.$transaction(tx => lmcAuth.withResourceKey(tx,
+                { accountId: machine.accountId, ownerKey: machine.dataEncryptionKey!, keyMode: 'sealed' },
+                key => decryptResourceJson(key, machine.metadata))) as { cliAvailability?: Record<string, boolean> } | null;
+            let eligible = (child ? [spec.execution.agent] : dispatchEngines(spec.execution)).filter(engine =>
+                (!candidate || candidate === engine) && meta?.cliAvailability?.[engine] === true && !clusterBreakers.isTripped(engineBreakerKey(machine.id, engine)));
+            for (const id of new Set([spec.ownerAccountId, run.triggeredByAccountId].filter((id): id is string => !!id))) {
+                const account = await specialistRunner.loadAccount(id);
+                if (!account?.enabled || memberPolicyStore.isApprovalPending(id)) return [];
+                if (account.role === 'admin') continue;
+                eligible = await filterDispatchGrant(eligible, spec.execution.agent,
+                    hasPrimaryDispatchGrant(spec, run, id), child, async candidates => {
+                    const policy = resolveEffectiveMemberPolicy(id, account.role);
+                    const allowed = machine.accountId === id ? candidates
+                        : await db.$transaction(tx => resolveClusterMachineEngines(tx, account, machine));
+                    return candidates.filter(engine => {
+                        const primary = engine === spec.execution.agent;
+                        if (!allowed?.includes(engine)) return false;
+                        const modelMode = primary ? spec.execution.model : undefined;
+                        if (policy.modelPolicy.allowedModels[engine]?.length && (!modelMode || modelMode === 'default')) return false;
+                        try {
+                            assertModelSelectionAllowed({ role: account.role, policy, engine, modelMode,
+                                effortLevel: primary ? spec.execution.effort : undefined,
+                                sessionRole: child ? 'worker' : 'interactive' });
+                            return true;
+                        } catch { return false; }
+                    });
+                });
+            }
+            return eligible;
+        },
         loadDispatchMachine: async id => {
             const machine = await db.machine.findUnique({ where: { id }, select: { accountId: true } });
             return machine && {
@@ -5195,7 +5243,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     }
                     const delegation = parentScope
                         ? { specialistChildWorker: true as const, parentSessionId: parentScope.sessionId }
-                        : await canMintLead(specialist, run, tx) ? { allowChildWorkers: true as const } : {};
+                        : specialist.execution.allowChildWorkers && await canMintLead(specialistStore.getSpecialist(specialist.id), run, tx)
+                            ? { allowChildWorkers: true as const } : {};
                     const ownerWrappedKey = new Uint8Array(await lmcAuth.wrapNewResourceKey(tx, svc.accountId, sessionKey));
                     const session = await tx.session.create({
                         data: {
@@ -5304,11 +5353,17 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
 
             // Pre-bind run.sessionId BEFORE emitting dispatch RPC so startup /runtime/:id/start & /authorize succeed.
-            const prebound = parentScope
-                ? await requireLeadRun(parentScope, svc.accountId).then(() => true, () => false)
-                : onSessionPrepared
-                    ? await onSessionPrepared(createdSessionId!)
-                    : Boolean(specialistStore.prebindRunSession(run.id, createdSessionId!));
+            let prebound: boolean;
+            try {
+                prebound = parentScope
+                    ? await requireLeadRun(parentScope, svc.accountId).then(() => true, () => false)
+                    : onSessionPrepared
+                        ? await onSessionPrepared(createdSessionId!)
+                        : Boolean(specialistStore.prebindRunSession(run.id, createdSessionId!));
+            } catch (error) {
+                await cleanupFailedSession();
+                throw error;
+            }
             if (!prebound) {
                 await cleanupFailedSession();
                 return { ok: false, error: '专员任务在启动前已取消或结束' };
@@ -5342,6 +5397,17 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 await cleanupFailedSession();
                 return { ok: false, error: '加密专员派发指令失败' };
             }
+            // An acknowledgement can be lost after the daemon registered the session.
+            // Never replay uncertain work, including when the live-state lookup fails.
+            const alreadyStarted = async () => {
+                if (parentScope || !createdSessionId) return false;
+                const latest = specialistStore.getRun(run.id);
+                if (latest?.sessionId !== createdSessionId) return false;
+                if (latest.status !== 'queued') return true;
+                const row = await db.session.findUnique({ where: { id: createdSessionId },
+                    select: { active: true, seq: true } }).catch(() => undefined);
+                return row === undefined || !!row?.active || !!row?.seq;
+            };
             let raw: unknown;
             try {
                 // Exceed daemon's 90s session registration window so slow starts don't mark failed while still running.
@@ -5350,6 +5416,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                     params: encryptedParams,
                 });
             } catch {
+                if (await alreadyStarted()) return { ok: true, sessionId: createdSessionId! };
                 await cleanupFailedSession();
                 return { ok: false, error: '目标执行宿主机派发超时' };
             }
@@ -5372,6 +5439,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             }
             const returnedSessionId = typeof decoded?.sessionId === 'string' ? decoded.sessionId.trim() : '';
             if (!decoded || decoded.ok !== true || !returnedSessionId || returnedSessionId !== createdSessionId) {
+                if (!returnedSessionId && await alreadyStarted()) return { ok: true, sessionId: createdSessionId! };
                 if (!parentScope && returnedSessionId && returnedSessionId !== createdSessionId) {
                     // Stop unintended stray host-owned session spawned by an incompatible legacy Agent.
                     try {
@@ -5484,7 +5552,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 if (prior?.runId !== reuseRunId || prior.specialistId !== specialist.id
                                     || (prior.serviceAccountId !== undefined && prior.serviceAccountId !== sessionRow.accountId)
                                     || decryptedMeta.machineId !== machine.id
-                                    || decryptedMeta.flavor !== specialist.execution.agent) throw new Error('Specialist identity changed');
+                                    || decryptedMeta.flavor !== (run.executionSnapshot?.dispatchedAgent ?? specialist.execution.agent)) throw new Error('Specialist identity changed');
                                 const nativeId = decryptedMeta.flavor === 'codex' ? decryptedMeta.codexThreadId
                                     : decryptedMeta.flavor === 'claude' ? decryptedMeta.claudeSessionId : decryptedMeta.agyConversationId;
                                 if (decryptedMeta.path !== specialist.execution.directory
@@ -5515,7 +5583,7 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                             mintedContinueToken = token;
                             const flavor = decryptedMeta.flavor === 'claude' || decryptedMeta.flavor === 'codex' || decryptedMeta.flavor === 'agy'
                                 ? decryptedMeta.flavor
-                                : (specialist?.execution.agent ?? 'agy');
+                                : (run.executionSnapshot?.dispatchedAgent ?? specialist?.execution.agent ?? 'agy');
                             return specialistRuntimeSchema.parse({
                                 ...delegation,
                                 ...(run.executionSnapshot?.inheritMember && run.triggerKind === 'manual'
@@ -5532,8 +5600,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                                 accountUsername: sessionRow.account.username ?? undefined,
                                 machineId: machine.id,
                                 engine: flavor,
-                                ...(specialist?.execution.model ? { modelMode: specialist.execution.model } : {}),
-                                ...(specialist?.execution.effort ? { effortLevel: specialist.execution.effort } : {}),
+                                ...(specialist?.execution.agent === flavor && specialist.execution.model ? { modelMode: specialist.execution.model } : {}),
+                                ...(specialist?.execution.agent === flavor && specialist.execution.effort ? { effortLevel: specialist.execution.effort } : {}),
                                 permissionMode,
                                 token,
                                 key: Buffer.from(key).toString('base64'),
@@ -5670,11 +5738,25 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             if (run.status !== 'completed' && run.status !== 'failed' && run.status !== 'cancelled') return;
             void cleanupMemberRunWorkspace(run).catch(() => console.warn('[specialists] workspace cleanup failed'));
             sendReceipt(run, specialist);
-            if (specialist && !reviewReturned && run.status !== 'cancelled' && allowIncident('specialist:' + specialist.id, run.status === 'completed')) {
-                void notifyConsoleDm(createUnifiedNotifierDeps(), specialist.ownerAccountId, '数字员工运行提醒',
-                    specialist.name + (run.status === 'completed' ? ' 已恢复运行。' : ' 运行失败，请查看运行记录。')).catch(() => {});
+            let skipPushFor = run.sourceSessionId && hasDmOrigin(run.sourceSessionId)
+                ? run.triggeredByAccountId ?? undefined : undefined;
+            if (specialist && !reviewReturned && run.status !== 'cancelled' && !run.dingtalkGroupReplyTarget) {
+                const send = () => notifyConsoleDm(createUnifiedNotifierDeps(), specialist.ownerAccountId, '数字员工运行提醒',
+                    specialist.name + (run.status === 'completed' ? ' 已恢复运行。' : ' 运行失败，请查看运行记录。'));
+                if (run.triggerKind === 'schedule') {
+                    const notify = await notifyScheduledIncident(createUnifiedNotifierDeps(), scheduledIncident, {
+                        specialistId: specialist.id, owner: specialist.ownerAccountId, name: specialist.name, recipients: recipientAccountIds,
+                        failure: run.status === 'completed' ? null : run.error || '执行异常',
+                    });
+                    if (!notify && run.status === 'failed') return;
+                } else if (!run.sourceSessionId && allowIncident('specialist:' + specialist.id, run.status === 'completed')) {
+                    if (await send().catch(() => false)) skipPushFor = specialist.ownerAccountId;
+                }
             }
             await notifySpecialistRunFinished(createUnifiedNotifierDeps(), {
+                groupReceipt: !!run.dingtalkGroupReplyTarget,
+                skipPushFor,
+                incidentHandled: !!specialist && !reviewReturned && run.status !== 'cancelled' && run.triggerKind === 'schedule',
                 triggerKind: run.triggerKind,
                 sourceSessionId: run.sourceSessionId,
                 reviewReturned,
@@ -5684,7 +5766,8 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
                 status: run.status,
                 summary: run.summary,
                 error: run.error,
-                recipientAccountIds,
+                recipientAccountIds: run.dingtalkGroupReplyTarget && specialist
+                    ? [...new Set([...recipientAccountIds, specialist.ownerAccountId])] : recipientAccountIds,
             });
         },
         notifyRealtime: (accountIds: string[]) => notifySpecialistsChanged(accountIds),

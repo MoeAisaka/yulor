@@ -44,6 +44,8 @@ export type AgentWorkGroupItem = {
     hasPendingPermission: boolean;
     startedAt: number;
     completedAt: number | null;
+    /** A tool completing is not evidence of a visible answer. */
+    hasFinalAnswer?: boolean;
     /** True when a newer user turn already exists after this group (turn > 0). */
     superseded?: boolean;
 };
@@ -492,6 +494,12 @@ function collectAgentWorkGroups(
             continue;
         }
 
+        const answer = finalTextIndex === undefined ? undefined : messages[finalTextIndex];
+        const hasFinalAnswer = !active && finalTextIndex !== undefined && answer?.kind === 'agent-text' && !!answer.text.replace(/[\s\u200b-\u200f\ufeff]/g, '')
+            && !visibleAgentIndexes.some(index => {
+                const msg = messages[index];
+                return msg.kind === 'tool-call' && (index < finalTextIndex || (msg.tool.completedAt ?? msg.createdAt) > answer.createdAt);
+            });
         const oldestIdx = Math.max(...hiddenIndexes);
         const hiddenMessages = hiddenIndexes.map((index) => messages[index]);
         const startedAt = Math.min(...hiddenMessages.map((msg) => msg.createdAt));
@@ -509,6 +517,7 @@ function collectAgentWorkGroups(
                 hasPendingPermission: hasPendingPermission(hiddenMessages),
                 startedAt,
                 completedAt,
+                hasFinalAnswer,
                 superseded: turn > 0,
             },
         });

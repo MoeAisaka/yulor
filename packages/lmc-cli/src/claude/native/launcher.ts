@@ -1,3 +1,4 @@
+import { RESCUE, EMPTY_FAILURE } from '@/modules/common/turnReliability';
 import { createSpecialistRosterNotice } from '@/modules/marketplace/specialistRoster';
 import { nativeRefresh, type BackgroundWorkChoice } from './refresh';
 import { nativeAccessPromptVisible, nativePermissionHook, nativePreToolUseAttention } from './permissions';
@@ -136,6 +137,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     let phase: 'starting' | 'idle' | 'busy' | 'stopping' | 'sending' | 'unconfirmed' | 'unresponsive' | 'exited' = 'starting';
     let turnStatus: 'completed' | 'failed' = 'completed';
     let cleanStopCompleted = false;
+    let recoveryKey: string | undefined;
     let lastTurnWasRoutine = false;
     let exitRefusedAt = 0;
     let exitRefusedWork: string[] = [];
@@ -383,7 +385,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
     };
     let lastAssistantText = '';
     const scanner = await createSessionScanner({ sessionId: resume ? id : null, workingDirectory: session.path, onTranscriptEvent: session.onNativeTranscriptEvent, hydrateGoalStatus: true,
-        onActivity: () => progress.progress(),
+        onActivity: () => { progress.progress(); session.reliability?.alive(); },
         onQueuedMessage: event => {
             progress.progress();
             if (guidance?.submitted && unwrapNativePaste(event.text) === guidance.text.trim() && event.timestamp >= guidance.startedAt) finishGuidance(guidance, true);
@@ -394,7 +396,12 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         },
         onTaskNotification: event => { progress.progress(); tasks.complete(event); schedule(); }, onMessage: raw => {
         progress.progress();
-        const failure = claudeTurnFailure(raw as any); if (failure) session.onTurnFailure?.(failure);
+        session.reliability?.claudeMessage(raw as any);
+        const failure = claudeTurnFailure(raw as any);
+        if (failure && !session.reliability?.emptyProviderStop) {
+            session.reliability?.stop();
+            session.onTurnFailure?.(failure, true);
+        }
         const m = (raw as any).message;
         if (raw.type === 'assistant' && m?.id && m.usage) {
             const count = (key: string) => typeof m.usage[key] === 'number' ? m.usage[key] : 0;
@@ -418,12 +425,13 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     parts.push(block.text as string);
                 }
             }
-            if (parts.length > 0) {
+            if (!(raw as any).parent_tool_use_id && parts.length > 0) {
                 lastAssistantText = parts.join('\n').slice(-8000);
             }
         } else if (raw.type === 'user' && Array.isArray(content)) {
             for (const block of content) {
                 if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+                    if (!(raw as any).parent_tool_use_id) lastAssistantText = '';
                     nativeSchedules.observeToolResult(block.tool_use_id, block.content, block.is_error === true);
                 }
             }
@@ -544,6 +552,27 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             finishingTurn = true;
             try {
                 await scanner.flush(); await chain;
+                if ((!cleanStopCompleted && turnStatus !== 'failed') || interruptPending()) session.reliability?.stop();
+                const decision = session.reliability?.end(turnStatus === 'completed' && cleanStopCompleted && !interruptPending(),
+                    turnStatus === 'failed' ? 'provider_error' : undefined);
+                if (decision === 'retry') {
+                    recoveryKey = randomUUID();
+                    lastAssistantText = '';
+                    cleanStopCompleted = false;
+                    tasks.endTurn();
+                    phase = 'idle';
+                    session.queue.pushIsolated(RESCUE, settings, undefined, { key: recoveryKey });
+                    schedule();
+                    return;
+                }
+                if (decision === 'failed') {
+                    turnStatus = 'failed';
+                    if (!session.reliability?.timedOut) {
+                        const reason = session.reliability?.failureReason ?? EMPTY_FAILURE;
+                        session.client.sendSessionEvent({ type: 'message', message: reason });
+                        await session.onTurnFailure?.(reason, true);
+                    }
+                }
                 session.client.closeClaudeSessionTurn(turnStatus);
                 const finishedStatus = turnStatus;
                 const shouldNotifyDone = cleanStopCompleted;
@@ -809,7 +838,8 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             const bytes = encodeNativeInput({ type: 'text', text: pendingText });
             const effectiveNativePermMode = normalizeRemotePermissionMode(activeNativePermission) ?? 'default';
             await session.dynamicMission?.onTurnStart(text, { permissionMode: effectiveNativePermMode });
-            session.onTurnStarted?.(text);
+            if (!recoveryKey || head.key !== recoveryKey || text !== RESCUE) session.onTurnStarted?.(text);
+            recoveryKey = undefined;
             deliveryStartedAt = Date.now();
             deliveryOutputRevision = process.relay.outputRevision;
             progress.setBusy(true);
@@ -914,7 +944,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         }
         process = await startNativeInteractiveProcess({ executable: claudeExecutable(), cwd: session.path, sessionId: id, resume, args, env: session.claudeEnvVars, fastMode: settings.fastMode,
             onScreen: schedule,
-            onOutput: () => progress.progress(),
+            onOutput: () => { progress.progress(); session.reliability?.alive(); },
             onHook: async (hook, signal) => {
                 progress.progress();
                 observeModel(hook);
@@ -1043,8 +1073,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             schedule();
         });
         session.interruptTurn = interrupt;
-        queueControls = registerQueueControlHandlers(session.client, session.queue, { isBusy: () => phase !== 'idle', interrupt, wake: schedule,
-            steer: async item => {
+        const steer = async (item: TakenItem<EnhancedMode>): Promise<SteerResult> => {
                 if (!canSteer) return { steered: false, reason: 'unsupported' };
                 if (guidance) return { steered: false, reason: 'refused' };
                 if (item.isolate || /^\s*[!/]/.test(item.message)) return { steered: false, reason: 'command' };
@@ -1128,8 +1157,13 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                     finishGuidance(current, false);
                     return await receipt;
                 } finally { current.writing = false; schedule(); }
-            },
-        });
+        };
+        session.reliabilityWaiting = () => stopped || phase !== 'busy' && phase !== 'stopping' || !!guidance || interruptPending()
+            || permissions.hasPendingRequests() || pendingHookAttention.size > 0 || tasks.active || nativeSchedules.hasActiveSchedules();
+        session.steerReliability = text => {
+            void steer({ key: randomUUID(), index: 0, message: text, mode: settings, modeHash: runtimeHash(settings), createdAt: Date.now() }).catch(() => {});
+        };
+        queueControls = registerQueueControlHandlers(session.client, session.queue, { isBusy: () => phase !== 'idle', interrupt, wake: schedule, steer });
         session.queue.setOnMessage(schedule);
         schedule();
         const result = await process.exit;
@@ -1169,6 +1203,8 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
         refresh?.dispose?.();
         phase = 'exited'; if (timer) clearTimeout(timer); if (stallTimer) clearTimeout(stallTimer); if (deliveryTimer) clearTimeout(deliveryTimer);
         session.killNativeProcess = null;
+        session.reliability?.stop();
+        session.steerReliability = session.reliabilityWaiting = undefined;
         session.queue.setOnMessage(null); session.interruptTurn = null;
         for (const name of ['native-computer', 'configure-session', 'cancel-session-refresh']) session.client.rpcHandlerManager.unregisterHandler(name);
         await scanner.cleanup(); await chain;

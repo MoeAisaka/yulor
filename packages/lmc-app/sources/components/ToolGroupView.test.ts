@@ -69,6 +69,14 @@ describe('tool step folding', () => {
     });
     afterEach(() => act(() => root.unmount()));
 
+    it('does not announce delivery for completed tools without a final answer', () => {
+        const messages = [tool('1', 'Bash', {}), tool('2', 'Bash', {})];
+        render(messages, { group: { ...group(messages), hasFinalAnswer: false } });
+        expect(all('turn-delivery-card')).toHaveLength(0);
+        render(messages, { group: { ...group(messages), hasFinalAnswer: true } });
+        expect(all('turn-delivery-card')).toHaveLength(1);
+    });
+
     it('folds a finished clean turn into how long it took and how many steps', () => {
         render([tool('1', 'Bash', { command: 'ls' }), tool('2', 'Bash', { command: 'ls' })]);
         const header = container.querySelector('button')!;

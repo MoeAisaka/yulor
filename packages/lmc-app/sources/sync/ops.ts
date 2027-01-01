@@ -68,6 +68,7 @@ interface SessionBashRequest {
 }
 
 interface SessionBashResponse {
+    truncated?: boolean;
     success: boolean;
     stdout: string;
     stderr: string;

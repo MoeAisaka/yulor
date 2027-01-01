@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.241` · `Agent 1.2.380`** — Las respuestas de DingTalk en chats privados y de grupo pueden mostrar imágenes en el mensaje y enviar archivos adjuntos. Cada respuesta asíncrona admite hasta cuatro adjuntos.
+> **`v2.10.242` · `Agent 1.2.381`** — Si un turno termina sin respuesta, Yulor puede pedir una vez un resumen de los resultados. Los especialistas pueden reintentar la tarea tras una interrupción breve. Se omiten las alertas duplicadas.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

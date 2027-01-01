@@ -24,8 +24,9 @@ export type DingtalkAssetScope = { accountId: string; sessionId: string; since: 
 // Pair each service account with its own execution session and start time. Never
 // combine independent account/session lists, or trust scopes supplied in messages.
 export function completedDmSources(accountId: string, sessionId: string, runs: readonly SpecialistRun[],
-    lookup: (id: string) => DigitalSpecialist | null, now = Date.now()) {
-    return runs.filter(run => run.status === 'completed' && !run.dingtalkGroupReplyTarget
+    lookup: (id: string) => DigitalSpecialist | null, now = Date.now(), wakeKeys?: ReadonlySet<string>) {
+    return runs.filter(run => (run.status === 'completed' || (run.status === 'failed' && run.partialResult
+        && wakeKeys?.has('specialist-receipt:' + run.id + ':failed:-'))) && !run.dingtalkGroupReplyTarget
         && run.sourceSessionId === sessionId && run.triggeredByAccountId === accountId
         && run.sessionId && run.sessionId !== sessionId && run.createdAt > 0
         && run.completedAt && run.completedAt >= run.createdAt && run.completedAt <= now
@@ -44,13 +45,15 @@ export function consoleDmReceipt(body: string, origin: string, accountId: string
     sources: ReturnType<typeof completedDmSources>, wakeKeys: ReadonlySet<string>) {
     const { ids, text } = savedFileReferences(mobileAnswer(body), origin);
     const reads = new Map<string, BotAttachment>();
-    const scopes = sources.map(s => s.scope);
+    const waking = sources.filter(({ run }) => wakeKeys.has('specialist-receipt:' + run.id + ':' + run.status + ':-'));
     for (const id of ids) {
+        // A partial receipt authorizes only the files explicitly registered on that exact run.
+        const scopes = sources.filter(s => s.run.status === 'completed' || (waking.includes(s)
+            && specialistFileIds(s.run.deliverables, origin).includes(id))).map(s => s.scope);
         const read = () => readTurnAsset({ id, accountId, sessionId, since: 0, directPublication: false }, scopes);
         reads.set(id, Object.assign(read, { assetId: id }));
     }
-    for (const { run, scope } of sources) {
-        if (!wakeKeys.has('specialist-receipt:' + run.id + ':completed:-')) continue;
+    for (const { run, scope } of waking) {
         for (const id of specialistFileIds(run.deliverables, origin)) {
             if (reads.size >= MAX_RECEIPT_ASSETS) break;
             if (!reads.has(id)) reads.set(id, () => readScopedDingtalkAsset(id, [scope]));

@@ -351,7 +351,7 @@ describe('deliverWebPush and dispatchSessionEventPush', () => {
         await subscribeWebPush(repo, 'acct-1', { endpoint: 'https://fcm.googleapis.com/fcm/send/sub-b', keys: createReceiver().keys }, { loadKeys: () => vapid });
         expect(await dispatchSessionEventPush({
             userId: 'acct-1',
-            sessionId: 's_1',
+            sessionId: 's_Permission',
             title: 'Permission',
             body: 'Approve tool',
             data: { kind: 'permission' },
@@ -364,7 +364,7 @@ describe('deliverWebPush and dispatchSessionEventPush', () => {
         }) as unknown as typeof fetch;
         expect(await dispatchSessionEventPush({
             userId: 'acct-1',
-            sessionId: 's_1',
+            sessionId: 's_Question',
             title: 'Question',
             body: 'Pick option',
             data: { kind: 'question' },
@@ -390,7 +390,7 @@ describe('deliverWebPush and dispatchSessionEventPush', () => {
         const failFetch = vi.fn(async () => new Response(null, { status: 500 })) as unknown as typeof fetch;
         expect(await dispatchSessionEventPush({
             userId: 'acct-1',
-            sessionId: 's_1',
+            sessionId: 's_failed',
             title: 'Done',
             body: 'Finished',
             data: { kind: 'done' },

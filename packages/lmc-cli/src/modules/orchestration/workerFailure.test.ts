@@ -1,10 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import { providerStopFailure } from '../common/turnReliability';
 import { createWorkerFailureReporter } from './workerFailure';
 const worker = () => ({ orchestration: { role: 'worker', hub: { sessionId: 'H', boundAt: 1 }, board: [
     { id: 'deploy', dispatchId: 'dispatch-original', attempt: 1, stage: 'deploy', state: 'dispatched', counterpart: 'H', title: 'deploy', firstAt: 123, updatedAt: 123 },
 ] } } as any);
 
 describe('worker terminal failure reporting', () => {
+    it.each(['max_tokens', 'max_turn_requests', 'refusal'])('forwards a safe %s stop code as failed', async code => {
+        const sendMail = vi.fn(async (_to: string, _text: string) => ({ ok: true as const }));
+        const reporter = createWorkerFailureReporter({ selfId: 'W', metadata: worker, sendMail, updateMetadata: async () => {} });
+        await reporter.onFailure(providerStopFailure(code), true);
+        expect(sendMail.mock.calls[0][1]).toContain('[report deploy · attempt 1 · failed]');
+        expect(sendMail.mock.calls[0][1]).toContain(code);
+        expect(providerStopFailure('private diagnostics')).not.toContain('private');
+    });
+
     it('reports a hard crash on the executing dispatch even with a newer task queued', async () => {
         const metadata = worker();
         const row = metadata.orchestration.board[0];
@@ -19,6 +29,19 @@ describe('worker terminal failure reporting', () => {
         row.attempt = 2;
         await reporter.onFailure('fatal', true);
         expect(sendMail).toHaveBeenCalledOnce();
+    });
+
+    it('salvages only a bounded progress count and safe cause for a failed worker', async () => {
+        const sendMail = vi.fn(async (_to: string, _text: string) => ({ ok: true as const }));
+        const reporter = createWorkerFailureReporter({
+            selfId: 'W', metadata: worker, sendMail, toolCount: () => 4, updateMetadata: async () => {},
+        });
+        await reporter.onFailure('SIGKILL private diagnostics', true);
+        const text = sendMail.mock.calls[0][1];
+        expect(text).toContain('Progress: 4 tool calls');
+        expect(text).toContain('Interruption: SIGKILL');
+        expect(text).toContain('Original task deploy');
+        expect(text).not.toContain('private diagnostics');
     });
 
     it('reports a model rejection against the original task and deduplicates concurrent terminal events', async () => {

@@ -34,6 +34,15 @@ function setup() {
     return { group, postUserMessage: vi.fn(), attachOrResumeSession: vi.fn(), ownsSession: vi.fn(), alreadyDelivered: vi.fn() };
 }
 describe('specialist group delivery', () => {
+    it('delivers explicit failure summary and error together to the verified source session', async () => {
+        const port = setup();
+        port.ownsSession.mockResolvedValue(true);
+        const summary = 'Review token logic in src/file.ts\n' + 'detail '.repeat(100) + 'last finding';
+        const error = 'Error: build failed in step 3';
+        expect(await deliverSpecialistReceipt(port, { ...run, dingtalkGroupReplyTarget: undefined,
+            status: 'failed', summary, error, deliverables: [] })).toBe(true);
+        expect(port.postUserMessage.mock.calls[0][0].record.meta.specialistReceipt.summary).toBe(summary + '\n' + error);
+    });
     it('accepts exact configured origins and query parameters for file deliverables only', () => {
         const origin = 'https://example.test';
         const id = '87749962-1368-48cb-a826-e57a5f034fc1';
@@ -80,6 +89,13 @@ describe('specialist group delivery', () => {
             expect(port.group.sendGroupMarkdown.mock.calls.at(-1)![0].attachments).toBeUndefined();
         }
         expect(readAsset).toHaveBeenCalledTimes(1);
+        await deliverSpecialistReceipt(deps, { ...current, status: 'failed', partialResult: true,
+            summary: '已完成进展与产出：阶段一\n中断原因：离线\n续跑建议：继续' }, spec);
+        const [partial, , body] = port.group.sendGroupMarkdown.mock.calls.at(-1)!;
+        expect(partial.attachments).toHaveLength(1);
+        expect(body).toContain('阶段一');
+        expect(body).toContain('离线');
+        expect(body).not.toContain('/saved-files/');
     });
 
     it('retries across restart, rechecks report visibility and retains a delivery fence after success', async () => {

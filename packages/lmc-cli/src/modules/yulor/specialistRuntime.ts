@@ -1,3 +1,4 @@
+import { parseEnvelope } from '@/modules/orchestration/envelope';
 import type { Metadata } from '@/api/types';
 import { hasUnreviewedChildren } from '@/modules/orchestration/board';
 import axios from 'axios';
@@ -436,7 +437,7 @@ const SPECIALIST_REPORT_MAX_SUMMARY_CHARS = 1600;
 const SPECIALIST_REPORT_MAX_ERROR_CHARS = 500;
 
 export interface SpecialistUnreportedTurnGuard {
-    onTurnStarted: () => void;
+    onTurnStarted: (prompt?: string) => void;
     markExplicitReport: () => void;
     markAwaitingApproval: () => void;
     onTurnCompleted: (assistantText: string) => Promise<boolean>;
@@ -523,6 +524,7 @@ export function createSpecialistUnreportedTurnGuard(opts: {
                 {
                     sessionId: opts.sessionId,
                     ...payload,
+                    ...(payload.action === 'fail' ? { automatic: true } : {}),
                 },
                 { headers, timeout: 15_000 },
             );
@@ -538,9 +540,25 @@ export function createSpecialistUnreportedTurnGuard(opts: {
     };
 
     return {
-        onTurnStarted() {
+        onTurnStarted(prompt) {
             cancelRetry();
             pausedForApprovalThisTurn = false;
+            // Only a completed child on this lead's live dispatch board can contribute a checkpoint.
+            if (terminalSettled || !prompt?.trimStart().startsWith('[from your worker ')) return;
+            const report = parseEnvelope(prompt);
+            const hub = opts.metadata?.()?.orchestration;
+            if (hub?.role !== 'hub' || report?.kind !== 'report' || report.status !== 'done' || !report.fields.dispatch) return;
+            const child = hub.board?.find(row => row.id === report.id && row.attempt === report.attempt
+                && row.dispatchId === report.fields.dispatch && (row.state === 'done' || row.state === 'accepted')
+                && hub.workers.some(worker => worker.sessionId === row.counterpart));
+            const token = opts.getAuthToken()?.trim();
+            if (!child || !token) return;
+            const summary = (report.fields.summary || '').split(/\r?\n/)[0].trim().slice(0, 160);
+            const safe = /[\\/{}@]|secret|passw|cookie|token|bearer|key|凭据|密码|密钥|令牌|sk-|ghp_|[\w-]{24,}|\d{7}/i.test(summary) ? '' : summary;
+            void http.post(base + '/v1/lmc/specialists/runs/' + encodeURIComponent(opts.runId) + '/report', {
+                sessionId: opts.sessionId, action: 'progress', note: '子节点已完成' + (safe ? '：' + safe : ''),
+            }, { headers: { Authorization: 'Bearer ' + token }, timeout: 5000 }).catch(() => {});
+
         },
         markExplicitReport() {
             cancelRetry();

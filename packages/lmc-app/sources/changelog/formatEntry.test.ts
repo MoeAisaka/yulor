@@ -68,3 +68,10 @@ describe('changelog/formatEntry', () => {
         expect(formatRepositorySlug('https://github.com/MoeAisaka/yulor/')).toBe('MoeAisaka/yulor');
     });
 });
+
+it('documents manual primary access and ordered, opt-in failover in both Wave 1 entries', () => {
+    const entry = (data: typeof enChangelog) => data.entries.find(row => row.title.includes('2.10.242'))!.markdown;
+    expect(entry(zhChangelog)).toMatch(/主引擎，无需个人集群权限.*显式配置 allowedEngines.*按配置顺序/);
+    expect(entry(enChangelog)).toMatch(/primary engine.*without personal cluster access.*explicit allowedEngines.*order/);
+    expect(JSON.stringify(enChangelog)).not.toMatch(/[\u3400-\u9fff]/);
+});

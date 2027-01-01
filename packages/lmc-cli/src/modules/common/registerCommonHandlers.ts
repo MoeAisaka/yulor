@@ -39,11 +39,26 @@ interface BashRequest {
 }
 
 interface BashResponse {
+    truncated?: boolean;
     success: boolean;
     stdout?: string;
     stderr?: string;
     exitCode?: number;
     error?: string;
+}
+
+// Bound JSON-escaped bytes, not UTF-16 units. Two streams plus encryption
+// and base64 must fit the transport even for control characters.
+export function boundShellOutput(value: string, limit = 512 * 1024): string {
+    const fits = (text: string) => Buffer.byteLength(JSON.stringify(text)) - 2 <= limit;
+    if (value.length <= limit && fits(value)) return value;
+    let low = 0, high = Math.min(limit, value.length);
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (fits(value.slice(0, mid))) low = mid;
+        else high = mid - 1;
+    }
+    return value.slice(0, low).replace(/[\uD800-\uDBFF]$/, '');
 }
 
 interface ReadFileRequest {
@@ -355,7 +370,7 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
     };
 
     // Shell command handler - executes commands in the default shell
-    rpcHandlerManager.registerHandler<BashRequest, BashResponse>('bash', async (data) => {
+    const executeBash = async (data: BashRequest): Promise<BashResponse> => {
         logger.debug('Shell command request:', data.command);
 
         const isSharedIsolated = Boolean(
@@ -450,6 +465,8 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
             // Owner host sessions: keep existing shell behavior untouched.
             const options: ExecOptions = {
                 cwd: data.cwd === '/' ? undefined : data.cwd,
+                // Match the sandbox buffer. The RPC wrapper bounds both streams before encryption.
+                maxBuffer: 10 * 1024 * 1024,
                 timeout: data.timeout || 30000, // Default 30 seconds timeout
                 windowsHide: true, // Prevent cmd.exe popup on Windows for every RPC bash call
             };
@@ -480,7 +497,7 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
             };
 
             // Check if the error was due to timeout
-            if (execError.code === 'ETIMEDOUT' || execError.killed) {
+            if (execError.code === 'ETIMEDOUT' || (execError.killed && execError.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')) {
                 const result = {
                     success: false,
                     stdout: execError.stdout || '',
@@ -502,6 +519,7 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
                 stdout: execError.stdout ? execError.stdout.toString() : '',
                 stderr: execError.stderr ? execError.stderr.toString() : execError.message || 'Command failed',
                 exitCode: typeof execError.code === 'number' ? execError.code : 1,
+                truncated: execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
                 error: execError.message || 'Command failed'
             };
             const isExpectedGitRepoProbe = data.command.trim() === 'git rev-parse --is-inside-work-tree' && result.exitCode === 128;
@@ -511,13 +529,25 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
                 logger.debug('Shell command failed:', {
                     success: false,
                     exitCode: result.exitCode,
-                    error: result.error,
                     stdoutLen: result.stdout.length,
                     stderrLen: result.stderr.length
                 });
             }
             return result;
         }
+    };
+    rpcHandlerManager.registerHandler<BashRequest, BashResponse>('bash', async data => {
+        const result = await executeBash(data);
+        // Never append diagnostic markers to paths, NUL-delimited records or base64.
+        result.truncated ??= false;
+        for (const field of ['stdout', 'stderr', 'error'] as const) {
+            const value = result[field];
+            if (!value) continue;
+            const limit = field === 'error' ? 4096 : field === 'stdout' && result.success ? 512 * 1024 : 64 * 1024;
+            result[field] = boundShellOutput(value, limit);
+            if (result[field] !== value) result.truncated = true;
+        }
+        return result;
     });
 
     // Read file handler - returns base64 encoded content

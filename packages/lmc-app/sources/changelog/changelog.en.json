@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.241 — Inline images and native file attachments in DingTalk",
+  "latestTitle": "Yulor 2.10.242 — Empty turn recovery and specialist retries",
   "entries": [
+    {
+      "title": "Yulor 2.10.242 — Empty turn recovery and specialist retries",
+      "summary": "2027-01-01 · Sessions can request a missing answer once. Interrupted specialist runs retain recorded progress and outputs.",
+      "markdown": "- **Missing answers** All three engines can request a final answer from existing results after an empty turn or a tool call with no conclusion. A second empty answer shows a warning. Pending approvals, child work and terminal reports are respected.\n- **Specialists** Members with dispatch permission can use the specialist’s primary engine for manual runs without personal cluster access. Automatic fallback requires an explicit allowedEngines list from an administrator and follows its order, skipping unavailable or unauthorized engines. Brief outages get up to three retries. Interruption receipts include progress, the reason and steps to resume.\n- **Background work** Three matching tool failures prompt a change of approach. Silent workers and specialists get a probe before the turn is interrupted.\n- **Notifications** Cluster alerts wait 45 seconds for confirmation. Duplicate scheduled failures and session alerts are suppressed while distinct approvals and questions still notify separately.\n- **Agent 1.2.381** Faster initial memory connections and bounded command output help keep large repository refreshes connected."
+    },
     {
       "title": "Yulor 2.10.241 — Inline images and native file attachments in DingTalk",
       "summary": "2027-01-01 · View specialist images and files in DingTalk on mobile data without opening an internal download link.",

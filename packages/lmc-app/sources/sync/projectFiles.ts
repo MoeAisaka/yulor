@@ -35,7 +35,7 @@ export async function getProjectFiles(sessionId: string): Promise<ProjectFilesLi
         timeout: 15000,
     });
 
-    if (!res.success || !res.stdout) {
+    if (!res.success || res.truncated || !res.stdout) {
         return null;
     }
 

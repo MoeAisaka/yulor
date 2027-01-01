@@ -101,13 +101,15 @@ type RemoteOptions = {
     // Dynamic parameters
     nextMessage: () => Promise<{ message: MessageParam['content'], mode: EnhancedMode, goalText?: string, isRoutineTurn?: boolean } | null>,
     prepareGoalMessage?: (input: ClaudeGoalMessage, commands: string[]) => Promise<ClaudeGoalMessage>,
-    onReady: (outcome?: 'completed' | 'failed' | 'reset') => void | Promise<void>,
+    onReady: (outcome?: 'completed' | 'failed' | 'reset') => void | Promise<void | string>,
+    onSteerReady?: (steer: (text: string) => void) => void,
     isAborted: (toolCallId: string) => boolean,
 
     // Callbacks
     onSessionFound: (id: string) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
+    onStreamActivity?: () => void,
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void,
     onSDKMetadata?: (metadata: { tools?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[]; skills?: string[] }) => void,
@@ -248,6 +250,7 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
             : specialistBirth.permissionMode === 'yolo' ? 'bypassPermissions' as const : 'default' as const)
         : mapToClaudeMode(initial.mode.permissionMode);
     const sdkOptions: QueryOptions = {
+        ...(opts.onStreamActivity ? { includePartialMessages: true } : {}),
         cwd: opts.path,
         resume: startFrom ?? undefined,
         mcpServers: claudeIsolation ? { ...claudeIsolation.mcpServers, ...opts.mcpServers } : opts.mcpServers,
@@ -351,6 +354,10 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
         opts.checkMarketplaceDelta, { isRoutineTurn: Boolean(initial.isRoutineTurn) });
     messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: initialContent } });
 
+    const steer = (text: string) => {
+        if (!opts.signal?.aborted) messages.push({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: text } });
+    };
+    opts.onSteerReady?.(steer);
     // Expose query control methods to permission handler
     if (opts.onQueryReady) {
         opts.onQueryReady({
@@ -470,6 +477,11 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
         logger.debug(`[claudeRemote] Starting to iterate over response`);
 
         for await (const message of response) {
+            // A delta is a heartbeat only. Do not log, render or count it twice.
+            if (message.type === 'stream_event') {
+                opts.onStreamActivity?.();
+                continue;
+            }
             logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
 
             if (message.type === 'result' && (message.is_error || message.subtype?.startsWith('error_'))) {
@@ -547,7 +559,6 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
 
             // Handle result messages
             if (message.type === 'result') {
-                updateThinking(false);
                 logger.debug('[claudeRemote] Result received');
 
                 // Fire-and-forget: unavailable for API key / Bedrock / Vertex
@@ -569,7 +580,12 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
                     message.is_error ||
                     (typeof message.subtype === 'string' && message.subtype.startsWith('error_')),
                 );
-                await opts.onReady(resultFailed ? 'failed' : (wasCompact ? 'reset' : 'completed'));
+                const continuation = await opts.onReady(resultFailed ? 'failed' : (wasCompact ? 'reset' : 'completed'));
+                if (continuation && !opts.signal?.aborted) {
+                    steer(continuation);
+                    continue;
+                }
+                updateThinking(false);
 
                 // Wait for next user message without blocking the message loop.
                 // Background task messages (task_started, task_progress, task_notification)

@@ -1,4 +1,4 @@
-import { executionDigest } from './leadPolicy';
+import { dispatchEngines, executionDigest } from './leadPolicy';
 import { retainKnowledgeAfterEdit, subscriptionSchema, type Subscription } from './knowledge';
 import { applyRoomCommand, MAX_ROOMS, roomsSchema, type Room } from '../collabRoom/protocol';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -246,6 +246,48 @@ export function scrubSpecialistText(raw: unknown, maxChars: number, allowNewline
     return chars.length <= maxChars ? cleaned : `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`;
 }
 
+// Keep diagnostic text and project paths. Redact the value, not everything
+// after a word like "token" in a review or a compiler message.
+function redactCredentials(text: string): string {
+    return text
+        // Remove the whole field before flattening lines. Schemes and cookie lists contain spaces.
+        .replace(/((?:authorization|(?:set-)?cookie)["']?)[ \t]*[:=：][^\r\n]*/gi, '$1 [已脱敏]')
+        .replace(/\b(?:sk-|ghp_)[\w-]{6,}|\bBearer\s+[\w.~+/=-]+/gi, '[已脱敏]')
+        .replace(/((?:password|secret|token|api[_ -]?key|密码|密钥|令牌)["']?\s*[:=：]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;，；]+)/gi, '$1[已脱敏]');
+}
+
+export function safeProgress(raw: unknown, limit = 240): string {
+    const text = scrubSpecialistText(redactCredentials(scrubSpecialistText(raw, 2000, true)), 2000);
+    if (/^(?:\{|\[\s*[\{"]|Traceback )|\x60{3}|\[(?:debug|trace|info)\]|\b(?:stdout|stderr|stack trace)\s*:/i.test(text)) return '[已省略内部日志]';
+    return text
+        .replace(/(?:https?:\/\/|[a-z]:[\\/]|\/(?:Users|Volumes|home|tmp|var|private|root)\/)\S+/gi, '[链接或路径]')
+        .replace(/[\w.+-]+@[\w.-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[已脱敏]')
+        .slice(0, limit);
+}
+
+function trail(items: unknown[]): string[] {
+    const newest = items.map(item => safeProgress(item)).filter(Boolean).reverse();
+    return [...new Set(newest)].slice(0, 8).reverse();
+}
+
+function recordProgress(run: SpecialistRun, note: string) {
+    run.progressNote = safeProgress(note, 500);
+    run.progressTrail = trail([...(run.progressTrail ?? []), run.progressNote]);
+}
+
+function salvage(run: SpecialistRun) {
+    if (!run.progressTrail?.length && run.progressNote) recordProgress(run, run.progressNote);
+    if (run.summary && !run.partialResult) recordProgress(run, run.summary);
+    const notes = run.progressTrail?.slice(-3) ?? [];
+    const files = run.deliverables.filter(d => d.kind === 'file').slice(0, 4).map(d => safeProgress(d.label, 40));
+    const output = [...notes, ...files].join('；') || '暂无已确认的进展或产出';
+    run.error = safeProgress(run.error, 500) || '执行中断';
+    run.summary = ['已完成进展与产出：' + output, '中断原因：' + run.error,
+        '续跑建议：核对已有成果，从中断处继续，避免重复执行。原运行单号：' + run.id].join('\n');
+    run.partialResult = true;
+    delete run.retryAt;
+}
+
 function dedupIds(raw: unknown, re: RegExp, max: number): string[] {
     if (!Array.isArray(raw)) return [];
     const out: string[] = [];
@@ -309,6 +351,7 @@ function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
         },
         execution: {
             ...s.execution,
+            ...(s.execution.allowedEngines ? { allowedEngines: [...s.execution.allowedEngines] } : {}),
             allowedMarketplaceItemIds: [...s.execution.allowedMarketplaceItemIds],
         },
         triggers: {
@@ -324,6 +367,7 @@ function cloneSpecialist(s: DigitalSpecialist): DigitalSpecialist {
 function cloneRun(r: SpecialistRun): SpecialistRun {
     return {
         ...r,
+        ...(r.progressTrail ? { progressTrail: [...r.progressTrail] } : {}),
         ...(r.dingtalkGroupReplyTarget ? { dingtalkGroupReplyTarget: { ...r.dingtalkGroupReplyTarget } } : {}),
         ...(r.executionSnapshot
             ? {
@@ -471,6 +515,7 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
             machineId: execObj.machineId.trim().slice(0, 191),
             directory: execObj.directory.trim().slice(0, 500),
             agent,
+            ...(Array.isArray(execObj.allowedEngines) ? { allowedEngines: [...new Set(execObj.allowedEngines.filter((a): a is SpecialistAgent => SPECIALIST_AGENTS.includes(a)))] } : {}),
             ...(typeof execObj.model === 'string' && execObj.model.trim() ? { model: execObj.model.trim().slice(0, 120) } : {}),
             ...(effort ? { effort } : {}),
             useWorktree: execObj.useWorktree === true,
@@ -526,6 +571,8 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
         ? {
             ...(!target.data && rawSnap.inheritMember === true ? { inheritMember: true as const } : {}),
             ...(rawSnap.groupPublicAtDispatch === true ? { groupPublicAtDispatch: true as const } : {}),
+            ...(typeof rawSnap.dispatchedAgent === 'string' && VALID_AGENTS.has(rawSnap.dispatchedAgent)
+                ? { dispatchedAgent: rawSnap.dispatchedAgent as SpecialistAgent } : {}),
             machineId: rawSnap.machineId.trim().slice(0, 191),
             ...((obj.triggeredByAccountId === null || (typeof obj.triggeredByAccountId === 'string' && SAFE_ACCOUNT_ID_RE.test(obj.triggeredByAccountId)))
                 && typeof rawSnap.memoryOwnerId === 'string' && SAFE_ACCOUNT_ID_RE.test(rawSnap.memoryOwnerId)
@@ -574,6 +621,11 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
         machineId: typeof obj.machineId === 'string' ? obj.machineId.trim().slice(0, 191) : '',
         ...(executionSnapshot ? { executionSnapshot } : {}),
         sessionId: typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim().slice(0, 191) : null,
+        ...(Array.isArray(obj.progressTrail) ? { progressTrail: trail(obj.progressTrail.slice(-8)) } : {}),
+        ...(obj.partialResult === true && status === 'failed' ? { partialResult: true } : {}),
+        ...(typeof obj.retryCount === 'number' && Number.isInteger(obj.retryCount) && obj.retryCount > 0
+            ? { retryCount: Math.min(obj.retryCount, 3) } : {}),
+        ...(status === 'queued' && typeof obj.retryAt === 'number' && Number.isSafeInteger(obj.retryAt) ? { retryAt: obj.retryAt } : {}),
         progressNote: typeof obj.progressNote === 'string' && obj.progressNote.trim() ? scrubSpecialistText(obj.progressNote, 500, true) : null,
         summary: typeof obj.summary === 'string' && obj.summary.trim() ? scrubSpecialistText(obj.summary, 1600, true) : null,
         error: typeof obj.error === 'string' && obj.error.trim() ? scrubSpecialistText(obj.error, 500, true) : null,
@@ -1161,6 +1213,7 @@ export const specialistStore = {
                 machineId: input.execution.machineId.trim(),
                 directory: input.execution.directory.trim(),
                 agent: input.execution.agent,
+                ...(input.execution.allowedEngines ? { allowedEngines: [...input.execution.allowedEngines] } : {}),
                 ...(input.execution.model?.trim() ? { model: input.execution.model.trim() } : {}),
                 ...(input.execution.effort ? { effort: input.execution.effort } : {}),
                 useWorktree: input.execution.useWorktree,
@@ -1275,6 +1328,7 @@ export const specialistStore = {
                 machineId: patch.execution.machineId?.trim() || cur.execution.machineId,
                 directory: patch.execution.directory?.trim() || cur.execution.directory,
                 agent: patch.execution.agent ?? cur.execution.agent,
+                allowedEngines: patch.execution.allowedEngines ?? cur.execution.allowedEngines,
                 ...(patch.execution.model !== undefined
                     ? (patch.execution.model && patch.execution.model.trim() ? { model: patch.execution.model.trim() } : {})
                     : (cur.execution.model ? { model: cur.execution.model } : {})),
@@ -1462,8 +1516,8 @@ export const specialistStore = {
             || run.status !== 'running' || run.pendingApproval || run.updatedAt !== candidate.updatedAt
             || nowMs - run.updatedAt < STALE_OFFLINE_SESSION_RUN_MS) return null;
         run.status = 'failed';
-        run.progressNote = null;
         run.error = '专员会话已离线且超过 5 分钟未回传进度，任务已自动关闭';
+        salvage(run);
         run.updatedAt = nowMs;
         run.completedAt = nowMs;
         state.updatedAt = nowMs;
@@ -1475,17 +1529,17 @@ export const specialistStore = {
         const state = cloneFileState(readFileState(true));
         const reaped: SpecialistRun[] = [];
         for (const r of state.runs) {
-            if (r.status === 'queued' && nowMs - r.createdAt >= STALE_QUEUED_RUN_MS) {
+            if (r.status === 'queued' && nowMs - (r.retryCount ? r.updatedAt : r.createdAt) >= STALE_QUEUED_RUN_MS) {
                 r.status = 'failed';
-                r.progressNote = null;
                 r.error = '派发超时或服务端重启中断，已自动释放队列';
+                salvage(r);
                 r.updatedAt = nowMs;
                 r.completedAt = nowMs;
                 reaped.push(cloneRun(r));
             } else if (r.status === 'running' && nowMs - r.updatedAt >= STALE_RUNNING_RUN_MS) {
                 r.status = 'failed';
-                r.progressNote = null;
                 r.error = '执行超过 2 小时未回传结单，已自动超时关闭';
+                salvage(r);
                 r.updatedAt = nowMs;
                 r.completedAt = nowMs;
                 reaped.push(cloneRun(r));
@@ -1716,6 +1770,7 @@ export const specialistStore = {
             || prior.triggerKind !== 'manual' || run.triggerKind !== 'manual'
             || prior.dingtalkGroupReplyTarget || run.dingtalkGroupReplyTarget
             || !prior.executionSnapshot?.inheritMember || !run.executionSnapshot?.inheritMember
+            || (prior.executionSnapshot.dispatchedAgent && prior.executionSnapshot.dispatchedAgent !== spec.execution.agent)
             || !run.triggeredByAccountId || prior.triggeredByAccountId !== run.triggeredByAccountId
             || !prior.executionSnapshot.executionDigest || prior.executionSnapshot.executionDigest !== run.executionSnapshot.executionDigest
             || run.executionSnapshot.executionDigest !== executionDigest(spec)
@@ -1723,6 +1778,35 @@ export const specialistStore = {
             || state.runs.some(r => r.sessionId === prior.sessionId && ACTIVE_STATUSES.has(r.status))) return null;
         run.sessionId = prior.sessionId;
         run.updatedAt = state.updatedAt = nowMs;
+        writeFileState(state);
+        return cloneRun(run);
+    },
+
+    // Claim due retries synchronously before the first await. Only unbound,
+    // still-queued orders may launch or change engines.
+    updateQueued(runId: string, action: { engine: SpecialistAgent } | { retry: true } | { claim: true }, nowMs: number) {
+        const state = cloneFileState(readFileState(true));
+        const run = state.runs.find(r => r.id === runId);
+        if (!run || run.status !== 'queued' || run.sessionId || !run.executionSnapshot) return null;
+        if ('claim' in action) {
+            if (!run.retryAt || run.retryAt > nowMs) return null;
+            delete run.retryAt;
+        } else if ('retry' in action) {
+            const count = run.retryCount ?? 0;
+            const delay = [15, 30, 60][count];
+            if (!delay || run.retryAt) return null;
+            run.retryCount = count + 1;
+            run.retryAt = nowMs + delay * 1000;
+            recordProgress(run, '宿主机暂不可达，' + delay + ' 秒后重试（' + run.retryCount + '/3）');
+        } else {
+            const spec = state.specialists.find(s => s.id === run.specialistId);
+            if (!spec?.enabled || executionDigest(spec) !== run.executionSnapshot.executionDigest
+                || !dispatchEngines(spec.execution).includes(action.engine)) return null;
+            const previous = run.executionSnapshot.dispatchedAgent ?? spec.execution.agent;
+            if (previous !== action.engine) recordProgress(run, previous + ' 暂不可用，转至 ' + action.engine);
+            run.executionSnapshot.dispatchedAgent = action.engine;
+        }
+        state.updatedAt = run.updatedAt = nowMs;
         writeFileState(state);
         return cloneRun(run);
     },
@@ -1743,7 +1827,7 @@ export const specialistStore = {
     clearPreboundRunSession(runId: string, expectedSessionId: string, nowMs = Date.now()): void {
         const state = cloneFileState(readFileState(true));
         const run = state.runs.find((r) => r.id === runId);
-        if (!run || run.sessionId !== expectedSessionId) return;
+        if (!run || run.status !== 'queued' || run.sessionId !== expectedSessionId) return;
         run.sessionId = null;
         run.updatedAt = nowMs;
         state.updatedAt = nowMs;
@@ -1774,7 +1858,7 @@ export const specialistStore = {
         run.sessionId = null;
         run.status = 'failed';
         run.error = scrubSpecialistText(errorMessage, 500, false) || '派发到执行宿主机失败';
-        run.progressNote = null;
+        salvage(run);
         run.updatedAt = nowMs;
         run.completedAt = nowMs;
         state.updatedAt = nowMs;
@@ -1786,6 +1870,7 @@ export const specialistStore = {
         runId: string;
         sessionId: string;
         action: 'progress' | 'complete' | 'fail' | 'escalate';
+        automatic?: boolean;
         note?: string;
         summary?: string;
         error?: string;
@@ -1823,7 +1908,7 @@ export const specialistStore = {
             const note = scrubSpecialistText(input.note, 500, true);
             if (!note) throw new AccessError(400, 'progress_note_required', '回传进度时请提供简明进展说明');
             run.status = 'running';
-            run.progressNote = note;
+            recordProgress(run, note);
         } else if (input.action === 'complete') {
             const summary = scrubSpecialistText(input.summary, 1600, true);
             if (!summary) throw new AccessError(400, 'summary_required', '完成结单时请提供结论摘要');
@@ -1833,12 +1918,14 @@ export const specialistStore = {
             run.error = null;
             run.completedAt = nowMs;
         } else if (input.action === 'fail') {
-            const errText = scrubSpecialistText(input.error || input.summary, 500, true);
-            if (!errText) throw new AccessError(400, 'error_required', '上报失败时请说明阻塞或失败原因');
+            const summary = redactCredentials(scrubSpecialistText(input.summary, 1600, true));
+            const error = redactCredentials(scrubSpecialistText(input.error, 500, true));
+            if (!error && !summary) throw new AccessError(400, 'error_required', '上报失败时请说明阻塞或失败原因');
             run.status = 'failed';
-            run.error = errText;
-            if (input.summary) run.summary = scrubSpecialistText(input.summary, 1600, true);
-            run.progressNote = null;
+            run.error = error || null;
+            if (summary) run.summary = summary;
+            if (input.automatic && !summary) salvage(run);
+            else if (run.deliverables.some(item => item.kind === 'file')) run.partialResult = true;
             run.completedAt = nowMs;
         } else if (input.action === 'escalate') {
             const reason = scrubSpecialistText(input.reason, 400, true);

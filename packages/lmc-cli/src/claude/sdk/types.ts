@@ -28,6 +28,7 @@ export type CanCallToolOptions = Parameters<CanUseTool>[2]
  * used throughout the codebase. The query() wrapper handles the translation.
  */
 export interface QueryOptions {
+    includePartialMessages?: boolean
     abort?: AbortSignal
     allowedTools?: string[]
     appendSystemPrompt?: string

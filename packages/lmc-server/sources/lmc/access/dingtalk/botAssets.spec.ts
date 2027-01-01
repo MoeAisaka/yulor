@@ -129,3 +129,21 @@ it('keeps all six DM links even though only four readers are created, and marks 
     expect(long.text).toContain('内容较长，已截断');
     expect(long.text.length).toBeLessThanOrEqual(4000);
 });
+
+it('scopes partial files to the exact failed wake and declared deliverable, even when mentioned in the answer', async () => {
+    const failed: SpecialistRun = { ...run, status: 'failed', partialResult: true };
+    const keys = new Set(['specialist-receipt:r1:failed:-']);
+    const sources = completedDmSources('caller', 'dm', [failed], () => spec, 300, keys);
+    expect(completedDmSources('caller', 'dm', [failed], () => spec, 300)).toEqual([]);
+    expect(completedDmSources('caller', 'dm', [failed], () => spec, 300, new Set(['specialist-receipt:r2:failed:-']))).toEqual([]);
+    expect(completedDmSources('other', 'dm', [failed], () => spec, 300, keys)).toEqual([]);
+    expect(completedDmSources('caller', 'different', [failed], () => spec, 300, keys)).toEqual([]);
+    h.find.mockResolvedValue(null);
+    const receipt = consoleDmReceipt('/saved-files/' + input.id + ' /saved-files/' + input.id.slice(0, -1) + '2',
+        'https://example.test', 'caller', 'dm', sources, keys);
+    expect(receipt.attachments).toHaveLength(2);
+    await receipt.attachments[0]();
+    expect(h.find.mock.calls.at(-1)![0].where.OR).toContainEqual({ accountId: 'service', runtimeSessionId: 'worker', createdAt: { gte: new Date(100) } });
+    await receipt.attachments[1]();
+    expect(h.find.mock.calls.at(-1)![0].where.accountId).toBe('caller');
+});

@@ -108,7 +108,7 @@ const auth = (t: string) => ({ authorization: `Bearer ${t}` });
 
 function alertFixture(send: (id: string, text: string) => Promise<boolean>) {
     const breakers = createClusterBreakerRegistry(() => Date.now());
-    const health = createClusterHealthAlerts(async () => ['admin', 'muted'], send, undefined, breakers);
+    const health = createClusterHealthAlerts(async () => ['admin', 'muted'], send, undefined, breakers, 1000);
     const signal = (event: ClusterHealthSignal) => {
         const entry = breakers.record(event);
         health({
@@ -181,9 +181,14 @@ describe('cluster routes fail-closed', () => {
         try {
             const send = vi.fn().mockResolvedValue(true);
             const name = vi.fn().mockResolvedValueOnce('East 2').mockResolvedValueOnce('198.51.100.1').mockRejectedValueOnce(new Error());
-            const health = createClusterHealthAlerts(async () => ['admin'], send, name);
+            const breakers = createClusterBreakerRegistry(() => Date.now());
+            const health = createClusterHealthAlerts(async () => ['admin'], send, name, breakers);
             for (const machineId of ['first', 'second', 'third']) {
-                for (const recovered of [false, true]) health({ machineId, key: machineId, recovered });
+                breakers.record({ machineId, engine: 'agy', kind: 'egress_unreachable' });
+                health({ machineId, key: machineId, recovered: false });
+                await vi.advanceTimersByTimeAsync(45_000);
+                breakers.record({ machineId, engine: 'agy', kind: 'recovered' });
+                health({ machineId, key: machineId, recovered: true });
                 await vi.advanceTimersByTimeAsync(0);
             }
             expect(name).toHaveBeenCalledTimes(3);
@@ -226,6 +231,7 @@ describe('cluster routes fail-closed', () => {
             await vi.advanceTimersByTimeAsync(30 * 60_000);
             expect(send).toHaveBeenLastCalledWith('admin', 'B（agy）已恢复。');
             signal('A', 'agy');
+            await vi.advanceTimersByTimeAsync(1000);
             signal('A', 'agy', true);
             await vi.advanceTimersByTimeAsync(0);
             expect(send).toHaveBeenCalledTimes(9);
@@ -280,7 +286,7 @@ describe('cluster routes fail-closed', () => {
         const a = Fastify();
         mocks.tokens.set('member-device', { userId: 'member', kind: 'device' });
         const send = vi.fn().mockResolvedValue(true);
-        registerClusterRoutes(a, { enabled: () => true, origin: ORIGIN, onHealth: createClusterHealthAlerts(async () => ['admin'], send) });
+        registerClusterRoutes(a, { enabled: () => true, origin: ORIGIN, onHealth: createClusterHealthAlerts(async () => ['admin'], send, undefined, clusterBreakers, 1000) });
         await a.ready();
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         try {
@@ -345,7 +351,7 @@ describe('cluster routes fail-closed', () => {
         try {
             const event = { machineId: 'A', key: 'pool:agy:p1', recovered: false, until: Date.now() + 90_000 };
             onHealth(event);
-            expect(timers.mock.calls.map(([, ms]) => ms).sort((a, b) => Number(a) - Number(b))).toEqual([1000, 90_000]);
+            expect(timers.mock.calls.map(([, ms]) => ms).sort((a, b) => Number(a) - Number(b))).toEqual([45_000, 90_000]);
             for (const timer of timers.mock.results) expect(timer.type === 'return' && !timer.value.hasRef()).toBe(true);
             await a.close();
             onHealth(event);
@@ -1114,4 +1120,44 @@ describe('compute pools v3 HTTP routes: slot binding, multi-pool overview & co_a
         expect(second.statusCode).toBe(200);
         expect(second.json().machineId).toBe('node1');
     });
+});
+
+it('silently forgets faults that clear before the default 45s confirmation window', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValue(true);
+    const breakers = createClusterBreakerRegistry(() => Date.now());
+    const health = createClusterHealthAlerts(async () => ['admin'], send, undefined, breakers);
+    try {
+        const event = { machineId: 'A', key: 'engine:A:agy', recovered: false };
+        const trip = () => breakers.record({ machineId: 'A', engine: 'agy', kind: 'egress_unreachable' });
+        trip();
+        health(event);
+        await vi.advanceTimersByTimeAsync(44_999);
+        breakers.record({ machineId: 'A', engine: 'agy', kind: 'recovered' });
+        health({ ...event, recovered: true });
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(send).not.toHaveBeenCalled();
+        trip();
+        health(event);
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(send).toHaveBeenCalledTimes(1);
+    } finally { health.close(); vi.useRealTimers(); }
+});
+
+it('rechecks a breaker cleared by a newer snapshot without a recovery signal or reconcile', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValue(true);
+    const breakers = createClusterBreakerRegistry(() => Date.now());
+    const health = createClusterHealthAlerts(async () => ['admin'], send, undefined, breakers);
+    try {
+        const key = 'engine:A:agy';
+        breakers.record({ machineId: 'A', engine: 'agy', kind: 'egress_unreachable' });
+        health({ machineId: 'A', key, recovered: false });
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(breakers.clearIfOlderThan(key, Date.now(), ['egress_unreachable'])).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        health.reconcile();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(send).not.toHaveBeenCalled();
+    } finally { health.close(); vi.useRealTimers(); }
 });

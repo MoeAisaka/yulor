@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.241` · `Agent 1.2.380`** — In Direktnachrichten und Gruppenchats zeigt DingTalk Bilder direkt in der Antwort an und liefert Dateien als Anhänge. Jede asynchrone Antwort kann bis zu vier Anhänge enthalten.
+> **`v2.10.242` · `Agent 1.2.381`** — Endet eine Runde ohne Antwort, kann Yulor einmal um eine Zusammenfassung der Ergebnisse bitten. Bei kurzen Ausfällen können Spezialisten es erneut versuchen. Doppelte Hinweise werden unterdrückt.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -457,6 +457,11 @@ export class AgyBackend implements AgentBackend {
     return { sessionId: this.cwd };
   }
 
+  private normalEnd = false;
+  abnormalStopReason?: string;
+  get endedNormally() { return this.normalEnd && !this.cancelled; }
+  probeActiveTurn() { this.acpSession?.probeActiveTurn(); }
+
   async sendPrompt(sessionId: SessionId, prompt: string, groupFiles?: GroupTurnFiles): Promise<void> {
     const prev = this.promptChain;
     const mustWaitForPrior = this.activePrompts > 0 || this.retiringPrintPromises.size > 0;
@@ -494,6 +499,8 @@ export class AgyBackend implements AgentBackend {
     this.turnStartedAt = undefined;
 
     this.cancelled = false;
+    this.normalEnd = false;
+    this.abnormalStopReason = undefined;
     this.acpSession?.clearPendingCancel();
     this.emit({ type: 'status', status: 'running' });
 
@@ -584,6 +591,9 @@ export class AgyBackend implements AgentBackend {
           currentPrompt = AGY_BG_WAKEUP_RETRY_PROMPT;
           continue;
         }
+        this.normalEnd = outcome.finishedReason === 'end_turn'
+          || (this.transport === 'print' && (!outcome.finishedReason || outcome.finishedReason === 'stop'));
+        if (!this.normalEnd && !this.cancelled) this.abnormalStopReason = outcome.finishedReason ?? 'unknown';
         this.emit({ type: 'status', status: 'idle' });
         return;
       }

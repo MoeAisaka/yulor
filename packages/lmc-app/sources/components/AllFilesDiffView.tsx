@@ -21,6 +21,7 @@ import {
 import { countPatchStats } from '@/components/diff/engine/stats';
 import { buildGitDiffCommand, buildGitShowBase64Command, FULL_FILE_CONTEXT } from '@/utils/gitDiffCommand';
 import { imageDataUri, isImagePath } from '@/utils/imageFiles';
+import { completeDiffOutput } from './completeDiffOutput';
 import { sessionBash, sessionReadFile } from '@/sync/ops';
 import { sync } from '@/sync/sync';
 import { showToast } from '@/components/lmc/Toast';
@@ -272,7 +273,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                                         command: buildGitShowBase64Command(gitDiffPath),
                                         cwd: sessionPath,
                                         timeout: 8000,
-                                    }).then((r) => (r.success ? r.stdout ?? null : null)).catch(() => null),
+                                    }).catch(() => null).then(completeDiffOutput),
                                 file.status === 'deleted'
                                     ? Promise.resolve(null)
                                     : sessionReadFile(sessionId, resolved.absolutePath)
@@ -323,7 +324,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
                         if (!res.success) {
                             return { file, content: null, error: res.error || 'Failed to fetch diff' };
                         }
-                        return { file, content: { kind: 'patch', patch: res.stdout ?? '' }, error: null };
+                        return { file, content: { kind: 'patch', patch: completeDiffOutput(res) ?? '' }, error: null };
                     } catch (err) {
                         return { file, content: null, error: err instanceof Error ? err.message : 'Failed to fetch diff' };
                     }

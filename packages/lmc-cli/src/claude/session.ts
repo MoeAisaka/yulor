@@ -9,6 +9,9 @@ import type { ClaudeGoalMessage } from './claudeAutomaticGoal';
 import type { DynamicSessionMissionController, LiveMissionRuntime } from '@/modules/missions/liveMissionRuntime';
 
 export class Session {
+    reliability?: import('@/modules/common/turnReliability').TurnReliability;
+    reliabilityWaiting?: () => boolean;
+    steerReliability?: (text: string) => void;
     onMcpStartupReady?: (mcpServers: { name: string; status: string }[]) => void;
     readonly path: string;
     readonly logPath: string;

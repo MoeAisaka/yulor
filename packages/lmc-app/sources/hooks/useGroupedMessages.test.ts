@@ -799,3 +799,17 @@ describe('one thinking card per turn', () => {
         expect(items.map((item) => item.id)).toEqual(['answer', 'prompt']);
     });
 });
+
+it('requires visible prose after the final tool before showing delivery', () => {
+    const answer = (text: string, createdAt: number): Message => ({ kind: 'agent-text', id: 'answer', localId: null, createdAt, text });
+    const hasAnswer = (messages: Message[]) => {
+        const group = groupMessagesForDisplay(messages, true, { timelineCurrentTurn: true }).find(m => m.type === 'agent-work-group');
+        expect(group).toBeDefined();
+        return group?.type === 'agent-work-group' && group.hasFinalAnswer;
+    };
+    const tools = [toolMessage('second', 4), toolMessage('first', 1)];
+    expect(hasAnswer(tools)).toBe(false);
+    expect(hasAnswer([answer('\n', 6), ...tools])).toBe(false);
+    expect(hasAnswer([tools[0], answer('still working', 3), tools[1]])).toBe(false);
+    expect(hasAnswer([answer('final answer', 6), ...tools])).toBe(true);
+});

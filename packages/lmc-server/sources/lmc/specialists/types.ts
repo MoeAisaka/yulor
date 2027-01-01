@@ -168,6 +168,8 @@ export interface SpecialistExecutionConfig {
     machineId: string;
     directory: string;
     agent: SpecialistAgent;
+    /** Ordered opt-in fallbacks. Empty or omitted means primary only. */
+    allowedEngines?: SpecialistAgent[];
     model?: string;
     effort?: SpecialistEffort;
     useWorktree: boolean;
@@ -248,6 +250,7 @@ export interface SpecialistApprovalRecord {
 }
 
 export interface SpecialistRunExecutionSnapshot {
+    dispatchedAgent?: SpecialistAgent;
     executionDigest?: string;
     /** Set only by the server for a direct human dispatch, never restored from request metadata. */
     inheritMember?: true;
@@ -298,6 +301,10 @@ export interface SpecialistRun {
     machineId: string;
     executionSnapshot?: SpecialistRunExecutionSnapshot;
     sessionId: string | null;
+    progressTrail?: string[];
+    partialResult?: boolean;
+    retryCount?: number;
+    retryAt?: number;
     progressNote: string | null;
     summary: string | null;
     error: string | null;
@@ -379,6 +386,7 @@ export interface ClientDigitalSpecialist {
         machineName: string;
         directory: string;
         agent: SpecialistAgent;
+        allowedEngines?: SpecialistAgent[];
         model?: string;
         effort?: SpecialistEffort;
         useWorktree: boolean;
@@ -484,6 +492,7 @@ export const SpecialistExecutionInputSchema = z.object({
     machineId: z.string().trim().regex(SAFE_MACHINE_ID_RE),
     directory: z.string().trim().min(1).max(500),
     agent: z.enum(SPECIALIST_AGENTS).default('agy'),
+    allowedEngines: z.array(z.enum(SPECIALIST_AGENTS)).max(3).optional(),
     model: z.string().trim().max(120).nullable().optional(),
     effort: z.enum(SPECIALIST_EFFORTS).nullable().optional(),
     useWorktree: z.boolean().default(false),
@@ -620,6 +629,7 @@ export const SpecialistDispatchInputSchema = z.object({
 export const SpecialistRunReportInputSchema = z.object({
     sessionId: z.string().trim().min(1).max(191),
     action: z.enum(['progress', 'complete', 'fail', 'escalate']),
+    automatic: z.boolean().optional(),
     note: z.string().trim().max(500).optional(),
     summary: z.string().trim().max(1600).optional(),
     error: z.string().trim().max(500).optional(),

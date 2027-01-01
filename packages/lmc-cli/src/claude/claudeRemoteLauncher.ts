@@ -1,3 +1,4 @@
+import { RESCUE, EMPTY_FAILURE } from '@/modules/common/turnReliability';
 import { claudeTurnFailure, isQuotaFailure } from '@/modules/orchestration/quota';
 import { claudeTurnTotal, claudeTurnUsage } from '@/modules/orchestration/meter';
 import { engineCapabilities } from '@/runtime/managedRuntime';
@@ -447,10 +448,15 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let lastTurnHadFailure = false;
 
     function onMessage(message: SDKMessage) {
+        session.reliability?.claudeMessage(message);
         const failure = claudeTurnFailure(message);
         if (failure) {
             lastTurnHadFailure = true;
-            session.onTurnFailure?.(failure);
+            // A terminal stop with no answer is settled once at onReady. An
+            // earlier nonfatal report would close the worker board as blocked.
+            if (!session.reliability?.emptyProviderStop || isQuotaFailure(failure) || isEngineAuthError(failure)) {
+                session.onTurnFailure?.(failure);
+            }
         }
         const usage = claudeTurnUsage(message);
         if (usage) session.onTurnUsage?.(usage);
@@ -482,7 +488,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         textParts.push((c as any).text);
                     }
                 }
-                if (textParts.length > 0) {
+                if (!umessage.parent_tool_use_id && textParts.length > 0) {
                     lastAssistantText = textParts.join('\n').slice(-8000);
                 }
             }
@@ -512,6 +518,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             if (umessage.message.content && Array.isArray(umessage.message.content)) {
                 for (let c of umessage.message.content) {
                     if (c.type === 'tool_result' && c.tool_use_id) {
+                        if (!message.parent_tool_use_id) lastAssistantText = '';
                         ongoingToolCalls.delete(c.tool_use_id);
                         nativeSchedules.observeToolResult(
                             c.tool_use_id,
@@ -660,6 +667,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             previousSessionId = session.sessionId;
             const controller = new AbortController();
             abortController = controller;
+            session.reliabilityWaiting = () => controller.signal.aborted || !!exitReason || !!pending || permissionHandler.hasPendingRequests() || backgroundTasks.size > 0 || nativeSchedules.hasActiveSchedules();
             abortFuture = new Future<void>();
             let modeHash: string | null = null;
             let mode: EnhancedMode | null = null;
@@ -861,6 +869,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: session.claudeArgs,
                     onMessage,
+                    onStreamActivity: session.reliability?.monitoring ? () => session.reliability?.alive() : undefined,
                     onCompletionEvent: (message: string) => {
                         logger.debug(`[remote]: Completion event: ${message}`);
                         session.client.sendSessionEvent({ type: 'message', message });
@@ -869,14 +878,26 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug('[remote]: Session reset');
                         session.clearSessionId();
                     },
+                    onSteerReady: steer => { session.steerReliability = steer; },
                     onReady: async (outcome = 'completed') => {
                         consecutiveLaunchErrors = 0;
-                        const turnClean = outcome === 'completed' && !lastTurnHadFailure;
+                        let turnClean = outcome === 'completed' && !lastTurnHadFailure && !controller.signal.aborted;
                         lastTurnHadFailure = false;
-                        session.client.closeClaudeSessionTurn('completed');
+                        if (controller.signal.aborted || outcome === 'reset') session.reliability?.stop();
+                        const decision = session.reliability?.end(turnClean, !turnClean ? 'provider_error' : undefined);
                         const finalReply = lastAssistantText;
                         lastAssistantText = '';
-                        session.onTurnCompleted?.(finalReply);
+                        if (decision === 'retry') return RESCUE;
+                        if (decision === 'failed') {
+                            turnClean = false;
+                            if (!session.reliability?.timedOut) {
+                                const reason = session.reliability?.failureReason ?? EMPTY_FAILURE;
+                                session.client.sendSessionEvent({ type: 'message', message: reason });
+                                await session.onTurnFailure?.(reason, true);
+                            }
+                        }
+                        session.client.closeClaudeSessionTurn(decision === 'failed' || outcome === 'failed' ? 'failed' : 'completed');
+                        if (turnClean) session.onTurnCompleted?.(finalReply);
                         safeIdle = true;
                         attention.settleAll();
                         // The turn is over, so any task the engine did not mark
@@ -884,16 +905,14 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         // terminal message never arrived.
                         releaseForegroundTasks(backgroundTasks);
                         await refresh.drain();
-                        if (!pending && session.queue.size() === 0) {
-                            if (turnClean) {
-                                doneNotifier.schedule({
-                                    data: {
-                                        sessionId: session.client.sessionId,
-                                        type: 'ready',
-                                        provider: 'claude',
-                                    },
-                                });
-                            }
+                        if (turnClean && !pending && session.queue.size() === 0) {
+                            doneNotifier.schedule({
+                                data: {
+                                    sessionId: session.client.sessionId,
+                                    type: 'ready',
+                                    provider: 'claude',
+                                },
+                            });
                             session.api.push().sendSessionNotification({
                                 kind: 'done',
                                 metadata: session.client.getMetadata(),
@@ -904,6 +923,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 }
                             });
                         }
+                        return undefined;
                     },
                     signal: abortController.signal,
                 });
@@ -920,7 +940,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 
                 if (!exitReason && abortController.signal.aborted) {
                     session.client.closeClaudeSessionTurn('cancelled');
-                    session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                    if (!session.reliability?.timedOut) session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                 }
             } catch (e) {
                 logger.debug('[remote]: launch error', e);
@@ -938,7 +958,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 if (!exitReason && abortController?.signal.aborted) {
                     consecutiveLaunchErrors = 0;
                     session.client.closeClaudeSessionTurn('cancelled');
-                    session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                    if (!session.reliability?.timedOut) session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                     continue;
                 }
                 if (exitReason) continue;
@@ -1016,6 +1036,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 logger.debug('[remote]: message queue flushed');
 
                 // Reset abort controller and future
+                session.reliability?.stop();
+                session.steerReliability = session.reliabilityWaiting = undefined;
                 abortController = null;
                 abortFuture?.resolve(undefined);
                 abortFuture = null;

@@ -164,6 +164,8 @@ async function fetchTokensAndSend(params: {
     return { result: 'partial', tokens: totalTargets, delivered, reason };
 }
 
+const pushed = new Map<string, number>();
+
 export async function dispatchSessionEventPush(params: {
     userId: string;
     sessionId: string;
@@ -181,11 +183,15 @@ export async function dispatchSessionEventPush(params: {
         const kind = typeof data?.kind === 'string' ? data.kind : '';
         const dingtalkHook = deps.notifyDingtalk ?? activeSessionDingtalkNotifier;
         if (dingtalkHook && (kind === 'done' || kind === 'permission' || kind === 'question')) {
-            void Promise.resolve()
-                .then(() => dingtalkHook({ userId, sessionId, kind, title, body, data }))
-                .catch((error) => {
-                    log({ module: 'push', level: 'warn' }, `Session-event DingTalk notify failed for user ${userId} session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-                });
+            // The hook also settles specialist turns. Never throttle that control path.
+            const delivery = await Promise.resolve().then(() => dingtalkHook({ userId, sessionId, kind, title, body, data }))
+                .catch(() => undefined) as { sent?: boolean; reason?: string } | undefined;
+            if (delivery?.sent || delivery?.reason === 'cooldown' || (kind === 'done' && delivery?.reason === 'dingtalk_origin_skipped')) {
+                return { result: 'suppressed', reason: 'dingtalk' };
+            }
+        }
+        if (kind === 'done' && (data?.isDingtalkBot === true || /dingtalk/i.test(String(data?.channel ?? '')))) {
+            return { result: 'suppressed', reason: 'dingtalk' };
         }
         const blocking = kind === 'permission' || kind === 'question';
         try {
@@ -198,14 +204,21 @@ export async function dispatchSessionEventPush(params: {
             log({ module: 'push', level: 'error' }, `Presence check failed, sending push anyway: ${presenceError}`);
         }
 
-        return await fetchTokensAndSend({
-            userId,
-            sessionId,
-            title,
-            body,
-            data: { sessionId, ...(data ?? {}) },
-            channelId: 'messages'
-        }, deps);
+        const key = JSON.stringify([userId, sessionId, kind, blocking ? [data?.requestId, data?.toolCallId].find(id => typeof id === 'string' && id) ?? '' : '']);
+        const now = Date.now();
+        if (now - (pushed.get(key) ?? -Infinity) < 60_000) return { result: 'suppressed', reason: 'cooldown' };
+        if (pushed.size >= 8192) pushed.delete(pushed.keys().next().value!);
+        pushed.set(key, now);
+        let delivered = false;
+        try {
+            const result = await fetchTokensAndSend({
+                userId, sessionId, title, body, data: { sessionId, ...(data ?? {}) }, channelId: 'messages',
+            }, deps);
+            delivered = result.result === 'sent' || result.result === 'partial';
+            return result;
+        } finally {
+            if (!delivered && pushed.get(key) === now) pushed.delete(key);
+        }
     } catch (error) {
         log({ module: 'push', level: 'error' }, `Session-event push dispatch failed: ${error}`);
         return { result: 'failed', reason: error instanceof Error ? error.message : String(error) };

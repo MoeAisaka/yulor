@@ -36,6 +36,17 @@ describe('GitStatusSync runtime efficiency', () => {
         vi.useRealTimers();
     });
 
+    it('does not publish incomplete porcelain records or request stats on truncation', async () => {
+        mockSessions.s1 = { metadata: { machineId: 'm1', path: '/workspace/repo' } };
+        sessionBashMock.mockResolvedValueOnce({ success: true, exitCode: 0, stdout: 'true\n' })
+            .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: '? broken', truncated: true });
+        await syncer.getSync('s1').invalidateAndAwait();
+        expect(sessionBashMock).toHaveBeenCalledTimes(2);
+        expect(applyGitStatusMock).not.toHaveBeenCalled();
+        expect(syncer.isNonGitCached('s1')).toBe(false);
+        syncer.stop('s1');
+    });
+
     it('negative-caches non-git workspaces for 60s so message bursts do not storm remote shell/bwrap', async () => {
         mockSessions.s1 = { metadata: { machineId: 'm1', path: '/workspace/plain-dir' } };
         sessionBashMock.mockResolvedValue({ success: false, stdout: '', stderr: 'not a git repository', exitCode: 128 });
@@ -102,7 +113,7 @@ describe('GitStatusSync runtime efficiency', () => {
         // Only rev-parse + status (2 calls total; ZERO diff --numstat / diff --cached --numstat!)
         expect(sessionBashMock.mock.calls.map((c) => c[1].command)).toEqual([
             'git rev-parse --is-inside-work-tree',
-            'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=all',
+            'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=normal',
         ]);
         expect(applyGitStatusMock).toHaveBeenCalledWith('m1:/workspace/clean-repo', expect.objectContaining({
             branch: 'main',
@@ -133,7 +144,7 @@ describe('GitStatusSync runtime efficiency', () => {
         await syncer.getSync('s2').invalidateAndAwait();
         expect(sessionBashMock.mock.calls.map((c) => c[1].command)).toEqual([
             'git rev-parse --is-inside-work-tree',
-            'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=all',
+            'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=normal',
             'git -c core.quotepath=false diff --numstat',
         ]);
         expect(applyGitStatusMock).toHaveBeenLastCalledWith('m1:/workspace/clean-repo', expect.objectContaining({

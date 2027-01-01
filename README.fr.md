@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.241` · `Agent 1.2.380`** — Dans les conversations privées et de groupe sur DingTalk, les réponses peuvent afficher les images dans le message et joindre des fichiers. Chaque réponse asynchrone accepte jusqu’à quatre pièces jointes.
+> **`v2.10.242` · `Agent 1.2.381`** — Si un tour se termine sans réponse, Yulor peut demander une seule fois un résumé des résultats. Les spécialistes peuvent réessayer après une brève interruption. Les alertes en double sont filtrées.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

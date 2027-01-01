@@ -195,13 +195,14 @@ export class GitStatusSync {
             this.nonGitUntil.delete(projectKey);
 
             // Get git status in porcelain v2 format (includes branch info)
-            // --untracked-files=all ensures we get individual files, not directories
+            // Keep periodic refresh bounded. The explicit files view expands directories.
             const statusResult = await sessionBash(sessionId, {
-                command: 'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=all',
+                command: 'git -c core.quotepath=false status --porcelain=v2 --branch --show-stash --untracked-files=normal',
                 cwd: session.metadata.path,
                 timeout: 10000
             });
 
+            if (statusResult.truncated) return; // Keep the last complete snapshot.
             if (!statusResult.success) {
                 console.error('Failed to get git status:', statusResult.error);
                 return;
@@ -220,21 +221,21 @@ export class GitStatusSync {
                         cwd: session.metadata.path,
                         timeout: 10000
                     })
-                    : Promise.resolve({ success: true, stdout: '', stderr: '', exitCode: 0 }),
+                    : Promise.resolve({ success: true, truncated: false, stdout: '', stderr: '', exitCode: 0 }),
                 hasStagedChanges
                     ? sessionBash(sessionId, {
                         command: 'git -c core.quotepath=false diff --cached --numstat',
                         cwd: session.metadata.path,
                         timeout: 10000
                     })
-                    : Promise.resolve({ success: true, stdout: '', stderr: '', exitCode: 0 }),
+                    : Promise.resolve({ success: true, truncated: false, stdout: '', stderr: '', exitCode: 0 }),
             ]);
 
             // Parse the git status output with diff statistics
             const gitStatus = this.parseGitStatusV2(
                 statusResult.stdout,
-                diffStatResult.success ? diffStatResult.stdout : '',
-                stagedDiffStatResult.success ? stagedDiffStatResult.stdout : ''
+                diffStatResult.success && !diffStatResult.truncated ? diffStatResult.stdout : '',
+                stagedDiffStatResult.success && !stagedDiffStatResult.truncated ? stagedDiffStatResult.stdout : ''
             );
 
             // Apply to storage keyed by path

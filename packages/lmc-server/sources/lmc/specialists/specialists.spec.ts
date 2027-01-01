@@ -11,9 +11,9 @@ import { clearBotTurnAttributionForTest, markBotTurnAttributionEnded, setActiveB
 import { isCurrentGroupBinding } from './groupAccess';
 import { groupRunPrincipal, manualCaller } from './inheritance';
 import { evaluateSpecialistCronDue, parseSpecialistCron } from './cron';
-import { registerSpecialistRoutes } from './routes';
+import { hasPrimaryDispatchGrant, registerSpecialistRoutes, requireSpecialistChildEngine } from './routes';
 import { deliverSpecialistReceipt } from './receipts';
-import { canUseChildMachine } from './leadPolicy';
+import { dispatchEngines, filterDispatchGrant, canUseChildMachine } from './leadPolicy';
 import { canMintLead, requireLeadRun } from './leadWorkers';
 import { specialistToolchainGrant, specialistWorkspacePolicy } from './workspace';
 import { specialistToolApprover, specialistStore } from './store';
@@ -40,6 +40,9 @@ describe('Digital Specialists (v2.10.160)', () => {
     let childWorking = false;
     let retryDeferredTurns: ReturnType<typeof registerSpecialistRoutes>['retryDeferredTurns'];
     let supportsIsolation: boolean;
+    let liveEngines: ('agy' | 'codex' | 'claude')[];
+    let launchErrors: string[];
+    let launched: string[];
     let missingDispatchMachine: boolean;
     let settleTurn: ReturnType<typeof registerSpecialistRoutes>['settleTurn'];
     let applyPublishReview: ReturnType<typeof registerSpecialistRoutes>['applyPublishReview'];
@@ -101,6 +104,9 @@ describe('Digital Specialists (v2.10.160)', () => {
         specialistStore.resetCacheForTests();
         lookupFailure = undefined;
         beforePrepare = undefined;
+        liveEngines = ['agy', 'codex', 'claude'];
+        launchErrors = [];
+        launched = [];
         dispatchedPayloads = [];
         continuedPayloads = [];
         stoppedSessions = [];
@@ -161,7 +167,15 @@ describe('Digital Specialists (v2.10.160)', () => {
             readKnowledgeSource: async (owner, session) => knowledgeSources.get(owner + ':' + session) ?? null,
             listAccountNames: async (ids) => Object.fromEntries(ids.map((id) => [id, ACCOUNTS[id]?.displayName ?? id])),
             listMachineNames: async (ids) => Object.fromEntries(ids.map((id) => [id, `Node-${id}`])),
+            availableEngines: async (spec, run, child, candidate) => {
+                const live = liveEngines.filter(engine => !candidate || candidate === engine);
+                return noCluster ? filterDispatchGrant(live, spec.execution.agent,
+                    hasPrimaryDispatchGrant(spec, run, run.triggeredByAccountId ?? spec.ownerAccountId), !!child, async () => []) : live;
+            },
             dispatchSpecialistSession: async ({ specialist, run, prompt, title, onSessionPrepared }) => {
+                launched.push(specialist.execution.agent);
+                const error = launchErrors.shift();
+                if (error) return { ok: false, error };
                 if (beforePrepare) {
                     beforePrepare();
                     if (!await onSessionPrepared?.('sess_spec_prepared')) return { ok: false, error: 'preparation rejected' };
@@ -288,6 +302,177 @@ describe('Digital Specialists (v2.10.160)', () => {
         return res;
     }
 
+    describe('bounded dispatch recovery', () => {
+        const launch = async (allowedEngines = ['agy', 'codex']) => {
+            const result = await createSampleSpecialist({ triggers: { manualEnabled: true }, execution: {
+                agent: 'agy', machineId: 'mach_1', directory: '/work', permissionMode: 'read-only', allowedEngines,
+            } });
+            const id = result.json().specialist.id;
+            return (await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch',
+                headers: { authorization: 'Bearer owner-web', origin: 'https://yulor.example.com' },
+                payload: { title: 'Verify', prompt: 'Inspect rules' } })).json().run;
+        };
+        it('lets a regular member without cluster access dispatch a public specialist on its assigned primary only', async () => {
+            const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' }, execution: {
+                agent: 'agy', machineId: 'mach_1', directory: '/work', permissionMode: 'read-only', allowedEngines: ['codex'],
+            } })).json();
+            noCluster = true;
+            const dispatch = () => app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + specialist.id + '/dispatch',
+                headers: { authorization: 'Bearer eng-web', origin: 'https://yulor.example.com' },
+                payload: { title: 'Verify', prompt: 'Inspect rules' } });
+            const first = (await dispatch()).json().run;
+            expect(first.status).toBe('running');
+            expect(specialistStore.getRun(first.id)?.executionSnapshot?.inheritMember).toBe(true);
+            expect(launched).toEqual(['agy']);
+            liveEngines = ['codex'];
+            expect((await dispatch()).json().run.status).toBe('failed');
+            expect(launched).toEqual(['agy']);
+        });
+        it('lets an unattended member-owned schedule use its configured primary without a model grant', async () => {
+            nowMs -= 120_000;
+            const { specialist } = (await createSampleSpecialist({ execution: {
+                agent: 'agy', machineId: 'mach_1', directory: '/work', model: 'default', allowedEngines: ['codex'],
+            } })).json();
+            expect(ACCOUNTS[specialist.ownerAccountId].role).toBe('member');
+            noCluster = true;
+            nowMs += 120_000;
+            expect((await scheduler.tick()).triggered).toBe(1);
+            await vi.waitFor(() => expect(specialistStore.listRuns()[0]).toMatchObject({
+                triggerKind: 'schedule', triggeredByAccountId: null, status: 'running',
+            }));
+            expect(launched).toEqual(['agy']);
+            const run = specialistStore.listRuns()[0];
+            const spec = specialistStore.getSpecialist(specialist.id)!;
+            const grant = hasPrimaryDispatchGrant(spec, run, spec.ownerAccountId);
+            expect(await filterDispatchGrant(['codex'], 'agy', grant, false, async () => [])).toEqual([]);
+            expect(await filterDispatchGrant(['agy'], 'agy', grant, true, async () => [])).toEqual([]);
+        });
+        it.each([
+            { allowedEngines: undefined, permitted: true },
+            { allowedEngines: ['agy'], permitted: false },
+            { allowedEngines: ['codex'], permitted: true },
+            { allowedEngines: [], permitted: false },
+        ])('checks an explicit codex child separately from agy failover ($allowedEngines)', async ({ allowedEngines, permitted }) => {
+            const { specialist } = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', audience: exclusive,
+                execution: { ...leadExecution, agent: 'agy', allowedEngines } })).json();
+            const spec = specialistStore.getSpecialist(specialist.id)!;
+            const { run } = specialistStore.createRun({ specialistId: spec.id, triggerKind: 'manual',
+                triggeredByAccountId: 'acct_admin', triggeredByName: 'Admin', inputTitle: 'Review', inputPrompt: 'Inspect' }, nowMs);
+            const child = { ...spec.execution, agent: 'codex' as const, allowChildWorkers: false };
+            const live = vi.fn(async () => ['codex'] as const);
+            if (permitted) {
+                await expect(requireSpecialistChildEngine(spec, run, child, live)).resolves.toBeUndefined();
+                expect(live).toHaveBeenCalledWith({ ...spec, execution: child }, run, true, 'codex');
+                await expect(requireSpecialistChildEngine(spec, run, child, async () => ['agy']))
+                    .rejects.toMatchObject({ code: 'child_engine_forbidden' });
+                await expect(requireSpecialistChildEngine(spec, run, child, undefined))
+                    .rejects.toMatchObject({ code: 'child_engine_forbidden' });
+            } else {
+                await expect(requireSpecialistChildEngine(spec, run, child, live))
+                    .rejects.toMatchObject({ code: 'child_engine_forbidden' });
+                expect(live).not.toHaveBeenCalled();
+            }
+            if (!allowedEngines) expect(dispatchEngines(spec.execution)).toEqual(['agy']);
+        });
+        it('keeps the manual primary for members without a cluster grant, never for children or fallback', async () => {
+            const check = vi.fn(async () => []);
+            expect(await filterDispatchGrant(['agy'], 'agy', true, false, check)).toEqual(['agy']);
+            expect(check).not.toHaveBeenCalled();
+            expect(await filterDispatchGrant(['agy', 'codex'], 'agy', true, false, check)).toEqual(['agy']);
+            expect(check).toHaveBeenCalledWith(['codex']);
+            expect(await filterDispatchGrant(['agy'], 'agy', true, true, check)).toEqual([]);
+            expect(await filterDispatchGrant(['agy'], 'agy', false, false, check)).toEqual([]);
+            expect(await filterDispatchGrant([], 'agy', true, false, check)).toEqual([]);
+        });
+        it('round-trips and clears ordered fallbacks through the admin API only', async () => {
+            const { specialist } = (await createSampleSpecialist()).json();
+            expect(specialist.execution.allowedEngines).toBeUndefined();
+            const patch = (token: string, allowedEngines: string[]) => app.inject({
+                method: 'PATCH', url: '/v1/lmc/specialists/admin/' + specialist.id,
+                headers: { authorization: 'Bearer ' + token, origin: 'https://yulor.example.com' },
+                payload: { execution: { allowedEngines } },
+            });
+            expect((await patch('owner-web', ['claude'])).statusCode).toBe(403);
+            expect((await patch('admin-web', ['unknown'])).statusCode).toBe(400);
+            for (const engines of [['codex', 'claude'], []]) {
+                const result = await patch('admin-web', engines);
+                expect(result.statusCode).toBe(200);
+                expect(result.json().specialist.execution.allowedEngines).toEqual(engines);
+                specialistStore.resetCacheForTests();
+                expect(specialistStore.getSpecialist(specialist.id)?.execution.allowedEngines).toEqual(engines);
+            }
+        });
+        it('does not implicitly enable any fallback and respects configured order across reloads', async () => {
+            expect(dispatchEngines({ agent: 'agy' })).toEqual(['agy']);
+            liveEngines = ['codex', 'claude'];
+            expect((await launch([])).status).toBe('failed');
+            expect(launched).toEqual([]);
+            const run = await launch(['claude', 'codex']);
+            expect(launched).toEqual(['claude']);
+            specialistStore.resetCacheForTests();
+            expect(dispatchEngines(specialistStore.getSpecialist(run.specialistId)!.execution)).toEqual(['agy', 'claude', 'codex']);
+        });
+        it.each(['429 rate limited', 'quota exhausted', 'authentication expired'])('fails over on %s', async error => {
+            launchErrors = [error];
+            const run = await launch();
+            expect(launched).toEqual(['agy', 'codex']);
+            expect(run).toMatchObject({ status: 'running', executionSnapshot: { dispatchedAgent: 'codex', permissionMode: 'read-only' } });
+            expect(run.progressTrail.join(' ')).toContain('codex');
+        });
+        it('skips a disabled primary without trying an ungranted engine', async () => {
+            liveEngines = ['claude', 'codex'];
+            expect((await launch()).status).toBe('running');
+            expect(launched).toEqual(['codex']);
+            expect((await launch(['agy'])).status).toBe('failed');
+            expect(launched).toEqual(['codex']);
+        });
+        it.each(['policy denied 429', 'workspace invalid', 'cancelled due to timeout', '权限撤销'])('never retries %s', async error => {
+            launchErrors = [error];
+            expect((await launch()).status).toBe('failed');
+            expect(launched).toHaveLength(1);
+        });
+        it('claims each persisted retry exactly once, fails after the third and preserves the trail', async () => {
+            launchErrors = Array(4).fill('host offline');
+            const run = await launch();
+            for (const seconds of [15, 30, 60]) {
+                specialistStore.resetCacheForTests();
+                expect(specialistStore.getRun(run.id), specialistStore.getRun(run.id)?.error ?? '').toMatchObject({ status: 'queued', retryAt: nowMs + seconds * 1000 });
+                expect(finishAlerts).toHaveLength(0);
+                nowMs += seconds * 1000;
+                expect((await scheduler.tick()).triggered).toBe(1);
+                await new Promise(resolve => setImmediate(resolve));
+                expect((await scheduler.tick()).triggered).toBe(0);
+            }
+            expect(launched).toHaveLength(4);
+            expect(specialistStore.getRun(run.id)).toMatchObject({ status: 'failed', partialResult: true, summary: expect.stringContaining(run.id) });
+        });
+        it('refuses a pending retry after the execution policy changes', async () => {
+            launchErrors = ['host offline'];
+            const run = await launch();
+            specialistStore.updateSpecialist(run.specialistId, { execution: { allowedEngines: ['codex'] } }, nowMs);
+            nowMs += 15_000;
+            await scheduler.tick();
+            await new Promise(resolve => setImmediate(resolve));
+            expect(launched).toEqual(['agy']);
+            expect(specialistStore.getRun(run.id)).toMatchObject({ status: 'failed', partialResult: true });
+        });
+        it('rechecks live eligibility during preparation before binding the session', async () => {
+            beforePrepare = () => { liveEngines = []; };
+            const run = await launch();
+            expect(run).toMatchObject({ status: 'failed', sessionId: null });
+            expect(dispatchedPayloads).toHaveLength(0);
+        });
+        it('recovers from an offline launch without an intermediate notification', async () => {
+            launchErrors = ['transport timeout'];
+            const run = await launch();
+            nowMs += 15_000;
+            await scheduler.tick();
+            await new Promise(resolve => setImmediate(resolve));
+            expect(specialistStore.getRun(run.id)?.status).toBe('running');
+            expect(finishAlerts).toHaveLength(0);
+        });
+    });
+
     describe('offline specialist sessions', () => {
         const grace = 5 * 60_000;
         async function startRun() {
@@ -304,6 +489,78 @@ describe('Digital Specialists (v2.10.160)', () => {
             return { runId: run.id, sessionId, offline };
         }
 
+        it.each(['fail', 'offline', 'stale'])('retains a bounded, sanitized partial receipt on %s', async cause => {
+            const { runId, sessionId } = await startRun();
+            for (let i = 0; i <= 10; i++) specialistStore.reportFromSession({ sessionId, runId, action: 'progress',
+                note: 'stage ' + Math.min(i, 9) + ' token=private-value',
+                deliverables: [{ kind: 'file', label: 'output', url: '/saved-files/test' }] }, nowMs);
+            if (cause === 'fail') specialistStore.reportFromSession({ sessionId, runId, action: 'fail', automatic: true, error: 'interrupted' }, nowMs);
+            else {
+                nowMs += cause === 'offline' ? grace : 2 * 60 * 60_000;
+                await scheduler.tick();
+            }
+            specialistStore.resetCacheForTests();
+            const failed = specialistStore.getRun(runId)!;
+            expect(failed.progressTrail).toHaveLength(8);
+            expect(failed.progressNote).toContain('stage 9');
+            expect(failed.summary).toContain('output');
+            expect(failed.summary).toContain(runId);
+            expect(failed.summary).toMatch(/已完成进展与产出.*\n中断原因.*\n续跑建议/);
+            expect(JSON.stringify(failed)).not.toContain('private-value');
+        });
+
+        it.each(['both', 'error', 'summary'])('persists explicit failures without replacing %s details with salvage', async kind => {
+            const { runId, sessionId } = await startRun();
+            const summary = kind === 'error' ? undefined : 'Review token handling in src/app/index.ts\n' + 'detail '.repeat(140) + 'last finding';
+            const error = kind === 'summary' ? undefined : 'Error: build failed in step 3\n' + 'detail '.repeat(48) + 'last error';
+            const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + runId + '/report',
+                headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId, action: 'fail', summary, error } });
+            expect(res.statusCode).toBe(200);
+            specialistStore.resetCacheForTests();
+            const run = specialistStore.getRun(runId)!;
+            expect(run.summary).toBe(summary ?? null);
+            expect(run.error).toBe(error ?? null);
+            expect(run.partialResult).toBeUndefined();
+        });
+
+        it('redacts credentials while keeping surrounding diagnostics, token prose and source paths', async () => {
+            const { runId, sessionId } = await startRun();
+            const note = 'Error: build failed in step 3 src/git/run.ts token handling token=hidden check retry';
+            specialistStore.reportFromSession({ runId, sessionId, action: 'progress', note }, nowMs);
+            const { run } = specialistStore.reportFromSession({ runId, sessionId, action: 'fail',
+                error: note, summary: 'Bearer hidden, token logic survives' }, nowMs);
+            expect(run.error).toBe(note.replace('hidden', '[已脱敏]'));
+            expect(run.progressNote).toBe(run.error);
+            expect(run.summary).toContain('token logic survives');
+            expect(JSON.stringify(run)).not.toContain('hidden');
+        });
+
+        it('redacts full authorization and cookie header lines in progress, summary and error', async () => {
+            const { runId, sessionId } = await startRun();
+            const note = ['Authorization: Basic hidden-one', 'authorization: Bearer hidden-two',
+                'AUTHORIZATION: Other hidden-three, extra=hidden-four', 'Cookie: a=hidden-five; b=hidden-six',
+                'Set-Cookie: id=hidden-seven; Path=/hidden-eight; Secure', 'Error: build failed in step 3'].join('\r\n');
+            specialistStore.reportFromSession({ runId, sessionId, action: 'progress', note }, nowMs);
+            specialistStore.reportFromSession({ runId, sessionId, action: 'fail', summary: note, error: note }, nowMs);
+            specialistStore.resetCacheForTests();
+            const run = specialistStore.getRun(runId)!;
+            expect(JSON.stringify(run)).not.toContain('hidden-');
+            for (const field of [run.progressNote, run.progressTrail?.[0], run.error, run.summary]) {
+                expect(field?.match(/\[已脱敏\]/g)).toHaveLength(5);
+                expect(field).toContain('Error: build failed in step 3');
+            }
+        });
+
+        it('redacts structured payloads, embedded paths and compound credential names', async () => {
+            const { runId, sessionId } = await startRun();
+            for (const note of ['{"private":"hidden"}', '完成：/tmp/hidden', 'saved access_token=hidden', 'stderr: hidden']) {
+                specialistStore.reportFromSession({ runId, sessionId, action: 'progress', note }, nowMs);
+            }
+            const { run } = specialistStore.reportFromSession({ runId, sessionId, action: 'fail', automatic: true, error: 'exit 2' }, nowMs);
+            expect(run.summary).toContain('exit 2');
+            expect(JSON.stringify(run)).not.toContain('hidden');
+        });
+
         it('fails once at five minutes and uses the existing cleanup and notification path', async () => {
             const { runId, sessionId } = await startRun();
             nowMs += grace - 1;
@@ -312,7 +569,7 @@ describe('Digital Specialists (v2.10.160)', () => {
             nowMs++;
             expect((await scheduler.tick()).reaped).toBe(1);
             expect(specialistStore.getRun(runId)).toMatchObject({
-                status: 'failed', sessionId, completedAt: nowMs, progressNote: null, error: expect.stringContaining('离线'),
+                status: 'failed', sessionId, completedAt: nowMs, progressNote: '专员已接单执行中', error: expect.stringContaining('离线'),
             });
             expect(stoppedSessions).toEqual([{ machineId: 'mach_1', sessionId }]);
             expect(cleanupChildWorkers).toHaveBeenCalledWith(sessionId);
@@ -1242,6 +1499,18 @@ describe('Digital Specialists (v2.10.160)', () => {
         } finally { delete TOKENS['lead-session']; }
     });
 
+    it('recognizes a summary-only CR return while retaining the failed ledger state', async () => {
+        const { specialist } = (await createSampleSpecialist({ ownerAccountId: 'acct_admin', execution: leadExecution, audience: exclusive })).json();
+        const { run } = (await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + specialist.id + '/dispatch',
+            headers: adminHeaders, payload: { title: 'Review', prompt: 'Check' } })).json();
+        const summary = 'CR 不通过，请补齐回归用例';
+        const res = await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+            headers: { authorization: 'Bearer spec-session-1' }, payload: { sessionId: run.sessionId, action: 'fail', summary } });
+        expect(res.statusCode).toBe(200);
+        expect(specialistStore.getRun(run.id)).toMatchObject({ status: 'failed', error: null, summary });
+        expect(finishAlerts).toEqual([expect.objectContaining({ reviewReturned: true })]);
+    });
+
     it.each([
         ['CR 退回：请补齐回归用例', true],
         ['发布门禁未通过，需要修复', true],
@@ -2031,6 +2300,7 @@ describe('Digital Specialists (v2.10.160)', () => {
 
         const tick1 = await scheduler.tick();
         expect(tick1.triggered).toBe(1);
+        await new Promise(resolve => setImmediate(resolve));
         expect(dispatchedPayloads).toHaveLength(1);
 
         // Second tick in the same minute does NOT double-fire.

@@ -1416,6 +1416,69 @@ function findInvalidHttpHeaderName(headers: Record<string, string>): string | nu
     return null;
 }
 
+export function singleMemoryRpcReply(body: string): string | null {
+    // FastMCP can send a separate empty data/id/retry prelude before the response.
+    const frames = body.split(/\r?\n\r?\n/).filter(frame => /^data:[^\S\r\n]*\S/m.test(frame));
+    if (frames.length !== 1) return null;
+    const data = frames[0].split(/\r?\n/).filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart()).join('\n');
+    try {
+        const obj = JSON.parse(data);
+        return obj?.jsonrpc === '2.0' && Object.hasOwn(obj, 'id') && !Object.hasOwn(obj, 'method')
+            && (Object.hasOwn(obj, 'result') !== Object.hasOwn(obj, 'error')) ? data : null;
+    } catch { return null; }
+}
+
+// Only finite POST responses qualify. Never convert before filtering tools/list.
+function relayMemorySse(upstream: IncomingMessage, res: ServerResponse, headers: Record<string, string | string[]>,
+    finish: () => void, scope?: MemoryListScope) {
+    const filter = scope ? createNmemToolsListSseFilter(scope) : undefined;
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    const pass = () => {
+        if (res.headersSent || res.destroyed) return;
+        res.writeHead(200, headers);
+        res.flushHeaders();
+        for (const chunk of chunks) res.write(chunk);
+        chunks.length = 0;
+    };
+    const timer = setTimeout(pass, 50);
+    const fail = () => {
+        clearTimeout(timer);
+        if (!res.headersSent) sendJson(res, 502, { error: 'invalid_upstream_mcp_response' });
+        else res.end();
+        upstream.destroy();
+        finish();
+    };
+    const write = (data: Buffer | string) => {
+        if (!data.length) return;
+        const buf = Buffer.from(data);
+        if ((bytes += buf.length) > MAX_BUFFERED_MCP_REPLY_BYTES) pass();
+        if (res.headersSent) {
+            if (!res.write(buf)) {
+                upstream.pause();
+                res.once('drain', () => upstream.resume());
+            }
+        } else chunks.push(buf);
+    };
+    upstream.on('data', (chunk: Buffer) => {
+        try { write(filter ? filter.write(chunk) : chunk); } catch { fail(); }
+    });
+    upstream.once('error', fail);
+    upstream.once('end', () => {
+        clearTimeout(timer);
+        try {
+            if (filter) write(filter.end());
+            const json = !res.headersSent && singleMemoryRpcReply(Buffer.concat(chunks).toString('utf8'));
+            if (json) {
+                res.writeHead(200, { ...headers, 'content-type': 'application/json; charset=utf-8' });
+                res.end(json);
+            } else { pass(); res.end(); }
+            finish();
+        } catch { fail(); }
+    });
+}
+
 /** Relays a `tools/list` response with every tool outside the read-only allowlist removed. */
 function relayReadOnlyToolsList(
     upstreamRes: IncomingMessage,
@@ -2077,6 +2140,14 @@ async function forwardMcpRequest(
                             onCommunityMcpInvoke?.(trackItemId);
                         }
                         const responseHeaders = pickMcpResponseHeaders(upstreamRes);
+                        if (method === 'POST' && status === 200 && req.url?.split('?')[0].replace(/\/+$/, '') === '/mcp/nowledge-mem'
+                            && req.headers.accept?.split(',').some(item => /^\s*application\/json\s*(?:;|$)/i.test(item) && !/;\s*q=0(?:\.0*)?\s*(?:;|$)/i.test(item))
+                            && isEventStream(upstreamRes.headers['content-type'])) {
+                            relayMemorySse(upstreamRes, res, responseHeaders, finish, checked?.filterToolsList
+                                ? target.groupMemory ? 'group' : target.specialistSpaces?.writable ? 'specialist-write' : 'read'
+                                : undefined);
+                            return;
+                        }
                         if (checked?.filterToolsList) {
                             relayReadOnlyToolsList(upstreamRes, res, responseHeaders, finish,
                                 target.groupMemory ? 'group' : target.specialistSpaces?.writable ? 'specialist-write' : 'read');

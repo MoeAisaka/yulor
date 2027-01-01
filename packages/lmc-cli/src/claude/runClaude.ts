@@ -60,7 +60,8 @@ import {
 } from '@/claude/claudeGoalStatus';
 import { Session } from './session';
 import { applySandboxPermissionPolicy, isPermissionMode, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
-import { readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import { hasCurrentReply, TurnReliability, SILENT_FAILURE } from '@/modules/common/turnReliability';
+import { createSpecialistUnreportedTurnGuard, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import type { Session as ApiSession } from '@/api/types';
 import { getProjectPath } from './utils/path';
@@ -992,7 +993,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
     // A worker refused for quota reports itself to its hub; the model cannot.
     const meter = createTaskMeter();
-    failures = createWorkerFailureReporter({ selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
+    failures = createWorkerFailureReporter({ toolCount: () => reliability.toolCount, selfId: session.sessionId, metadata: () => session.getMetadata(), updateMetadata: (u) => session.updateMetadata(u), sendMail: (id, text) => agentMail.mail.send(id, text, 1) });
     unreportedTurnGuard = createWorkerUnreportedTurnGuard({
         selfId: session.sessionId,
         metadata: () => session.getMetadata(),
@@ -1040,6 +1041,25 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             isSharedAccount: effectiveIsolatedSharedAccount,
         })
         : null;
+    const specialistGuard = specialistBirth && !specialistBirth.specialistChildWorker
+        ? createSpecialistUnreportedTurnGuard({
+            runId: specialistBirth.runId, sessionId: session.sessionId, serverUrl: configuration.serverUrl,
+            getAuthToken: () => session.getAuthToken(), metadata: () => session.getMetadata(),
+            hasPendingMessages: () => !!currentSession?.queue.size(),
+        }) : null;
+    const reliability = new TurnReliability({
+        metadata: () => session.getMetadata(),
+        headless: () => !!specialistBirth || session.getMetadata()?.orchestration?.role === 'worker',
+        waiting: () => ownershipLost || refreshHandoff || !!currentSession?.queue.size() || !!currentSession?.reliabilityWaiting?.()
+            || !!Object.keys(session.getAgentState()?.requests ?? {}).length,
+        nudge: text => currentSession?.steerReliability?.(text),
+        timeout: () => {
+            session.sendSessionEvent({ type: 'message', message: SILENT_FAILURE });
+            session.closeClaudeSessionTurn('failed');
+            void currentSession?.onTurnFailure?.(SILENT_FAILURE, true);
+            void currentSession?.interruptTurn?.().catch(() => {});
+        },
+    });
     const happyServer = await startHappyServer(session, agentMail.mail, handoffPort, {
         cwd: workingDirectory,
         machineId,
@@ -1047,7 +1067,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         pollMail: () => agentMail.pollNow?.() ?? Promise.resolve(),
         takeQueuedReportBody: (id, attempt, dispatchId) => takeQueuedReportBody?.(id, attempt, dispatchId) ?? null,
         consumeQueuedReport: (id, attempt, dispatchId) => consumeQueuedReport?.(id, attempt, dispatchId),
+        onSpecialistReported: (action, runId) => {
+            if (runId && runId !== specialistBirth?.runId) return;
+            if (action === 'report_progress') return reliability.checkpoint();
+            reliability.report();
+            if (action === 'request_approval') specialistGuard?.markAwaitingApproval();
+            else specialistGuard?.markExplicitReport();
+        },
         onReportDone: (taskId) => {
+            reliability.report();
             unreportedTurnGuard?.markExplicitReport();
             agentMail.autoArchive.scheduleAfterReportDone(taskId);
         },
@@ -1853,7 +1881,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             sessionInstance.handoff = handoffPort;
             let missionTurnStartedAt = 0;
             let missionTurnTokens = 0;
+            sessionInstance.reliability = reliability;
             sessionInstance.onTurnStarted = (promptText) => {
+                reliability.begin(promptText);
+                specialistGuard?.onTurnStarted(promptText);
                 hadUserInteraction = true;
                 missionTurnStartedAt = Date.now();
                 missionTurnTokens = 0;
@@ -1865,10 +1896,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 if (ownershipLost || refreshHandoff) return;
                 void liveMissionRuntime?.onTurnError(detail);
                 void dynamicMission?.onTurnError(detail);
+                if (detail === reliability.failureReason || (fatal && !reliability.visible)) await specialistGuard?.onTurnFailed(detail, { fatal: false });
                 await failures?.onFailure(detail, fatal);
             };
             sessionInstance.onTurnCompleted = (lastAssistantText) => {
-                void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);
+                if (hasCurrentReply(lastAssistantText)) void unreportedTurnGuard?.onTurnCompleted(lastAssistantText);
                 void syncSessionClaudeCredentials().catch(() => {});
                 const wallMs = missionTurnStartedAt > 0 ? Math.max(0, Date.now() - missionTurnStartedAt) : 0;
                 if (liveMissionRuntime) {

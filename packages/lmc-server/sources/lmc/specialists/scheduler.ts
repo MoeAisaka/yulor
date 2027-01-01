@@ -24,7 +24,7 @@ export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): Specia
     let ticking = false;
     let nextDistillation = 0;
     const now = deps.now ?? Date.now;
-    const intervalMs = Math.max(5_000, deps.intervalMs ?? 30_000);
+    const intervalMs = Math.max(5_000, deps.intervalMs ?? 15_000);
     const runLocked = deps.withSpecialistLock ?? (async <T>(_id: string, fn: () => Promise<T>) => fn());
 
     const reapOffline = async (nowMs: number) => {
@@ -83,6 +83,20 @@ export function createSpecialistScheduler(deps: SpecialistSchedulerDeps): Specia
             } catch (err) {
                 deps.log?.(`[specialists.scheduler] store unavailable: ${err instanceof Error ? err.message : String(err)}`);
                 return { evaluated: 0, triggered: 0, reaped: reapedCount };
+            }
+            for (const candidate of specialistStore.readSnapshot().runs) {
+                if (!candidate.retryAt || candidate.retryAt > nowMs || candidate.status !== 'queued') continue;
+                const claimed = await runLocked(candidate.specialistId, async () =>
+                    specialistStore.updateQueued(candidate.id, { claim: true }, nowMs));
+                if (!claimed) continue;
+                const spec = specialistStore.getSpecialist(claimed.specialistId);
+                if (!spec?.enabled) {
+                    const failed = specialistStore.markRunDispatchFailed(claimed.id, '专员已停用或权限已撤销', nowMs);
+                    if (failed) void deps.onReapedRuns?.([failed]).catch(() => {});
+                    continue;
+                }
+                triggered++;
+                void deps.dispatchRun(spec, claimed).catch(() => deps.log?.('[specialists] retry dispatch failed'));
             }
             if (deps.distillKnowledge && nowMs >= nextDistillation) {
                 nextDistillation = nowMs + 15 * 60_000;

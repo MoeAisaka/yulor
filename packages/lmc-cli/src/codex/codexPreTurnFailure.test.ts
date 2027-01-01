@@ -73,7 +73,7 @@ describe('Codex pre-turn failure reporting', () => {
         await reportCodexPreTurnFailure(guard, null, error);
         await reportCodexPreTurnFailure(guard, null, error);
         expect(post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/sr_1234567890\/report$/),
-            { action: 'fail', sessionId: 'lead', error: expect.stringContaining('模型校验失败') }, expect.anything());
+            { action: 'fail', automatic: true, sessionId: 'lead', error: expect.stringContaining('模型校验失败') }, expect.anything());
         expect(JSON.stringify(post.mock.calls)).not.toContain('private');
     });
 

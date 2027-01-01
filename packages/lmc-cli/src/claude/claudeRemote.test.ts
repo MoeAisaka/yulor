@@ -195,6 +195,49 @@ describe('claudeRemote', () => {
         expect(states).toEqual([true, false, true, false]);
     });
 
+    it('uses SDK partial messages only as watchdog activity, never as visible messages', async () => {
+        const onStreamActivity = vi.fn(), onMessage = vi.fn();
+        vi.mocked(query).mockImplementation(({ options }: any) => {
+            expect(options.includePartialMessages).toBe(true);
+            return { async *[Symbol.asyncIterator]() {
+                yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'thinking_delta' } } };
+                yield { type: 'result', subtype: 'success' };
+            } } as any;
+        });
+        let reads = 0;
+        await claudeRemote({
+            sessionId: null, path: process.cwd(), allowedTools: [], hookSettingsPath: '/tmp/happy-test-settings.json',
+            nextMessage: async () => ++reads === 1 ? { message: 'first', mode } : null,
+            onReady: vi.fn(), canCallTool: async () => ({ behavior: 'allow' } as any), isAborted: () => false,
+            onSessionFound: vi.fn(), onThinkingChange: vi.fn(), onMessage, onStreamActivity,
+        });
+        expect(onStreamActivity).toHaveBeenCalledOnce();
+        expect(onMessage).toHaveBeenCalledExactlyOnceWith({ type: 'result', subtype: 'success' });
+    });
+
+    it('continues an empty result on the same query without consuming or replaying the original input', async () => {
+        const seen: string[] = [];
+        vi.mocked(query).mockImplementation(({ prompt }: any) => ({
+            async *[Symbol.asyncIterator]() {
+                for await (const item of prompt) {
+                    seen.push(item.message.content);
+                    yield { type: 'result', subtype: 'success' };
+                }
+            },
+        }) as any);
+        let reads = 0;
+        await claudeRemote({
+            sessionId: null, path: process.cwd(), allowedTools: [], hookSettingsPath: '/tmp/happy-test-settings.json',
+            nextMessage: async () => ++reads === 1 ? { message: 'first', mode } : null,
+            onReady: async () => seen.length === 1 ? 'answer only' : undefined,
+            canCallTool: async () => ({ behavior: 'allow' } as any), isAborted: () => false,
+            onSessionFound: vi.fn(), onThinkingChange: vi.fn(), onMessage: vi.fn(),
+        });
+        expect(seen).toEqual(['first', 'answer only']);
+        expect(reads).toBe(2);
+        expect(query).toHaveBeenCalledOnce();
+    });
+
     it('awaits the safe refresh boundary before consuming another prompt', async () => {
         let boundaryCompleted = false;
         let calls = 0;

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { AccessError } from '../access/policy';
-import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistPermissionMode, type SpecialistRun } from './types';
+import { isOwnerExclusiveSpecialist, type DigitalSpecialist, type SpecialistAgent, type SpecialistExecutionConfig, type SpecialistPermissionMode, type SpecialistRun } from './types';
 
 /**
  * Monotonic child permission ceiling: a Lead Specialist's direct child worker may inherit
@@ -39,6 +39,23 @@ export function sharedLeadAudience(audience: DigitalSpecialist['audience']) {
     return audience.mode === 'all' || audience.deptIds.length > 0;
 }
 
+// A configured primary is part of the specialist grant. Fallback is strictly opt-in.
+export function dispatchEngines(execution: Pick<SpecialistExecutionConfig, 'agent' | 'allowedEngines'>) {
+    return [...new Set([execution.agent, ...(execution.allowedEngines ?? [])])];
+}
+
+// Called only after checking the live account and the right to dispatch this specialist.
+export async function filterDispatchGrant(
+    live: SpecialistAgent[], primary: SpecialistAgent, manualRequester: boolean, child: boolean,
+    granted: (engines: SpecialistAgent[]) => Promise<SpecialistAgent[]>,
+) {
+    if (!manualRequester || child) return granted(live);
+    const alternatives = live.filter(engine => engine !== primary);
+    if (!alternatives.length) return live;
+    const allowed = await granted(alternatives).catch((): SpecialistAgent[] => []);
+    return live.filter(engine => engine === primary || allowed.includes(engine));
+}
+
 // Explicit fields keep the digest stable across a store reload and exclude webhook credentials.
 export function executionDigest(spec: DigitalSpecialist) {
     const e = spec.execution;
@@ -47,6 +64,7 @@ export function executionDigest(spec: DigitalSpecialist) {
         spec.audience.accountIds, spec.audience.excludeAccountIds, spec.memoryScope, spec.boundContextSessionIds ?? [],
         spec.isHrSpecialist === true, spec.slug, e.machineId, e.directory, e.useWorktree, e.agent, e.model, e.effort,
         e.permissionMode, e.allowChildWorkers === true, e.allowedMarketplaceItemIds, e.systemInstructions,
+        ...(e.allowedEngines ? [[...new Set(e.allowedEngines)]] : []),
     ])).digest('hex');
 }
 

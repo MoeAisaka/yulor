@@ -1,3 +1,4 @@
+import { TurnReliability, CORRECTION, RESCUE } from '@/modules/common/turnReliability';
 import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { specialistMemoryAccess } from './specialistMemoryAccess';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
@@ -972,8 +973,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         });
       }
     }(session, approvalAttention) : null;
+  let waitingHub = 0;
   const backend = new AgyBackend({
-    onWorkerPermissionDenied: async (id, tool) => session.requestHubDecision(id, tool, {}),
+    onWorkerPermissionDenied: async (id, tool) => {
+      waitingHub++;
+      try { return await session.requestHubDecision(id, tool, {}); } finally { waitingHub--; }
+    },
     onSpecialistPermissionRequest: approvals ? params => approvals.request(params) : undefined,
     conversationId: activeConversationId,
     cwd: process.cwd(),
@@ -1103,6 +1108,24 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   let lastTurnAssistantText = '';
   const specialistTurnTracker = createSpecialistTurnOutputTracker();
+  let correctingLoop = false;
+  let userAborted = false;
+  const reliability = new TurnReliability({
+    metadata: () => session.getMetadata(),
+    headless: () => !!specialistBirth || session.getMetadata()?.orchestration?.role === 'worker',
+    waiting: () => userAborted || shouldExit || waitingHub > 0 || !!approvals?.hasPendingRequests()
+      || !!Object.keys(session.getAgentState()?.requests ?? {}).length || messageQueue.size() > 0
+      || nativeSchedules.hasActiveSchedules(),
+    nudge: text => {
+      if (text === CORRECTION) {
+        // ACP has no turn/steer. Yield only at the completed failed-tool
+        // boundary and await settlement before sending the correction.
+        correctingLoop = true;
+        void backend.cancel().catch(() => {});
+      } else backend.probeActiveTurn();
+    },
+    timeout: () => { void backend.cancel().catch(() => {}); },
+  });
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
   let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
 
@@ -1110,6 +1133,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     if (verbose) {
       log(`Backend message: ${JSON.stringify(msg).slice(0, 200)}`);
     }
+    reliability.agyMessage(msg);
+    if (msg.type === 'event' && msg.name === 'tool-progress') return;
     if (msg.type === 'tool-call') {
       specialistTurnTracker.onToolCall(msg.callId);
       nativeSchedules.observeToolCall(msg.toolName, msg.args, msg.callId);
@@ -1245,6 +1270,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       const mcpTarget = safeIdRe.test(rawMcpServer) && safeIdRe.test(rawMcpTool)
         ? ` (${rawMcpServer}/${rawMcpTool})`
         : '';
+      reliability.deny();
       specialistTurnTracker.onPermissionDenied(toolCallId, mcpTarget ? rawMcpServer + '/' + rawMcpTool : toolName);
       const check = payload?.memoryCheck;
       const diagnostic = check === 'grant_missing' || check === 'route_mismatch' || check === 'tool_policy' ? ' ' + check : '';
@@ -1291,7 +1317,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       specialistTurnTracker.onAssistantText(msg.textDelta);
       messageBuffer.addMessage(msg.textDelta, 'assistant');
     } else if (msg.type === 'status') {
-      const nextThinking = msg.status === 'running';
+      // ACP idle also marks the gap before a continuation. Publish idle at logical settlement.
+      const nextThinking = msg.status === 'running' || (msg.status === 'idle' && turnActive && !userAborted);
       if (thinking !== nextThinking) {
         thinking = nextThinking;
         session.keepAlive(thinking, 'remote');
@@ -1441,7 +1468,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       },
     },
   });
-  workerFailures = createWorkerFailureReporter({
+  workerFailures = createWorkerFailureReporter({ toolCount: () => reliability.toolCount,
     selfId: session.sessionId,
     metadata: () => session.getMetadata(),
     updateMetadata: (u) => session.updateMetadata(u),
@@ -1476,10 +1503,14 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     takeQueuedReportBody: (id, attempt, dispatchId) => consumeQueuedReport.takeBody(id, attempt, dispatchId),
     consumeQueuedReport,
     onReportDone: (taskId) => {
+      reliability.report();
       unreportedTurnGuard?.markExplicitReport();
       agentMail.autoArchive.scheduleAfterReportDone(taskId);
     },
-    onSpecialistReported: (action) => {
+    onSpecialistReported: (action, runId) => {
+      if (runId && runId !== specialistBirth?.runId) return;
+      if (action === 'report_progress') return reliability.checkpoint();
+      reliability.report();
       if (action === 'request_approval') {
         specialistUnreportedGuard?.markAwaitingApproval();
       } else {
@@ -1527,6 +1558,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }, 2000);
 
   async function handleAbort() {
+    userAborted = true;
+    reliability.stop();
     approvals?.abortAll();
     log('Abort requested');
     turnNotifications.onAbort();
@@ -1799,6 +1832,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       turnNotifications.onTurnStarted();
       lastTurnAssistantText = '';
       specialistTurnTracker.resetTurn();
+      userAborted = correctingLoop = false;
       turnActive = true;
       lastUpstreamRetrySummary = null;
       progressMonitor.setBusy(true);
@@ -1816,7 +1850,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       workerFailures?.observeTurnPrompt(batch.message);
       agentMail.observeTurnPrompt(batch.message);
       unreportedTurnGuard?.observeTurnPrompt(batch.message);
-      specialistUnreportedGuard?.onTurnStarted();
+      specialistUnreportedGuard?.onTurnStarted(batch.message);
       sendEnvelopes(sessionManager.startTurn());
       try {
         if (!backend.isAcpRunning) {
@@ -1947,18 +1981,39 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         const promptToSend = systemBlocks.length > 0
           ? `<yulor-system>\n${systemBlocks.join('\n\n')}\n</yulor-system>\n\n${batch.message}`
           : batch.message;
-        await backend.sendPrompt(process.cwd(), promptToSend, marketplaceBundle?.groupSafeOnly ? {
+        const groupFiles = marketplaceBundle?.groupSafeOnly ? {
           sessionId: session.sessionId,
           inbox: new Set(batch.attachments?.flatMap(a => a.file ? [a.file.path] : [])),
-        } : undefined);
+        } : undefined;
+        reliability.begin(batch.message);
+        const continueTurn = async (instruction: string) => {
+          lastTurnAssistantText = '';
+          specialistTurnTracker.resetTurn();
+          await backend.sendPrompt(process.cwd(), instruction, groupFiles);
+        };
+        try {
+          await backend.sendPrompt(process.cwd(), promptToSend, groupFiles);
+        } catch (error) {
+          if (!correctingLoop || userAborted || shouldExit || reliability.timedOut || !isAgyTurnCancelledError(error)) throw error;
+          correctingLoop = false;
+          await continueTurn(CORRECTION);
+        }
+        const finishAttempt = () => reliability.end(backend.endedNormally && !userAborted,
+          userAborted ? undefined : backend.abnormalStopReason);
+        let decision = finishAttempt();
+        if (decision === 'retry') {
+          await continueTurn(RESCUE);
+          decision = finishAttempt();
+        }
+        if (decision === 'failed') throw new Error(reliability.failureReason);
         if (catalogTurn.sentFullCatalog) marketplaceCatalogInjected = true;
         if (!isSlashCommand) restoreOwnerRoster = false;
         if (appendPromptPlan) appendSystemPromptTracker.commit(appendPromptPlan.nextState);
         if (shouldPrependAutoTitle) autoTitleAttempted = true;
         sendEnvelopes(sessionManager.endTurn('completed'));
-        await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
+        if (reliability.visible) await unreportedTurnGuard?.onTurnCompleted(lastTurnAssistantText);
         const specialistSnap = specialistTurnTracker.getSnapshot();
-        await settleSpecialistTurnOutput(specialistUnreportedGuard, {
+        if (reliability.visible || specialistSnap.deniedPermissionInTurn) await settleSpecialistTurnOutput(specialistUnreportedGuard, {
           lastTurnAssistantText,
           postToolAssistantText: specialistSnap.postToolAssistantText,
           deniedPermissionInTurn: specialistSnap.deniedPermissionInTurn,
@@ -1978,7 +2033,16 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         nativeSchedules.refresh();
         turnNotifications.onTurnSettled('completed');
       } catch (error) {
-        if (isAgyTurnCancelledError(error)) {
+        if (reliability.timedOut || (error instanceof Error && error.message === reliability.failureReason)) {
+          const reason = reliability.failureReason;
+          session.sendSessionEvent({ type: 'message', message: reason });
+          await workerFailures?.onFailure(reason, true);
+          await specialistUnreportedGuard?.onTurnFailed(reason, { fatal: false });
+          await liveMissionRuntime?.onTurnError(reason);
+          await dynamicMission?.onTurnError(reason);
+          sendEnvelopes(sessionManager.endTurn('failed'));
+          turnNotifications.onTurnSettled('failed');
+        } else if (isAgyTurnCancelledError(error)) {
           log('Turn cancelled');
           await specialistUnreportedGuard?.onTurnFailed('专员执行被中止或工具权限被拦截，已自动结单。');
           sendEnvelopes(sessionManager.endTurn('cancelled'));
@@ -1997,6 +2061,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           turnNotifications.onTurnSettled('failed');
         }
       }
+      reliability.stop();
       progressMonitor.setBusy(false);
       lastUpstreamRetrySummary = null;
       thinking = false;

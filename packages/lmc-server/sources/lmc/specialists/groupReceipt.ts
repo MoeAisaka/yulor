@@ -68,6 +68,12 @@ export function specialistFileIds(items: readonly SpecialistDeliverable[], origi
     return [...ids];
 }
 
+export function failureDetail(run: SpecialistRun): string {
+    const summary = run.summary || '';
+    if (run.error && !summary.includes(run.error)) return [summary, run.error].filter(Boolean).join('\n');
+    return summary || run.progressNote || '';
+}
+
 export function groupReceipt(run: SpecialistRun, origin: string, isPublic: (id: string) => boolean) {
     const target = run.dingtalkGroupReplyTarget;
     if (!target) return null;
@@ -77,7 +83,10 @@ export function groupReceipt(run: SpecialistRun, origin: string, isPublic: (id: 
     const failed = run.status === 'failed';
     const title = (label(run.specialistName) || '数字专员') + (failed ? ' 未能完成任务' : ' 已完成任务');
     const nick = label(target.senderNick || '') || (target.senderStaffId ? '提问人' : '');
-    const summary = cleanGroupSummary((failed ? run.error : run.summary) || '');
+    const summary = failed && run.partialResult && run.summary?.startsWith('已完成进展与产出：')
+        ? [cleanGroupSummary((run.summary || '').split('\n').slice(0, 2).join('\n')),
+            '续跑建议：核对已有成果，从中断处继续。' + (/^sr_[a-z0-9]{10,32}$/.test(run.id) ? '原运行单号：' + run.id : '')].join('\n\n')
+        : cleanGroupSummary((failed ? failureDetail(run) : run.summary) || '');
     const reports = publicGroupReports(run.deliverables, origin, isPublic);
     return {
         title,

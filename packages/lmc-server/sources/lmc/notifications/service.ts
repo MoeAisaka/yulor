@@ -63,7 +63,7 @@ export interface UnifiedNotifierDeps {
     now?: () => number;
 }
 
-const SESSION_DM_COOLDOWN_MS = 15_000;
+const SESSION_DM_COOLDOWN_MS = 60_000;
 const SESSION_COOLDOWN_MAX = 2_000;
 const sessionDmCooldowns = new Map<string, number>();
 
@@ -998,7 +998,7 @@ export async function notifyConsoleDm(deps: UnifiedNotifierDeps, accountId: stri
  * - `done` defaults OFF (opt-in per member) and respects `dingtalkOnlyWhenAway`
  * - `permission` / `question` default ON and are NEVER suppressed by `dingtalkOnlyWhenAway`
  *   (matching Web Push: an open tab on another device must never swallow a blocking approval/question)
- * - 15s cooldown per (user, session, kind), and skips DingTalk-bot-originated sessions to avoid echo loops.
+ * - 60s cooldown per (user, session, kind), and skips DingTalk-bot-originated sessions to avoid echo loops.
  */
 export async function notifySessionEventDingtalk(
     deps: UnifiedNotifierDeps,
@@ -1048,8 +1048,9 @@ export async function notifySessionEventDingtalk(
     }
 
     const nowMs = (deps.now ?? Date.now)();
-    const cooldownKey = `${input.userId}|${input.sessionId}|${input.kind}`;
-    const lastSent = sessionDmCooldowns.get(cooldownKey) ?? 0;
+    const cooldownKey = JSON.stringify([input.userId, input.sessionId, input.kind,
+        blocking ? [input.data?.requestId, input.data?.toolCallId].find(id => typeof id === 'string' && id) ?? '' : '']);
+    const lastSent = sessionDmCooldowns.get(cooldownKey) ?? -Infinity;
     if (nowMs - lastSent < SESSION_DM_COOLDOWN_MS) {
         return { sent: false, reason: 'cooldown' };
     }
@@ -1465,10 +1466,59 @@ export async function notifySpecialistApprovalRequired(
     });
 }
 
+// Keep retries, changed errors and recovery paired to the same specialist/owner.
+// Serialize delivery so a racing recovery cannot precede its warning.
+export function scheduledIncidentGate(now = Date.now) {
+    const open = new Map<string, { error: string; at: number }>();
+    const tails = new Map<string, Promise<unknown>>();
+    return async (key: string, failure: string | null, send: () => Promise<boolean>) => {
+        const pending = (tails.get(key) ?? Promise.resolve()).then(async () => {
+            const last = open.get(key);
+            if (failure === null) {
+                open.delete(key);
+                return { notify: !!last, sent: !!last && await send().catch(() => false) };
+            }
+            const error = failure.toLowerCase().replace(/\b(?:sr_|sp_)[\w-]+|[a-f\d-]{12,}|\d{4,}|\d+(?=\s*(?:ms|s|秒))/g, '#')
+                .replace(/\s+/g, ' ').trim().slice(0, 300);
+            if (last?.error === error && now() - last.at < 2 * 60 * 60_000) return { notify: false, sent: false };
+            const sent = await send().catch(() => false);
+            if (!sent) return { notify: true, sent: false };
+            open.delete(key);
+            open.set(key, { error, at: now() });
+            if (open.size > 4096) open.delete(open.keys().next().value!);
+            return { notify: true, sent };
+        });
+        tails.set(key, pending);
+        try { return await pending; } finally { if (tails.get(key) === pending) tails.delete(key); }
+    };
+}
+
+// A missed DM can fall back to Web Push. Only recover recipients who saw a warning.
+export async function notifyScheduledIncident(deps: UnifiedNotifierDeps, gate: ReturnType<typeof scheduledIncidentGate>, input: {
+    specialistId: string; name: string; owner: string; recipients: string[]; failure: string | null;
+}) {
+    const title = '数字员工运行提醒';
+    const body = sanitizeNotificationLine(input.name, 40) + (input.failure === null ? ' 已恢复运行。' : ' 运行失败，请查看运行记录。');
+    const decisions = await Promise.all([...new Set(input.recipients)].map(accountId =>
+        gate(JSON.stringify([input.specialistId, input.owner, accountId]), input.failure, async () => {
+            if (accountId === input.owner && await notifyConsoleDm(deps, accountId, title, body).catch(() => false)) return true;
+            const recipient = await deps.loadRecipient?.(accountId);
+            if (!recipient || recipient.accountId !== accountId) return false;
+            const outcome = await deps.deliverWebPush(accountId, { title, body, kind: 'done', sessionId: null, url: '/' });
+            return !!outcome && typeof outcome === 'object' && 'delivered' in outcome && Number(outcome.delivered) > 0;
+        })));
+    // Keep the first inbox record even when all transports are unavailable.
+    // Retrying a missed recipient alone should not repeat everyone else's inbox.
+    return decisions.some(decision => decision.sent) || (decisions.length > 0 && decisions.every(decision => decision.notify));
+}
+
 export async function notifySpecialistRunFinished(
     deps: UnifiedNotifierDeps,
     input: {
         runId: string;
+        skipPushFor?: string;
+        incidentHandled?: boolean;
+        groupReceipt?: boolean;
         triggerKind?: 'manual' | 'schedule' | 'webhook';
         sourceSessionId?: string | null;
         reviewReturned?: boolean;
@@ -1480,7 +1530,7 @@ export async function notifySpecialistRunFinished(
         recipientAccountIds: string[];
     },
 ): Promise<{ webPushAttempted: number; dingtalkAttempted: number }> {
-    const internal = input.triggerKind === 'manual' && Boolean(input.sourceSessionId);
+    const internal = !input.groupReceipt && input.triggerKind === 'manual' && Boolean(input.sourceSessionId);
     const reviewReturned = input.status === 'failed' && input.reviewReturned === true;
     if ((internal && (input.status !== 'failed' || reviewReturned)) || !deps.loadRecipient || input.recipientAccountIds.length === 0) {
         return { webPushAttempted: 0, dingtalkAttempted: 0 };
@@ -1505,7 +1555,7 @@ export async function notifySpecialistRunFinished(
         pushUrl: '/',
         dingtalkTitle: `${name} ${badge} · ${taskTitle}`,
         dingtalkMarkdown: '',
-        shouldSendWebPush: () => !isOk,
+        shouldSendWebPush: recipient => !input.groupReceipt && !input.incidentHandled && !isOk && recipient.accountId !== input.skipPushFor,
         shouldSendDingtalk: () => false,
         inbox: {
             kind: inboxKind,

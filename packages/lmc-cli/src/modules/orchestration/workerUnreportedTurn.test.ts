@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Metadata } from '@/api/types';
+import { hasCurrentReply, TurnReliability } from '../common/turnReliability';
 import { createWorkerUnreportedTurnGuard } from './workerUnreportedTurn';
 
 function makeWorkerMetadata(state: 'dispatched' | 'done' = 'dispatched'): Metadata {
@@ -27,6 +28,23 @@ function makeWorkerMetadata(state: 'dispatched' | 'done' = 'dispatched'): Metada
 }
 
 describe('createWorkerUnreportedTurnGuard', () => {
+    it('forwards a background wakeup after the previous turn ended with no text', async () => {
+        const meta = makeWorkerMetadata();
+        const sendMail = vi.fn(async () => ({ ok: true as const }));
+        const guard = createWorkerUnreportedTurnGuard({ selfId: 'worker-1', metadata: () => meta,
+            updateMetadata: async () => {}, sendMail });
+        const turn = new TurnReliability({ metadata: () => meta, waiting: () => true, headless: () => true,
+            nudge: vi.fn(), timeout: vi.fn() });
+        guard.observeTurnPrompt('[task review-round-1 · attempt 1]\ndispatch  disp-123\ngoal  run\nacceptance  ok');
+        turn.begin('start');
+        expect(turn.end(true)).toBe('finish');
+        expect(turn.visible).toBe(0);
+        for (const reply of [' \n', 'background build complete']) {
+            if (hasCurrentReply(reply)) await guard.onTurnCompleted(reply);
+        }
+        expect(sendMail).toHaveBeenCalledExactlyOnceWith('hub-1', expect.stringContaining('background build complete'));
+    });
+
     it('keeps the executing turn distinct from subsequent deliveries and ordinary chat', async () => {
         const meta = makeWorkerMetadata();
         const board = meta.orchestration!.board!;

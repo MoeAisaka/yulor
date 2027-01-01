@@ -1,3 +1,4 @@
+import { TurnReliability, RESCUE } from '@/modules/common/turnReliability';
 import { EventEmitter } from 'node:events';
 import {
   chmodSync,
@@ -316,6 +317,57 @@ describe('AgyBackend persistent ACP mode', () => {
       }
     },
   );
+
+  it.each(['max_tokens', 'max_turn_requests', 'refusal'])('fails empty ACP %s immediately without a rescue', async stopReason => {
+    const proc = createMockAcpProcess((msg, p) => {
+      if (msg.id !== undefined) p.send({ jsonrpc: '2.0', id: msg.id, result:
+        msg.method === 'initialize' ? { protocolVersion: 1 } : msg.method === 'session/new' ? sessionCatalogPayload('acp-stop')
+        : msg.method === 'session/prompt' ? { stopReason } : {} });
+    });
+    const backend = new AgyBackend({ cwd: '/work', permissionMode: 'acceptEdits', model: 'Gemini 4 Argon (High)',
+      spawnFn: (() => proc) as unknown as SpawnFn });
+    const turn = new TurnReliability({ metadata: () => null, waiting: () => false, headless: () => false, nudge: vi.fn(), timeout: vi.fn() });
+    backend.onMessage(msg => turn.agyMessage(msg));
+    try {
+      await backend.startSession();
+      turn.begin('first');
+      await backend.sendPrompt('/work', 'first');
+      expect(turn.end(backend.endedNormally, backend.abnormalStopReason)).toBe('failed');
+      expect(turn.failureReason).toContain(stopReason);
+      expect(proc.sent.filter(m => m.method === 'session/prompt')).toHaveLength(1);
+    } finally { await backend.dispose(); }
+  });
+
+  it('recognizes a thought-only ACP end_turn and reuses the same session for one answer-only continuation', async () => {
+    let count = 0;
+    const proc = createMockAcpProcess((msg, p) => {
+      if (msg.method === 'session/prompt') {
+        expect(msg.params.sessionId).toBe('acp-empty');
+        count++;
+        for (const [kind, text] of [['agent_thought_chunk', 'thinking'], ['agent_message_chunk', count === 1 ? '\n' : 'answer']]) {
+          p.send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-empty',
+            update: { sessionUpdate: kind, content: { type: 'text', text } } } });
+        }
+      }
+      if (msg.id !== undefined) p.send({ jsonrpc: '2.0', id: msg.id, result:
+        msg.method === 'initialize' ? { protocolVersion: 1 } : msg.method === 'session/new' ? sessionCatalogPayload('acp-empty')
+        : msg.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
+    });
+    const backend = new AgyBackend({ cwd: '/work', permissionMode: 'acceptEdits', model: 'Gemini 4 Argon (High)',
+      spawnFn: (() => proc) as unknown as SpawnFn });
+    const turn = new TurnReliability({ metadata: () => null, waiting: () => false, headless: () => false, nudge: vi.fn(), timeout: vi.fn() });
+    backend.onMessage(msg => turn.agyMessage(msg));
+    try {
+      await backend.startSession();
+      turn.begin('first');
+      await backend.sendPrompt('/work', 'first');
+      expect(turn.end(backend.endedNormally)).toBe('retry');
+      await backend.sendPrompt('/work', RESCUE);
+      expect(turn.end(backend.endedNormally)).toBe('finish');
+      expect(count).toBe(2);
+      expect(proc.sent.filter(m => m.method === 'session/new')).toHaveLength(1);
+    } finally { await backend.dispose(); }
+  });
 
   it('defaults to persistent agy acp --stdio across multiple turns with dynamic model/mode updates', async () => {
     const spawnCalls: { args: string[]; opts: any }[] = [];
@@ -5642,7 +5694,7 @@ describe('AgyBackend persistent ACP mode', () => {
       })) as unknown) as SpawnFn;
 
     const backend = new AgyBackend({
-      cwd: workDir,
+      cwd: workDir, agyHomeDir: workDir,
       permissionMode: 'default',
       autonomousPollMs: 0,
       spawnFn,
