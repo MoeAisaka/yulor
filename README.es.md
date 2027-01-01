@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.239` · `Agent 1.2.379`** — Las respuestas del centro mantienen su orden al llegar un informe. Los especialistas pueden seguir esperando informes si se les deniega el uso de una herramienta. Los motores desactivados desaparecen de la lista en la siguiente actualización de estado.
+> **`v2.10.240` · `Agent 1.2.380`** — Los especialistas que reciben tareas desde un grupo y sus agentes conservan sus herramientas autorizadas. El bot del grupo solo puede usar las herramientas de lectura aprobadas para grupos.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

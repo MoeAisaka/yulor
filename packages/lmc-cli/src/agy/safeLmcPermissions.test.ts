@@ -285,6 +285,9 @@ describe('isGroupSafeMcpPermissionRequest', () => {
             { Subagents: [Object.create(image)] },
             { TypeName: 'image-generator', Subagents: [{ TypeName: 'self' }] },
             { TypeName: 'image-generator', Subagents: [{ TypeName: 'image-generator' }] },
+            { TypeName: 'image-generator', subagents: [{ TypeName: 'self' }] },
+            { TypeName: 'image-generator', '\u017fubagents': [{ TypeName: 'self' }] },
+            { Subagents: [{ TypeName: 'image-generator', typeName: 'self' }] },
         ]) {
             expect(ask('yolo', invalid)).toBe(false);
         }

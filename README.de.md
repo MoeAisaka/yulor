@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.239` · `Agent 1.2.379`** — Wenn ein Worker Bericht erstattet, bleiben die Antworten des Hubs in der richtigen Reihenfolge. Spezialisten können nach einer abgelehnten Werkzeuganfrage weiter auf Berichte warten. Deaktivierte Engines verschwinden beim nächsten Statussignal aus der Liste.
+> **`v2.10.240` · `Agent 1.2.380`** — Spezialisten, die aus Gruppenchats beauftragt werden, und ihre Worker behalten ihre freigegebenen Werkzeuge. Der Gruppenbot selbst darf weiterhin nur für Gruppen freigegebene Lesewerkzeuge nutzen.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

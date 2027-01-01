@@ -1265,6 +1265,11 @@ export function isSpecialistAuthorizedPermissionRequest(
     if (toolCall.name === 'invoke_subagent') {
       const input = extractVerifiedToolInput(toolCall);
       if (!input) return false;
+      const hasAliasKey = (obj: Record<string, unknown>) => Object.keys(obj).some((key) => {
+        const upper = key.toUpperCase();
+        return (upper === 'TYPENAME' && key !== 'TypeName') || (upper === 'SUBAGENTS' && key !== 'Subagents');
+      });
+      if (hasAliasKey(input)) return false;
       const hasTopType = Object.hasOwn(input, 'TypeName');
       const hasSubagents = Object.hasOwn(input, 'Subagents');
       // Reject mixed payloads so a spoofed top-level TypeName can never mask other Subagents entries.
@@ -1273,6 +1278,7 @@ export function isSpecialistAuthorizedPermissionRequest(
         return Array.isArray(input.Subagents)
           && input.Subagents.length > 0
           && input.Subagents.every((entry) => isPlainObject(entry)
+            && !hasAliasKey(entry)
             && Object.hasOwn(entry, 'TypeName')
             && entry.TypeName === 'image-generator');
       }

@@ -291,7 +291,8 @@ function combine(base: string, extra: unknown) {
 
 /** Never merge personal environment, SSH, platform grants, workflows or private pinned contexts. */
 export function extendRunBundle(base: MarketplaceRuntimeBundle, member?: MarketplaceRuntimeBundle,
-    business?: RuntimeMcpServerSpec[], sourceSessionId?: string | null): MarketplaceRuntimeBundle {
+    business?: RuntimeMcpServerSpec[], sourceSessionId?: string | null,
+    reservedBusiness?: readonly RuntimeMcpServerSpec[]): MarketplaceRuntimeBundle {
     if (base.quickAskOnly || base.confidentialOnly || (!base.specialistServiceOnly && !base.groupSafeOnly)) return base;
     const caller = !business && !base.groupSafeOnly && base.specialistServiceOnly ? member : undefined;
     if (!caller && !business) return base;
@@ -299,25 +300,39 @@ export function extendRunBundle(base: MarketplaceRuntimeBundle, member?: Marketp
         (s.transport === 'http' || s.transport === 'sse' || s.transport === 'sql')
         && !s.allowedPrivateIps?.length && !['lmc', 'happy', 'nowledge-mem', 'yulor-desktop'].includes(s.serverName.toLowerCase()));
     const skills = caller?.skills.filter(s => s.origin !== 'context_offload') ?? [];
-    const names = new Set(servers.map(s => s.serverName));
+    const reservedNames = new Set([...servers, ...(reservedBusiness ?? [])].map(s => s.serverName));
     const slugs = new Set(skills.map(s => s.slug));
     const ids = new Set([...servers, ...skills].map(s => s.itemId));
     if (caller?.builtinRequiredMcps.includes('nowledge-mem')) ids.add('nowledge-mem');
-    const mcpServers = business ?? [...servers, ...base.mcpServers.filter(s => !names.has(s.serverName) && !ids.has(s.itemId))];
+    const reservedIds = new Set([...ids, ...(reservedBusiness ?? []).map(s => s.itemId)]);
+    const replaceWithBusiness = Boolean(business && base.groupSafeOnly);
+    const keepBaseServer = (s: RuntimeMcpServerSpec) => !reservedNames.has(s.serverName)
+        && !reservedIds.has(s.itemId) && !(business && s.serverRelay);
+    const keptBaseServers = replaceWithBusiness ? [] : base.mcpServers.filter(keepBaseServer);
+    const droppedBaseIds = new Set(replaceWithBusiness ? []
+        : base.mcpServers.filter(s => !keepBaseServer(s)).map(s => s.itemId));
+    const mcpServers = replaceWithBusiness ? business! : [...servers, ...keptBaseServers];
     const allSkills = [...skills, ...base.skills.filter(s => !slugs.has(s.slug) && !ids.has(s.itemId))];
     const activeMcps = [...servers.map(s => ({ id: s.itemId, name: s.name, serverName: s.serverName,
         locked: s.locked, managedByAdmin: !!s.adminManaged })), ...base.summary.activeMcps.filter(s =>
-        business ? s.id === 'lmc' : !names.has(s.serverName) && !ids.has(s.id))];
+        replaceWithBusiness ? s.id === 'lmc'
+            : !reservedNames.has(s.serverName) && !reservedIds.has(s.id) && !droppedBaseIds.has(s.id))];
     const activeSkills = allSkills.map(s => ({ id: s.itemId, name: s.name, slug: s.slug, locked: s.locked }));
+    const catalogDigest = replaceWithBusiness
+        ? base.catalogDigest.filter(item => item.kind !== 'mcp' || item.id === 'lmc')
+        : droppedBaseIds.size > 0
+            ? base.catalogDigest.filter(item => item.kind !== 'mcp' || !droppedBaseIds.has(item.id))
+            : base.catalogDigest;
     return {
-        ...base, mcpServers, skills: allSkills,
-        ...(business ? {
+        ...base, mcpServers, skills: allSkills, catalogDigest,
+        ...(replaceWithBusiness ? {
             builtinRequiredMcps: base.builtinRequiredMcps.filter(id => id === 'lmc'),
-            catalogDigest: base.catalogDigest.filter(item => item.kind !== 'mcp' || item.id === 'lmc'),
         } : {}),
         ...(base.specialistServiceOnly ? { specialistInheritedItemIds: [...ids] } : {}),
         ...(caller ? { specialistMemberRun: true as const, ...(sourceSessionId ? { specialistSourceSessionId: sourceSessionId } : {}) } : {}),
-        mcpRevision: combine(base.mcpRevision, business ? business.map(s => [s.itemId, s.serverName]) : [caller?.mcpRevision, [...ids]]),
+        mcpRevision: combine(base.mcpRevision, business
+            ? [business.map(s => [s.itemId, s.serverName]), [...droppedBaseIds].sort()]
+            : [caller?.mcpRevision, [...ids]]),
         hotRevision: combine(base.hotRevision, [caller?.hotRevision, activeSkills]),
         summary: { ...base.summary, activeMcps, activeSkills, mcpCount: activeMcps.length, skillCount: activeSkills.length },
     };

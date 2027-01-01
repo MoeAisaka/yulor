@@ -538,6 +538,8 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             if (isGroupRun(spec)) return groupPrincipal(actor) ? marketplaceStore.groupBusinessServers() : [];
             return undefined;
         };
+        const reservedGroupServers = (spec: RuntimeScope | null) =>
+            isGroupRun(spec) ? marketplaceStore.groupBusinessServers() : undefined;
 
         const eligibleCaller = (accountId: string, spec: RuntimeScope | null, identity: MarketplaceRuntimeIdentity | null) => {
             if (!identity || identity.dingtalkOffboarded || identity.username?.startsWith('__specialist__')
@@ -619,7 +621,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             } as const;
             if (!specialistServiceOnly && !groupSafeOnly) return marketplaceStore.getRevisions(actor.id, actor.role, identity, options);
             const base = marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, { ...options, skipCommunityUsage: true });
-            const { revision, hotRevision, mcpRevision } = extendRunBundle(base, member, business, source);
+            const { revision, hotRevision, mcpRevision } = extendRunBundle(base, member, business, source, reservedGroupServers(specScope));
             return { revision, hotRevision, mcpRevision };
         });
 
@@ -1921,7 +1923,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             });
-            const runtime = extendRunBundle(base, member, business, source);
+            const runtime = extendRunBundle(base, member, business, source, reservedGroupServers(specScope));
             if (runtime.specialistMemberRun && project) runtime.specialistMemberProject = project;
             return runtime;
         });

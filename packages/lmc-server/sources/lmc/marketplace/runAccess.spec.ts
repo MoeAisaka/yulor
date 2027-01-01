@@ -19,6 +19,8 @@ import * as upstream from '../resourceHub/tlsPin';
 
 const scope = { sessionId: 'service-session', machineId: 'machine', specialistService: true as const,
     specialistId: 'sp_abcdefgh', specialistRunId: 'sr_1234567890' };
+const isolatedScope = { ...scope, specialistRunId: 'sr_groupiso0001' };
+const childScope = { ...isolatedScope, sessionId: 'child-session', specialistChildWorker: true as const, parentSessionId: isolatedScope.sessionId };
 const group = { sessionId: 'group-chat', machineId: 'machine', botMode: 'group' as const };
 const rootsChanged = { jsonrpc: '2.0', method: 'notifications/roots/list_changed', params: {} };
 const cancelled = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 0, reason: 'Turn ended' } };
@@ -53,6 +55,7 @@ describe('per-run service and live group grants', () => {
     let allowed: boolean;
     let personalOwner: string | undefined;
     let department: string | undefined;
+    let specialistAllowedIds: string[];
     beforeEach(() => {
         dir = mkdtempSync(join(tmpdir(), 'marketplace-grant-'));
         vi.stubEnv('DATA_DIR', dir);
@@ -61,10 +64,13 @@ describe('per-run service and live group grants', () => {
         allowed = true;
         personalOwner = undefined;
         department = undefined;
+        specialistAllowedIds = ['pack'];
         app = Fastify();
         registerMarketplaceRoutes(app, {
             origin: 'https://app.example.test',
             verifyToken: async token => token === 'service' ? { userId: 'service', kind: 'session', extras: scope }
+                : token === 'iso-service' ? { userId: 'service', kind: 'session', extras: isolatedScope }
+                : token === 'child' ? { userId: 'service', kind: 'session', extras: childScope }
                 : token === 'group' ? { userId: personalOwner ?? 'host', kind: 'session', extras: group } : null,
             loadAccountRole: async id => ({ id, enabled: true, role: id === 'host' ? 'admin' : 'member' }),
             loadAccountIdentity: async accountId => ({ accountId, username: accountId, role: accountId === 'host' ? 'admin' : 'member' }),
@@ -74,7 +80,7 @@ describe('per-run service and live group grants', () => {
             resolveGroupPrincipal: (session, hostId) => hasLiveGroupSpeaker(session)
                 ? { hostId, personalOwnerAccountId: personalOwner, speakerId: getActiveGroupSpeakerAccountId(session), conversationId: 'channel' } : null,
             resolveSpecialistIdentityAccountId: () => 'caller',
-            resolveSpecialistAllowedItemIds: () => ['pack'],
+            resolveSpecialistAllowedItemIds: () => specialistAllowedIds,
             resolveSpecialistMemory: (id, sc) => resolveSpecialistMemoryGrant(id, sc, async username => ({ username, topDeptId: '42' })),
         });
     });
@@ -213,6 +219,11 @@ describe('per-run service and live group grants', () => {
         bindGroupRun(run as never, { ...claim, speakerId: 'next' });
         expect(groupRunPrincipal('service', scope)).toEqual(claim);
         expect(manualCaller('service', scope)).toBeNull();
+        const serviceTool = marketplaceStore.createAdminCatalogItem('host', {
+            kind: 'mcp', name: 'Log Query', description: 'Team log query', category: 'custom', policy: 'required',
+            mcp: { serverName: 'team-log-query', transport: 'http', url: 'https://mcp.example.test/logs', fields: [] },
+        });
+        specialistAllowedIds = ['nowledge-mem', serviceTool.id];
         marketplaceStore.updateSubscription('first', 'member', 'dingtalk-docs', {
             enabled: true, secrets: { url: 'https://mcp-gw.dingtalk.com/server/fixture-first' },
         });
@@ -222,6 +233,13 @@ describe('per-run service and live group grants', () => {
         expect(bundle.specialistMemberRun).toBeUndefined();
         expect(bundle.specialistCallerReadOnlySpaceId).toBeUndefined();
         expect(bundle.specialistInheritedItemIds).toContain('dingtalk-docs');
+        expect(bundle.mcpServers.map((s: any) => s.serverName)).toEqual(expect.arrayContaining(['dingtalk-docs', 'team-log-query']));
+        expect(bundle.summary.activeMcps.map((s: any) => s.serverName)).toEqual(expect.arrayContaining(['dingtalk-docs', 'team-log-query']));
+        expect(bundle.catalogDigest.map((i: any) => i.serverName)).toContain('team-log-query');
+        expect(bundle.specialistSharedMemorySpace).toBe('shared-all');
+        // Direct group bot sessions must still restrict mcpServers strictly to group business servers.
+        const groupBundle = (await app.inject({ url: '/v1/lmc/marketplace/runtime', headers: { authorization: 'Bearer group' } })).json();
+        expect(groupBundle.mcpServers.map((s: any) => s.serverName)).not.toContain('team-log-query');
         const send = vi.spyOn(upstream, 'pinnedHttpStreamRequest').mockImplementation(async () => ({
             status: 200, headers: { 'content-type': 'application/json' }, stream: Readable.from(['{}']), abort: vi.fn(),
         }) as never);
@@ -240,6 +258,58 @@ describe('per-run service and live group grants', () => {
         expect((await post('read_document')).statusCode).toBe(403);
         expect(send).toHaveBeenCalledTimes(1);
         expect(groupRunPrincipal('service', scope)).toBeNull();
+    });
+    it('never downgrades overlapping group business tools to direct when unbound, revoked, or on child workers', async () => {
+        const { run } = ledger();
+        run.id = isolatedScope.specialistRunId;
+        run.triggeredByAccountId = null;
+        Object.assign(run, { dingtalkGroupReplyTarget: { conversationId: 'channel' } });
+        const overlapDirect = marketplaceStore.createAdminCatalogItem('host', {
+            kind: 'mcp', name: 'DataWorks Overlap', description: 'Group business service', category: 'custom', policy: 'required',
+            mcp: { serverName: 'dataworks-lan', transport: 'http', quickAskAllowed: true, url: 'https://mcp.example.test/dw', fields: [] },
+        });
+        const ownDirect = marketplaceStore.createAdminCatalogItem('host', {
+            kind: 'mcp', name: 'Own Log Query', description: 'Specialist log tool', category: 'custom', policy: 'required',
+            mcp: { serverName: 'team-log-query', transport: 'http', url: 'https://mcp.example.test/logs', fields: [] },
+        });
+        const ownRelay = marketplaceStore.createAdminCatalogItem('host', {
+            kind: 'mcp', name: 'Private Relay Tool', description: 'Non-group relay tool', category: 'custom', policy: 'required',
+            mcp: { serverName: 'internal-relay-only', transport: 'http', serverRelay: true, url: 'https://mcp.example.test/relay', fields: [] },
+        });
+        specialistAllowedIds = ['nowledge-mem', overlapDirect.id, ownDirect.id, ownRelay.id];
+        const fetchRuntimeAndRev = async (token: string) => {
+            const headers = { authorization: `Bearer ${token}` };
+            const runtime = (await app.inject({ url: '/v1/lmc/marketplace/runtime', headers })).json();
+            const revisions = (await app.inject({ url: '/v1/lmc/marketplace/revisions', headers })).json();
+            expect(revisions.mcpRevision).toBe(runtime.mcpRevision);
+            return runtime;
+        };
+
+        // 1. Unbound speaker (no bindGroupRun): overlapping dataworks-lan must NOT fall back to direct; ownRelay hidden; ownDirect kept.
+        const unbound = await fetchRuntimeAndRev('iso-service');
+        expect(unbound.mcpServers.map((s: any) => s.serverName)).toEqual(['team-log-query']);
+        expect(unbound.summary.activeMcps.map((s: any) => s.serverName)).not.toContain('dataworks-lan');
+        expect(unbound.summary.activeMcps.map((s: any) => s.serverName)).not.toContain('internal-relay-only');
+        expect(unbound.catalogDigest.map((i: any) => i.serverName)).not.toContain('internal-relay-only');
+        expect(unbound.specialistSharedMemorySpace).toBe('shared-all');
+
+        // 2. Bound speaker with active group allowlist: overlapping dataworks-lan stays strictly serverRelay alongside ownDirect.
+        bindGroupRun(run as never, { speakerId: 'first', hostId: 'host', conversationId: 'channel' });
+        const bound = await fetchRuntimeAndRev('iso-service');
+        expect(bound.mcpServers.find((s: any) => s.serverName === 'dataworks-lan')).toMatchObject({ serverRelay: true });
+        expect(bound.mcpServers.map((s: any) => s.serverName)).toContain('team-log-query');
+        expect(bound.mcpServers.map((s: any) => s.serverName)).not.toContain('internal-relay-only');
+
+        // 3. Child worker of the group specialist: overlapping dataworks-lan must NOT fall back to direct, ownDirect still kept.
+        const child = await fetchRuntimeAndRev('child');
+        expect(child.mcpServers.map((s: any) => s.serverName)).toEqual(['team-log-query']);
+        expect(child.mcpServers.map((s: any) => s.serverName)).not.toContain('dataworks-lan');
+
+        // 4. Group allowlist revoked: overlapping dataworks-lan must NOT fall back to direct.
+        allowed = false;
+        const revoked = await fetchRuntimeAndRev('iso-service');
+        expect(revoked.mcpServers.map((s: any) => s.serverName)).toEqual(['team-log-query']);
+        expect(revoked.mcpServers.map((s: any) => s.serverName)).not.toContain('dataworks-lan');
     });
     it('uses stateless speaker-first business resolution, host fallback only on missing access, and rejects mutations', async () => {
         const entry = marketplaceStore.createAdminCatalogItem('host', {

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.239 — Hub timelines, specialist tools and engine availability",
+  "latestTitle": "Yulor 2.10.240 — Group specialist tool retention and subagent key hardening",
   "entries": [
+    {
+      "title": "Yulor 2.10.240 — Group specialist tool retention and subagent key hardening",
+      "summary": "2027-01-01 · Specialists dispatched from group chats now keep their approved service tools alongside group read-only tools, and subagent permission checks reject case-variant keys.",
+      "markdown": "- **Group specialist tools** Fixed an issue where group business servers replaced a dispatched specialist's own admin-approved service MCPs and shared memory; group-dispatched specialists and their child workers now retain their approved service tools while overlaying group read-only business tools. Direct group bot chats remain strictly restricted to group-safe read-only tools.\n- **Agent 1.2.380** Hardened autonomous specialist image-generator permission checks to reject case-variant `TypeName` and `Subagents` keys against case-insensitive JSON decoding."
+    },
     {
       "title": "Yulor 2.10.239 — Hub timelines, specialist tools and engine availability",
       "summary": "2027-01-01 · Hub replies stay in order, specialists can wait for worker reports after a tool denial, and disabled engines leave the availability list.",

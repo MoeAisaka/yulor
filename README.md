@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.239` · `Agent 1.2.379`** — Hub replies stay in order when a worker reports back. Specialists can keep waiting for reports after a tool request is denied. Disabled engines disappear from the list at the next heartbeat.
+> **`v2.10.240` · `Agent 1.2.380`** — Specialists dispatched from group chats and their workers keep their approved tools. The group bot itself can still use only read-only tools approved for groups.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
