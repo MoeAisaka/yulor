@@ -20,6 +20,8 @@ const PAGE_WIDTH = 1280;
 const HISTORY_WIDTH = 84;
 /** Time for a navigation that was asked for right along with leaving. */
 const LEAVE_DELAY = 120;
+/** Each keeps to its own side while the page glides with the sidebar (`sidebarMotion.web.ts`). */
+const paneAnchor = (side: 'start' | 'end') => (Platform.OS === 'web' ? { dataSet: { lmcPaneAnchor: side } } : {}) as object;
 
 /** One module as a page: the same ground as the sidebar, no frame and no lines, only its name on top. */
 export const StandalonePage = React.memo(function StandalonePage({ title, testID, headerRight, children }: {
@@ -45,8 +47,8 @@ export const StandalonePage = React.memo(function StandalonePage({ title, testID
                             <Ionicons name="menu-outline" size={22} color={theme.colors.text} />
                         </Pressable>
                     )}
-                    <Text accessibilityRole="header" numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: desktop ? 20 : 18, lineHeight: 28, letterSpacing: -0.2, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
-                    {headerRight ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>{headerRight}</View> : null}
+                    <Text {...paneAnchor('start')} accessibilityRole="header" numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: desktop ? 20 : 18, lineHeight: 28, letterSpacing: -0.2, color: theme.colors.text, ...Typography.default('semiBold') }}>{title}</Text>
+                    {headerRight ? <View {...paneAnchor('end')} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>{headerRight}</View> : null}
                 </View>
                 <View style={{ flex: 1, minHeight: 0 }}>{children}</View>
             </View>

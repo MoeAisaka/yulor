@@ -12,13 +12,13 @@ const state = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
     Platform: { OS: 'web' },
     ScrollView: ({ children }: any) => React.createElement('div', {}, children),
-    View: ({ children, testID, style }: any) => {
+    View: ({ children, testID, style, dataSet }: any) => {
         const flat = Array.isArray(style) ? Object.assign({}, ...style.filter(Boolean)) : style;
-        return React.createElement('div', { 'data-testid': testID, 'data-hidden': flat?.display === 'none' ? 'true' : undefined }, children);
+        return React.createElement('div', { 'data-testid': testID, 'data-hidden': flat?.display === 'none' ? 'true' : undefined, 'data-anchor': dataSet?.lmcPaneAnchor, 'data-ground': flat?.backgroundColor }, children);
     },
 }));
 vi.mock('react-native-unistyles', () => ({
-    StyleSheet: { create: (fn: any) => fn({ colors: {} }) },
+    StyleSheet: { create: (fn: any) => fn({ colors: { surface: 'low', surfaceHigh: 'high' } }) },
     useUnistyles: () => ({ theme: { dark: false, colors: {} } }),
 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
@@ -114,6 +114,16 @@ describe('SplitSessionPane stage tabs', () => {
         root = createRoot(container);
     });
     afterEach(() => act(() => root.unmount()));
+
+    it('keeps the buttons of a header together on its own ground, after the title, so a long one passes under them', () => {
+        act(() => root.render(React.createElement(SplitSessionPane, { primarySessionId: 's1', splitSessionId: null, pinnedArtifact: { id: 'a', sessionId: 's1', title: 'A long title', html: '' } as any, onUnpinArtifact: () => {} })));
+        const actions = byTestId('split-pane-actions')!;
+        expect([actions.dataset.anchor, actions.dataset.ground, actions.parentElement!.dataset.ground]).toEqual(['end', 'high', 'high']);
+        expect([...actions.children].map((button) => (button as HTMLElement).dataset.testid)).toEqual(['pinned-artifact-export', 'pinned-artifact-close']);
+        expect([actions.previousElementSibling!.textContent, actions.nextElementSibling]).toEqual(['A long title', null]);
+        // The line on the left and the ground are a layer behind everything else.
+        expect(byTestId('desktop-split-pane')!.firstElementChild).toBe(byTestId('split-pane-ground'));
+    });
 
     it('renders nothing without a tab', () => {
         render();

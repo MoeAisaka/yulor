@@ -116,17 +116,20 @@ describe('desktop sidebar toggle & focus mode contract', () => {
     it('swaps the two cards whole: where they lie over each other, or between the words and the icons when motion is gentle', () => {
         const rule = (selector: string) => SIDEBAR_MOTION_CSS.split('\n').find((line) => line.startsWith(`${selector}{`));
         // On the very tick that hides the open card, so their shadows never add up.
-        expect(rule('[data-lmc-rail-card]')).toBe('[data-lmc-rail-card]{transition:visibility 0s linear var(--lmc-motion-duration,220ms)}');
-        expect(rule('[data-lmc-sidebar-panel="collapsed"]')).toBe('[data-lmc-sidebar-panel="collapsed"]{visibility:hidden;transition-delay:var(--lmc-motion-duration,220ms)}');
+        expect(rule('[data-lmc-rail-card]')).toBe('[data-lmc-rail-card]{transition:visibility 0s linear var(--lmc-sidebar-duration,275ms)}');
+        expect(rule('[data-lmc-sidebar-panel="collapsed"]')).toBe('[data-lmc-sidebar-panel="collapsed"]{visibility:hidden;transition-delay:var(--lmc-sidebar-duration,275ms)}');
         expect(rule('[data-lmc-nav-rail="closed"] [data-lmc-rail-card]')).toBe('[data-lmc-nav-rail="closed"] [data-lmc-rail-card]{visibility:hidden;transition-delay:0s}');
         const gentle = 'html[data-lmc-motion="gentle"] ';
         expect(rule(`${gentle}[data-lmc-sidebar-surface]`)).toBe(`${gentle}[data-lmc-sidebar-surface]{transform:none!important}`);
         // One clock for both, in both directions, and neither card is ever seen through.
-        expect(rule(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card])`)).toBe(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card]){transition:visibility 0s linear calc(var(--lmc-motion-duration,220ms) * .3)}`);
+        expect(rule(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card])`)).toBe(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card]){transition:visibility 0s linear calc(var(--lmc-sidebar-duration,275ms) * .3)}`);
         expect(rule(`${gentle}[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-face]`)).toBe(`${gentle}[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-face]{visibility:hidden}`);
         for (const line of SIDEBAR_MOTION_CSS.split('\n').filter((text) => /data-lmc-(sidebar-face|sidebar-surface|rail-card)\b/.test(text))) expect(line).not.toContain('opacity');
-        // Off is 0ms on the one clock; the system's reduced motion takes the delays away as well.
-        for (const line of SIDEBAR_MOTION_CSS.split('\n').filter((text) => /^\[data-lmc-(sidebar-surface|rail-card)/.test(text))) expect(line).toContain('--lmc-motion-duration');
+        // The one clock follows the person's setting; only full motion takes longer than what moves in place.
+        expect(rule(':root')).toBe(':root{--lmc-sidebar-duration:calc(var(--lmc-motion-duration,220ms) * 1.25)}');
+        expect(rule('html:is([data-lmc-motion="gentle"],[data-lmc-motion="off"])')).toContain('{--lmc-sidebar-duration:var(--lmc-motion-duration,140ms)}');
+        // Off is 0ms on it; the system's reduced motion takes the delays away as well.
+        for (const line of SIDEBAR_MOTION_CSS.split('\n').filter((text) => /^\[data-lmc-(sidebar-surface|rail-card)/.test(text))) expect(line).toContain('--lmc-sidebar-duration');
         expect(SIDEBAR_MOTION_CSS).toMatch(/prefers-reduced-motion:reduce\)\{[^}]*transition-duration:0ms!important\}[^}]*\[data-lmc-sidebar-panel\] \*[^}]*\[data-lmc-nav-rail\] \*\{transition-delay:0s!important\}/);
     });
 

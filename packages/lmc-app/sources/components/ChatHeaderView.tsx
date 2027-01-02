@@ -220,6 +220,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                         <View style={styles.webSpacer} />
                         {rightSlot ? (
                             <View
+                                {...({ dataSet: { lmcPaneAnchor: 'end' } } as object)}
                                 style={[styles.webRightSlot, !isTablet && styles.webMobileHeaderCapsule]}
                             >
                                 {rightSlot}

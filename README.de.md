@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.251` · `Agent 1.2.386`** — Die Seitenleiste behält beim Ein- und Ausklappen am Desktop ihre abgerundeten Ecken. Neue Sitzung und Suche stehen jetzt unten direkt über dem Konto.
+> **`v2.10.252` · `Agent 1.2.386`** — Der Hauptbereich bewegt sich im Takt mit der Seitenleiste. Status und Bedienelemente stehen unter dem Posterausweis. Die Schaltfläche zum Umdrehen bleibt an ihrem Platz.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

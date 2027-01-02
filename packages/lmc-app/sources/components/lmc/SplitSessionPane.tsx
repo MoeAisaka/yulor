@@ -46,14 +46,29 @@ import { getV280CopyB } from '@/utils/lmc/v280CopyB';
 import { SessionViewLoaded } from '@/-session/SessionView';
 import { SlidingThumb, useSlidingThumb } from '@/components/ui/SlidingThumb';
 
+/** The buttons at the end of a header. They keep to the window's right edge while the panes glide with the sidebar (`sidebarMotion.web.ts`), and a long title passes under them. */
+function PaneActions({ children }: { children: React.ReactNode }) {
+    return <View {...(Platform.OS === 'web' ? { dataSet: { lmcPaneAnchor: 'end' } } as object : {})} testID="split-pane-actions" style={styles.actions}>{children}</View>;
+}
+
 const styles = StyleSheet.create((theme) => ({
     pane: {
         flex: 1,
         minWidth: 360,
+        paddingLeft: 1,
+        backgroundColor: theme.colors.surface,
+        overflow: 'hidden',
+    },
+    // The line on the left and the ground behind the contents, as a layer of its own: it glides with them while the pane stays.
+    ground: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
         borderLeftWidth: 1,
         borderLeftColor: theme.colors.divider,
         backgroundColor: theme.colors.surface,
-        overflow: 'hidden',
     },
     header: {
         flexDirection: 'row',
@@ -64,6 +79,17 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.divider,
         backgroundColor: theme.colors.surfaceHigh,
+        // Out of sight past the window's edge, but for the moment its contents come in from the left.
+        ...(Platform.OS === 'web' ? { boxShadow: `300px -1px 0 0 ${theme.colors.surfaceHigh}, 300px 0 0 0 ${theme.colors.divider}` } : {}),
+    },
+    actions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        flexShrink: 0,
+        backgroundColor: theme.colors.surfaceHigh,
+        // Up to the edge of the header, over its padding.
+        ...(Platform.OS === 'web' ? { boxShadow: `12px 0 0 0 ${theme.colors.surfaceHigh}` } : {}),
     },
     tabsRow: {
         flexDirection: 'row',
@@ -74,6 +100,8 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.divider,
         backgroundColor: theme.colors.surface,
+        // As the header below, and over the edge of what that paints.
+        ...(Platform.OS === 'web' ? { zIndex: 1, boxShadow: `300px -1px 0 0 ${theme.colors.surface}, 300px 0 0 0 ${theme.colors.divider}` } : {}),
     },
     tab: {
         flexDirection: 'row',
@@ -603,6 +631,7 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
 
     return (
         <View style={styles.pane} testID="desktop-split-pane">
+            <View pointerEvents="none" style={styles.ground} testID="split-pane-ground" />
             {showTabRow && (
                 <View style={styles.tabsRow}>
                     <ScrollView
@@ -696,15 +725,17 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                     <View style={styles.header}>
                         <Ionicons name="document-text-outline" size={16} color={colors.brandInk} />
                         <Text numberOfLines={1} style={styles.title}>{t('lmc.workspace.planPaneTitle')}</Text>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.planClose')}
-                            onPress={props.onClosePlanPane}
-                            style={styles.iconBtn}
-                            testID="plan-pane-close"
-                        >
-                            <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
-                        </Pressable>
+                        <PaneActions>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.planClose')}
+                                onPress={props.onClosePlanPane}
+                                style={styles.iconBtn}
+                                testID="plan-pane-close"
+                            >
+                                <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </PaneActions>
                     </View>
                     <View style={styles.body}>
                         <PlanReviewPane sessionId={props.primarySessionId} />
@@ -715,24 +746,26 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                     <View style={styles.header}>
                         <Ionicons name="browsers-outline" size={16} color={colors.brandInk} />
                         <Text numberOfLines={1} style={styles.title}>{props.pinnedArtifact.title || t('lmc.workspace.artifactPinnedTitle')}</Text>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.artifactExportHtml')}
-                            onPress={() => downloadStandaloneHtml(props.pinnedArtifact!.title, props.pinnedArtifact!.html)}
-                            style={styles.iconBtn}
-                            testID="pinned-artifact-export"
-                        >
-                            <Ionicons name="download-outline" size={17} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.artifactUnpin')}
-                            onPress={props.onUnpinArtifact}
-                            style={styles.iconBtn}
-                            testID="pinned-artifact-close"
-                        >
-                            <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
-                        </Pressable>
+                        <PaneActions>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.artifactExportHtml')}
+                                onPress={() => downloadStandaloneHtml(props.pinnedArtifact!.title, props.pinnedArtifact!.html)}
+                                style={styles.iconBtn}
+                                testID="pinned-artifact-export"
+                            >
+                                <Ionicons name="download-outline" size={17} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.artifactUnpin')}
+                                onPress={props.onUnpinArtifact}
+                                style={styles.iconBtn}
+                                testID="pinned-artifact-close"
+                            >
+                                <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </PaneActions>
                     </View>
                     {props.pinnedArtifact.actionsHint ? (
                         <View style={styles.hintBar}>
@@ -785,33 +818,35 @@ export const SplitSessionPane = React.memo(function SplitSessionPane(props: {
                             ? <SessionStatusRing tone={splitTone} size={14} />
                             : <Ionicons name="chatbubbles-outline" size={16} color={colors.brand} />}
                         <Text numberOfLines={1} style={styles.title} testID="split-pane-title">{getSessionName(splitSession)}</Text>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.swapSplit')}
-                            onPress={handleSwap}
-                            style={styles.iconBtn}
-                            testID="split-pane-swap"
-                        >
-                            <Ionicons name="swap-horizontal-outline" size={17} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.focusSplitAsMain')}
-                            onPress={handlePromote}
-                            style={styles.iconBtn}
-                            testID="split-pane-promote"
-                        >
-                            <Ionicons name="open-outline" size={16} color={theme.colors.textSecondary} />
-                        </Pressable>
-                        <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('lmc.workspace.closeSplit')}
-                            onPress={closeSplitView}
-                            style={styles.iconBtn}
-                            testID="split-pane-close"
-                        >
-                            <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
-                        </Pressable>
+                        <PaneActions>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.swapSplit')}
+                                onPress={handleSwap}
+                                style={styles.iconBtn}
+                                testID="split-pane-swap"
+                            >
+                                <Ionicons name="swap-horizontal-outline" size={17} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.focusSplitAsMain')}
+                                onPress={handlePromote}
+                                style={styles.iconBtn}
+                                testID="split-pane-promote"
+                            >
+                                <Ionicons name="open-outline" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('lmc.workspace.closeSplit')}
+                                onPress={closeSplitView}
+                                style={styles.iconBtn}
+                                testID="split-pane-close"
+                            >
+                                <Ionicons name="close" size={18} color={theme.colors.textSecondary} />
+                            </Pressable>
+                        </PaneActions>
                     </View>
                     <View style={styles.body}>
                         <SessionViewLoaded key={splitSession.id} sessionId={splitSession.id} session={splitSession} embedded />

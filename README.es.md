@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.251` · `Agent 1.2.386`** — La barra lateral de escritorio conserva las esquinas redondeadas al abrirse y cerrarse. Nueva sesión y Buscar están ahora abajo, justo encima de la cuenta.
+> **`v2.10.252` · `Agent 1.2.386`** — El panel principal se desliza al ritmo de la barra lateral. El estado y los controles aparecen debajo de la credencial de tipo póster. El botón para darle la vuelta permanece en su sitio.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

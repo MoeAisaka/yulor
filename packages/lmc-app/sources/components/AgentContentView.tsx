@@ -86,6 +86,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                 )}
                 {placeholder && (
                     <ScrollView
+                        {...PANE_ANCHOR}
                         style={{
                             position: 'absolute',
                             top: safeArea.top + headerHeight + placeholderTopInset,
@@ -163,7 +164,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
 
     return (
         <View style={{ flexBasis:0, flexGrow:1, paddingBottom: keyboardInset }}>
-            <View style={{ flexBasis:0, flexGrow:1 }}>
+            <View {...PANE_ANCHOR} style={{ flexBasis:0, flexGrow:1 }}>
                 {content && (
                     <View style={[{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }]}>
                         {content}
@@ -181,7 +182,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                 )}
             </View>
             <View
-                {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}
+                {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true', lmcPaneAnchor: 'center' } } : {})}
                 style={{ zIndex: 20 }}
             >
                 {input}

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.251 — Round sidebar corners and bottom actions",
+  "latestTitle": "Yulor 2.10.252 — The page moves with the sidebar, and poster badges stay uncovered",
   "entries": [
+    {
+      "title": "Yulor 2.10.252 — The page moves with the sidebar, and poster badges stay uncovered",
+      "summary": "2027-01-02 · When the sidebar collapses or expands, the page beside it glides from where it was and lands at the same moment. Buttons of a poster badge now sit below the card, off the picture.",
+      "markdown": "- **Page motion** The chat, composer, title and New session page now glide from their old place to the new one instead of jumping part of the way first. They set off and stop together with the sidebar card, at a slightly calmer pace.\n- **Split view** Both sessions and the line between them move as one piece, so neither covers the other.\n- **Other pages** Settings, Marketplace, Resource center, Leaderboard, Usage, Inbox and similar pages now glide with the sidebar too.\n- **Turning round** Press the button again half-way and everything returns from where it is at that moment.\n- **Poster badges** Status, assign and flip now sit below the card, so the whole 3:4 poster stays visible. The flip button keeps its place when the card turns over. The lanyard slot over the picture is gone and only the close button remains. The back has room for more of the record, and the badge fits both phone and desktop screens.\n- **Version** Web only. Agent remains at 1.2.386."
+    },
     {
       "title": "Yulor 2.10.251 — Round sidebar corners and bottom actions",
       "summary": "2027-01-02 · The desktop sidebar keeps its round corners while it collapses and expands. New session and Search move to the bottom.",

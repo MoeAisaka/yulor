@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.251` · `Agent 1.2.386`** — Sur ordinateur, la barre latérale garde ses coins arrondis quand elle se déplie ou se replie. Nouvelle session et Recherche se trouvent désormais en bas, juste au-dessus du compte.
+> **`v2.10.252` · `Agent 1.2.386`** — Le panneau principal glisse en même temps que la barre latérale. Le statut et les commandes se trouvent sous le badge au format affiche. Le bouton pour retourner la carte reste en place.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
