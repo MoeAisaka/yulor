@@ -297,6 +297,9 @@ it('provides reliability labels in all twelve dictionaries', () => {
             expect(labels.firstPassRate).toBe('初回成功率');
         }
         expect(labels.retentionHint).toContain('300');
+        if (code === 'en' || code === 'defaultEn') expect(labels.retentionHint).toContain('every active run');
+        expect(labels.retentionHint).toMatch(/7.*(?:retained runs|gespeicherten Läufen|tâches conservées|tareas conservadas|сохранённые запуски|保存されている実行履歴|留存记录|保留的執行記錄)/);
+        if (code.startsWith('zh')) expect(labels.retentionHint).toMatch(/300.*(?:进行中|進行中).*全部保留/);
         for (const value of [labels.fallbackEngines, labels.fallbackHint, labels.retentionHint, labels.reliability7d, labels.completedOfTotal, labels.firstPassRate, labels.completionRate,
             labels.selfHealed, labels.salvaged, labels.avgDuration, labels.failureCategories, labels.failureTimeout,
             labels.failureOffline, labels.failureQuota, labels.failureAccess, labels.failureOther]) {

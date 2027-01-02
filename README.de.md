@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.247` · `Agent 1.2.385`** — Die Karten der Spezialisten zeigen den Fortschritt länger laufender Werkzeuge. Sie können die Ausführlichkeit der Codex-Antworten einstellen. Antigravity entfernt standardmäßig alte ausgeblendete Unterhaltungen.
+> **`v2.10.248` · `Agent 1.2.385`** — In DingTalk-Gruppen blenden Karten und Bestätigungen weitere Verzeichnispfade aus. Auch bei mehr als 300 Einträgen bleiben alle laufenden Aufgaben der Spezialisten erhalten.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

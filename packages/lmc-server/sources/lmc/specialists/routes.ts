@@ -43,6 +43,7 @@ import {
     computeSpecialistStats, computeReliabilityOverview,
     resolveSpecialistAudience,
     isSpecialistVisibleToAccount,
+    MAX_RETAINED_RUNS,
     scrubSpecialistText,
     specialistStore,
 } from './store';
@@ -50,7 +51,7 @@ import {
     DEFAULT_SPECIALIST_WEBHOOK_TEMPLATE,
     MAX_MEMBER_OWNED_SPECIALISTS,
     MAX_SPECIALIST_AVATAR_BYTES,
-    MAX_SPECIALISTS, MAX_SPECIALIST_RUNS,
+    MAX_SPECIALISTS,
     SPECIALIST_ID_RE,
     SPECIALIST_RUN_ID_RE,
     SPECIALIST_RUN_STATUSES,
@@ -462,7 +463,7 @@ const listRunsQuerySchema = z.object({
     status: z.enum(SPECIALIST_RUN_STATUSES).optional(),
     mine: z.enum(['0', '1', 'true', 'false']).optional(),
     pendingApproval: z.enum(['0', '1', 'true', 'false']).optional(),
-    limit: z.coerce.number().int().min(1).max(150).optional(),
+    limit: z.coerce.number().int().min(1).max(MAX_RETAINED_RUNS).optional(),
 });
 
 export function registerSpecialistRoutes(
@@ -558,7 +559,7 @@ export function registerSpecialistRoutes(
     function recheckGroupCards(before: DigitalSpecialist | null, after: DigitalSpecialist) {
         if (!before || !isGroupPublicSpecialist(before) || isGroupPublicSpecialist(after)) return;
         // A scope change may be the last event for a card, including one with retry buttons.
-        for (const run of specialistStore.listRuns({ specialistId: after.id, limit: MAX_SPECIALIST_RUNS })) {
+        for (const run of specialistStore.listRuns({ specialistId: after.id, limit: MAX_RETAINED_RUNS })) {
             if (run.dingtalkGroupReplyTarget && run.executionSnapshot?.groupPublicAtDispatch) updatedCard(run);
         }
     }
@@ -1424,7 +1425,7 @@ export function registerSpecialistRoutes(
                     ...(isHrSpecialist ? { isHrSpecialist: true } : {}),
                 }));
                 const target = groupTarget(actor.groupSessionId);
-                const reliabilityOverview = computeReliabilityOverview(target ? specialistStore.listRuns({ limit: MAX_SPECIALIST_RUNS }).filter(r =>
+                const reliabilityOverview = computeReliabilityOverview(target ? specialistStore.listRuns({ limit: MAX_RETAINED_RUNS }).filter(r =>
                     r.dingtalkGroupReplyTarget?.conversationId === target.conversationId
                     && r.dingtalkGroupReplyTarget.personalOwnerAccountId === target.personalOwnerAccountId
                     && r.executionSnapshot?.groupPublicAtDispatch && publicSpecs.some(spec => spec.id === r.specialistId)) : [], now());
@@ -2195,9 +2196,8 @@ export function registerSpecialistRoutes(
                     .filter(r => (!query.specialistId || r.specialistId === query.specialistId)
                         && (!query.status || r.status === query.status)
                         && (!mineOnly || !!r.dingtalkGroupReplyTarget)
-                        && canGroupReadRun(r, specById.get(r.specialistId), conversationId))
-                    .slice(0, limit).map(groupRunView);
-                return { pendingApprovalsCount: 0, runs };
+                        && canGroupReadRun(r, specById.get(r.specialistId), conversationId));
+                return { pendingApprovalsCount: 0, total: runs.length, runs: runs.slice(0, limit).map(groupRunView) };
             }
             const visibleSpecIds = new Set(
                 snap.specialists
@@ -2218,11 +2218,11 @@ export function registerSpecialistRoutes(
                     (!query.specialistId || run.specialistId === query.specialistId)
                     && (!query.status || run.status === query.status)
                     && (run === own || (!mineOnly && !run.executionSnapshot?.inheritMember && visibleSpecIds.has(run.specialistId)
-                        && canGroupReadRun(run, specById.get(run.specialistId)))))
-                    .slice(0, limit).map(groupRunView);
-                return { pendingApprovalsCount: 0, runs };
+                        && canGroupReadRun(run, specById.get(run.specialistId)))));
+                return { pendingApprovalsCount: 0, total: runs.length, runs: runs.slice(0, limit).map(groupRunView) };
             }
             let pendingApprovalsCount = 0;
+            let total = 0;
             const filtered: ClientSpecialistRun[] = [];
             for (const run of snap.runs) {
                 const spec = specById.get(run.specialistId);
@@ -2239,6 +2239,7 @@ export function registerSpecialistRoutes(
                 if (query.status && run.status !== query.status) continue;
                 if (mineOnly && run.triggeredByAccountId !== actor.id) continue;
                 if (pendingOnly && !(run.status === 'needs_approval' && canApprove)) continue;
+                total++;
                 if (filtered.length < limit) {
                     filtered.push(toClientRun(run, spec, actor));
                 }
@@ -2246,6 +2247,7 @@ export function registerSpecialistRoutes(
 
             return {
                 pendingApprovalsCount,
+                total,
                 runs: filtered,
             };
         });
@@ -2406,7 +2408,8 @@ export function registerSpecialistRoutes(
                 }, now());
                 // An authenticated fatal failure must close the parent and retire
                 // its children even if a review or launch is still outstanding.
-                if (body.action !== 'complete' || !pre.executionSnapshot?.allowChildWorkers) return finish();
+                if (body.action !== 'complete' || !pre.executionSnapshot?.allowChildWorkers
+                    || specialistStore.getRun(runId)?.status === 'completed') return finish();
                 if (pre.sessionId !== body.sessionId || !deps.guardChildCompletion) {
                     throw new AccessError(409, 'child_review_unavailable', '无法核验直属执行节点的验收状态');
                 }

@@ -3871,7 +3871,7 @@ export const en = {
         specialists: {
             fallbackEngines: 'Automatic failover engines',
             fallbackHint: 'With no backups selected, only the primary engine runs.',
-            retentionHint: 'Based on up to 300 recently retained runs.',
+            retentionHint: '7-day statistics use retained runs. Above the usual limit of 300, we keep every active run and briefly retain recent completions.',
             reliability7d: 'Collaboration reliability · 7 days',
             completedOfTotal: 'Completed / total',
             firstPassRate: 'First-pass success',

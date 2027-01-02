@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.247 — Specialist tool progress and background resource management",
+  "latestTitle": "Yulor 2.10.248 — DingTalk group privacy and specialist run retention",
   "entries": [
+    {
+      "title": "Yulor 2.10.248 — DingTalk group privacy and specialist run retention",
+      "summary": "2027-01-02 · Group cards hide more directory paths. All active specialist runs remain available even when there are more than 300.",
+      "markdown": "- **DingTalk groups** Cards and receipts hide nested paths after Chinese instructions or brackets. Slash-separated options and dates stay readable.\n- **Specialist runs** Seven-day statistics use retained runs. The usual window is 300 records. All active runs are kept, with room for up to 60 recent completions during a five-minute grace period for receipts and card updates. The list API can retrieve the full ledger and returns the visible total after filtering.\n- **Version** Server and Web only. Agent remains at 1.2.385."
+    },
     {
       "title": "Yulor 2.10.247 — Specialist tool progress and background resource management",
       "summary": "2027-01-02 · Long-running tools can update specialist progress cards. Input suggestions are faster on long messages.",

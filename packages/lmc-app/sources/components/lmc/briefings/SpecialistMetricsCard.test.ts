@@ -1,4 +1,5 @@
 import React from 'react';
+import { en } from '@/text/translations/en';
 // @ts-expect-error local renderer has no declarations
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}) } }));
-vi.mock('@/text', () => ({ t: (key: string, args?: object) => key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
+vi.mock('@/text', () => ({ t: (key: string, args?: object) => key === 'lmc.specialists.retentionHint'
+    ? en.lmc.specialists.retentionHint : key.split('.').pop() + (args ? `:${Object.values(args).join()}` : '') }));
 vi.mock('./loungeTheme', () => ({ serif: {}, useLoungePalette: () => ({}) }));
 vi.mock('./usageSummaryModel', () => ({ compactCount: (n: number) => `~${n}` }));
 
@@ -52,9 +54,15 @@ it.each([360, 1200])('renders six reliability metrics with bounded, localized ca
         expect(text).toContain('failureTimeout × 4');
         expect(text).toContain('failureOther × 2');
         expect(text).not.toContain('raw private log');
-        expect(text).toContain('retentionHint');
+        expect(text).toContain(en.lmc.specialists.retentionHint);
+        const busy = { ...overview, totalRuns7d: 303, completed7d: 0, firstPassSuccessRate: 0, overallCompletionRate: 0,
+            selfHealedCount: 0, salvagedCount: 0, avgDurationMs: 0, topFailureCategories: [] };
+        await act(async () => tree.update(React.createElement(SpecialistReliabilityCard, { overview: busy, width })));
+        expect(JSON.stringify(tree.toJSON())).toContain('0 / 303');
+        expect(JSON.stringify(tree.toJSON())).toContain('7-day statistics use retained runs');
+        expect(JSON.stringify(tree.toJSON())).toContain('every active run');
         await act(async () => tree.update(React.createElement(SpecialistReliabilityCard, { overview: { ...overview, totalRuns7d: 0 }, width })));
-        expect(JSON.stringify(tree.toJSON())).not.toContain('retentionHint');
+        expect(JSON.stringify(tree.toJSON())).not.toContain(en.lmc.specialists.retentionHint);
     } finally {
         await act(async () => tree?.unmount());
         vi.unstubAllGlobals();

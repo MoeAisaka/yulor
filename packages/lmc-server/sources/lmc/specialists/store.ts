@@ -68,6 +68,11 @@ export const STALE_QUEUED_RUN_MS = 5 * 60 * 1000;
 export const STALE_OFFLINE_SESSION_RUN_MS = 5 * 60_000;
 export const STALE_RUNNING_RUN_MS = 2 * 60 * 60 * 1000;
 export const STALE_APPROVAL_RUN_MS = 72 * 60 * 60 * 1000;
+// Keep a short, bounded handoff window for receipts, card refreshes and cleanup.
+const TERMINAL_GRACE_MS = 5 * 60_000;
+const TERMINAL_GRACE_LIMIT = 60;
+export const MAX_RETAINED_RUNS = Math.max(MAX_SPECIALIST_RUNS,
+    MAX_SPECIALISTS * MAX_ACTIVE_RUNS_PER_SPECIALIST + TERMINAL_GRACE_LIMIT);
 const ACTIVE_STATUSES = new Set<SpecialistRunStatus>(['queued', 'running', 'needs_approval']);
 const TERMINAL_STATUSES = new Set<SpecialistRunStatus>(['completed', 'failed', 'cancelled']);
 const VALID_ICONS = new Set<string>(SPECIALIST_ICONS);
@@ -786,14 +791,15 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
             rooms.push(room.data);
         }
         const nextBadgeNumber = assignSequentialBadgeNumbers(specialists, parsed.nextBadgeNumber);
+        const updatedAt = typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0;
         const data: StoredSpecialistsFile = {
             knowledge: subscriptionSchema.array().max(2048).parse(parsed.knowledge ?? []),
             rooms,
             version: 1,
-            updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
+            updatedAt,
             nextBadgeNumber,
             specialists,
-            runs,
+            runs: trimRunsTerminalFirst(runs, updatedAt),
             ...(Object.keys(externalRunKeys).length > 0 ? { externalRunKeys } : {}),
         };
         cached = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, data, hadMalformed };
@@ -808,7 +814,9 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
 }
 
 function writeFileState(data: StoredSpecialistsFile): void {
+    // Apply the same window to every transition, including cancellation and offline recovery.
     const filePath = storeFilePath();
+    data.runs = trimRunsTerminalFirst(data.runs, data.updatedAt, cached?.filePath === filePath ? cached.data.runs : undefined);
     const dir = dirname(filePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmpPath = `${filePath}.${randomUUID()}.tmp`;
@@ -839,14 +847,28 @@ function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
     };
 }
 
-function trimRunsTerminalFirst(runs: SpecialistRun[]): SpecialistRun[] {
+function trimRunsTerminalFirst(runs: SpecialistRun[], nowMs: number, previous?: readonly SpecialistRun[]): SpecialistRun[] {
     if (runs.length <= MAX_SPECIALIST_RUNS) return runs;
-    const active = runs.filter((r) => ACTIVE_STATUSES.has(r.status));
-    const terminal = runs.filter((r) => TERMINAL_STATUSES.has(r.status));
-    const keepTerminalCount = Math.max(0, MAX_SPECIALIST_RUNS - active.length);
-    const merged = [...active, ...terminal.slice(0, keepTerminalCount)];
-    merged.sort((a, b) => b.createdAt - a.createdAt);
-    return merged;
+    const terminal = runs.filter(r => TERMINAL_STATUSES.has(r.status));
+    const activeCount = runs.length - terminal.length;
+    const slots = Math.max(0, MAX_SPECIALIST_RUNS - activeCount);
+    // Select by completion time under pressure: the oldest dispatch may have just finished.
+    // Use the ledger's write timestamp on reload so the same snapshot selects the same IDs.
+    const recent = slots <= TERMINAL_GRACE_LIMIT ? terminal.filter(r =>
+        r.completedAt != null && r.completedAt <= nowMs && nowMs - r.completedAt < TERMINAL_GRACE_MS) : [];
+    if (recent.length > TERMINAL_GRACE_LIMIT) {
+        // Several completions can share a millisecond. Break ties in favor of this write.
+        const wasActive = new Set(previous?.filter(r => ACTIVE_STATUSES.has(r.status)).map(r => r.id));
+        recent.sort((a, b) => b.completedAt! - a.completedAt!
+            || Number(wasActive.has(b.id)) - Number(wasActive.has(a.id)));
+        recent.length = TERMINAL_GRACE_LIMIT;
+    }
+    const keep = new Set(recent);
+    for (const run of terminal) {
+        if (keep.size >= slots) break;
+        keep.add(run);
+    }
+    return runs.filter(r => ACTIVE_STATUSES.has(r.status) || keep.has(r));
 }
 
 function buildAutoSlug(name: string, id: string, existingSlugs: Set<string>): string {
@@ -1116,7 +1138,6 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         spec.triggers.schedule.lastRunAt = nowMs;
     }
     state.runs.unshift(run);
-    state.runs = trimRunsTerminalFirst(state.runs);
     state.updatedAt = nowMs;
     return { specialist: cloneSpecialist(spec), run: cloneRun(run) };
 }
@@ -1240,13 +1261,19 @@ export const specialistStore = {
             out = out.filter((r) => r.status === filter.status);
         }
         const limit = typeof filter?.limit === 'number' && Number.isFinite(filter.limit)
-            ? Math.max(1, Math.min(MAX_SPECIALIST_RUNS, Math.floor(filter.limit)))
+            ? Math.max(1, Math.floor(filter.limit))
             : 60;
         return out.slice(0, limit).map(cloneRun);
     },
 
     getRun(runId: string): SpecialistRun | null {
         const found = readFileState(false).runs.find((r) => r.id === runId);
+        return found ? cloneRun(found) : null;
+    },
+
+    findRunBySessionId(sessionId: string | null): SpecialistRun | null {
+        if (!sessionId) return null;
+        const found = readFileState(false).runs.find(r => r.sessionId === sessionId);
         return found ? cloneRun(found) : null;
     },
 
@@ -1779,7 +1806,6 @@ export const specialistStore = {
         spec.triggers.schedule.lastRunSlot = slot;
         spec.triggers.schedule.lastRunAt = nowMs;
         state.runs.unshift(run);
-        state.runs = trimRunsTerminalFirst(state.runs);
         state.updatedAt = nowMs;
         writeFileState(state);
         return { created: true, specialist: cloneSpecialist(spec), run: cloneRun(run) };
@@ -1878,7 +1904,7 @@ export const specialistStore = {
         // Note: intentionally do NOT advance `spec.triggers.schedule.lastRunAt`, which is strictly
         // the internal cron scheduler's dedup cursor (`cron.ts`); stats compute `lastRunAt` from `runs`.
         const nextRuns = [...state.runs, run].sort((a, b) => b.createdAt - a.createdAt);
-        const trimmed = trimRunsTerminalFirst(nextRuns);
+        const trimmed = trimRunsTerminalFirst(nextRuns, nowMs);
         if (!trimmed.some((r) => r.id === run.id)) {
             throw new AccessError(409, 'external_run_outside_retention', '该历史补录时间早于当前台账保留窗口，无法写入');
         }
@@ -2044,6 +2070,12 @@ export const specialistStore = {
             throw new AccessError(403, 'specialist_session_mismatch', '当前会话未绑定该专员运行记录，无权回传进度或结果');
         }
         if (TERMINAL_STATUSES.has(run.status)) {
+            // Only acknowledge a replay from the same bound session with no change to the result.
+            if (run.status === 'completed' && input.action === 'complete'
+                && run.summary === scrubSpecialistText(input.summary, 1600, true)
+                && JSON.stringify(mergeDeliverables(run.deliverables, input.deliverables)) === JSON.stringify(run.deliverables)) {
+                return { run: cloneRun(run), specialist: null, duplicate: true };
+            }
             throw new AccessError(409, 'specialist_run_terminal', '该专员运行已结束，不可重复提交状态');
         }
         if (run.status === 'needs_approval') {

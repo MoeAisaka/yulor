@@ -8,6 +8,8 @@ import { clusterStore } from '../access/clusterStore';
 import { requireSessionAction } from '../access/execution';
 import { allowsRuntimeHttp } from '../access/runtimeScope';
 import { clearBotTurnAttributionForTest, markBotTurnAttributionEnded, setActiveBotTurnAttribution, setActiveBotTurnChannel } from '../access/dingtalk/botTurnAttribution';
+import { progressPanel } from '../access/dingtalk/runCards';
+import { groupReceipt } from './groupReceipt';
 import { isCurrentGroupBinding } from './groupAccess';
 import { groupRunPrincipal, manualCaller } from './inheritance';
 import { evaluateSpecialistCronDue, parseSpecialistCron } from './cron';
@@ -357,9 +359,10 @@ describe('Digital Specialists (v2.10.160)', () => {
             ['专员任务', '已核对', '', '已核对'],
             ['数据核验专员 任务', '已核对', '', '已核对'],
             ['TCP/IP 和/或 UDP', '整理前端/后端接口', 'TCP/IP 和/或 UDP', '整理前端/后端接口'],
-            ...['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run'].map(term => [term, term, term, term]),
+            ...['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run', 'iOS/Android', '产品/研发/测试', '2027/01/02'].map(term => [term, term, term, term]),
             ['核验 https://example.com/data', '已完成 https://example.com/data', '核验', '已完成'],
-            ...['file:///Users/test', '~/data', 'host:/data'].map(path => [path, path, '', '结论请到网页查看']),
+            ...['请打开/文档/草稿', '生成于/项目/报表/明细', '见/共享目录/核验结果', '保存在/报告/明细.xlsx',
+                'file:///Users/test', '~/data', 'host:/data'].map(path => [path, path, '', '结论请到网页查看']),
             ['查看/srv/data/report', '读取/etc/hosts配置', '', '结论请到网页查看'],
             ['产物位于/data/server/config', '见/opt/app', '', '结论请到网页查看'],
             ['A/B 测试方案', '已整理前端/后端接口', 'A/B 测试方案', '已整理前端/后端接口'],
@@ -390,6 +393,69 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(detail).toMatchObject({ title, outcome });
             expect(JSON.stringify(detail)).not.toContain('Never fall back to this prompt');
             expect(await control.list(actor)).toMatchObject([{ title, outcome }]);
+            expect(await control.view({ ...actor, groupId: 'other' }, run.id)).toBeNull();
+        });
+        it.each([
+            ...[
+                '/项目/明细', '（/项目/报表/明细）', '「/项目/报表」', '位置：/workspace/reports/q3', '打开“/文档/草稿”',
+                '核验 /文档/草稿', '请打开/文档/草稿', '生成于/项目/报表/明细', '见/共享目录/核验结果',
+                '路径为/项目/报表', '请打开了/文档/草稿', '请看/文档/草稿', '参考/文档/草稿', '输出/项目/报表',
+                '放入/共享/报表', '地址/项目/报表', '保存至/输出/目录', '结果是/文档/报告', '写入到/资料/归档',
+                '位于/团队/日志', '存到/项目/明细', '同步到/文档/草稿', '归档到/报表/历史', '放置于/资料/工作', '放在了/项目/成果',
+                '请见/团队/明细', '详见/项目/报表', '参见/项目/报表', '提示，见/文档/草稿', '更多 见/文档/草稿',
+                '见附件/报告.CSV', '见附件/汇总.x1', '位置：\\资料\\明细', '网络\\\\共享\\明细',
+                '结果保存在 `/workspace/reports/q3`', '见 `/项目/报表/明细`', '输出目录 **/workspace/out**',
+                '见 ../docs/plan', '见 ./docs/plan', '|/项目/报表|',
+            ].map(text => ({ text, hidden: true, card: '' })),
+            ...[
+                '新增查看/编辑/删除权限', '支持上传文件/图片/视频', '支持导出/导入/同步', '访问/注册/付费转化率',
+                '按位置/渠道/人群拆分', '已完成检查/修复/验证', '支持保存/发布/撤回', '支持输入/输出/校验',
+                '整理前端/后端接口', 'A/B 测试方案', 'api/v2/data', 'TCP/IP', '和/或', 'iOS/Android', '产品/研发/测试', '2027/01/02',
+                '用户意见/建议/反馈', '新增打开/关闭/切换按钮', '现在/过去/未来', '读取/写入/删除接口',
+                '姓名/地址/电话/邮箱', '常见/少见/罕见', '低于/等于/高于目标', '签到/抽奖/兑换活动',
+                '读取/写入/删除接口/查询配置', '写入/读取/更新记录/执行操作',
+                '准确率 95%/召回率 90%', '评分 4.5/5.0，达标', '已完成 v2.10/2.11 核对', '“是”/“否”选项已核对',
+                '**通过**/未通过', '+5%/-3%', '第一行<br />第二行', 'C++/Rust',
+            ].map(text => ({ text, hidden: false, card: text })),
+            { text: '`build`/`test`', hidden: false, card: 'build / test' },
+        ])('applies one path policy to group cards and receipts for $text', async ({ text, hidden, card }) => {
+            const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+            const actor = { ...owner, groupId: 'cidA', hostId: 'acct_admin' };
+            const { run } = specialistStore.createRun({
+                specialistId: specialist.id, triggerKind: 'manual', triggeredByAccountId: owner.accountId,
+                triggeredByName: 'Owner', inputTitle: text, inputPrompt: 'Do not publish the prompt',
+                dingtalkGroupReplyTarget: { conversationId: 'cidA', senderStaffId: owner.staffId, turnId: '54e043c0-9249-4cda-b3bf-4101d23e39d4' },
+            }, nowMs);
+            const source = { runId: run.id, sessionId: 'sess_spec_A' };
+            specialistStore.markRunDispatched(run.id, source.sessionId, nowMs);
+            specialistStore.reportFromSession({ ...source, action: 'progress', note: text }, nowMs);
+            const expectedCard = hidden ? '' : (card ?? text);
+            const expectedReceipt = hidden ? '' : text;
+            expect(await control.view(actor, run.id)).toMatchObject({ title: expectedCard, note: expectedCard, milestones: hidden ? [] : [expectedCard] });
+            const finished = specialistStore.reportFromSession({ ...source, action: 'complete', summary: text }, nowMs);
+            expect(await control.view(actor, run.id)).toMatchObject({ title: expectedCard, outcome: expectedCard || '结论请到网页查看' });
+            const receipt = groupReceipt(finished.run, 'https://example.org', () => false);
+            expect(receipt?.text).toContain(expectedReceipt || '任务已完成。');
+            if (hidden) expect(receipt?.text).not.toContain('/');
+        });
+        it('renders group progress and completion without adjacent directory paths or a prompt fallback', async () => {
+            const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
+            const actor = { ...owner, groupId: 'cidA', hostId: 'acct_admin' };
+            const { run } = specialistStore.createRun({
+                specialistId: specialist.id, triggerKind: 'manual', triggeredByAccountId: owner.accountId,
+                triggeredByName: 'Owner', inputTitle: '请打开/文档/草稿', inputPrompt: 'Never show this prompt',
+                dingtalkGroupReplyTarget: { conversationId: 'cidA', senderStaffId: owner.staffId, turnId: '54e043c0-9249-4cda-b3bf-4101d23e39d4' },
+            }, nowMs);
+            const source = { runId: run.id, sessionId: 'sess_spec_A' };
+            specialistStore.markRunDispatched(run.id, source.sessionId, nowMs);
+            specialistStore.reportFromSession({ ...source, action: 'progress', note: '生成于/项目/报表/明细' }, nowMs);
+            const live = await control.view(actor, run.id);
+            expect(live).toMatchObject({ title: '', note: '', milestones: [] });
+            expect(progressPanel(live!, nowMs).body).not.toMatch(/任务：|当前：|草稿|明细|prompt/);
+            specialistStore.reportFromSession({ ...source, action: 'complete', summary: '见/共享目录/核验结果' }, nowMs);
+            const body = progressPanel((await control.view(actor, run.id))!, nowMs).body;
+            expect(body).toContain('结论请到网页查看');
+            expect(body).not.toMatch(/任务：|草稿|核验结果|prompt/);
             expect(await control.view({ ...actor, groupId: 'other' }, run.id)).toBeNull();
         });
         it.each([0, 8])('keeps live tool notes out of %i durable milestones and salvage after restart', async count => {
@@ -3101,6 +3167,130 @@ describe('Digital Specialists (v2.10.160)', () => {
         });
     });
 
+    async function seedActiveRuns(count: number) {
+        const seed = (await createSampleSpecialist({ audience: { mode: 'all' }, triggers: { manualEnabled: true } })).json().specialist;
+        const enqueue = (specialistId: string, group = false, at = ++nowMs) => specialistStore.createRun({
+            specialistId, triggerKind: 'manual', triggeredByAccountId: 'acct_eng', triggeredByName: 'Eng',
+            inputTitle: 'Check', inputPrompt: 'Check',
+            ...(group ? { dingtalkGroupReplyTarget: { conversationId: 'cidA', senderStaffId: 'staff-A',
+                turnId: '54e043c0-9249-4cda-b3bf-4101d23e39d4' } } : {}),
+        }, at).run.id;
+        const ids: string[] = [];
+        for (let i = 0; ids.length < count; i++) {
+            const spec = i === 0 ? seed : specialistStore.createSpecialist({
+                ...seed, slug: undefined, name: 'Active ' + i,
+            }, 'acct_admin', ++nowMs).specialist;
+            for (let j = 0; j < 3 && ids.length < count; j++) ids.push(enqueue(spec.id, ids.length === 0));
+        }
+        return { seed, enqueue, ids };
+    }
+
+    it('keeps the oldest dispatch finishing at the 241 active / 60 recent boundary', async () => {
+        const { ids } = await seedActiveRuns(301);
+        const source = { runId: ids[0], sessionId: 'sess_boundary' };
+        specialistStore.markRunDispatched(source.runId, source.sessionId, ++nowMs);
+        for (const runId of ids.slice(241)) {
+            specialistStore.cancelRun({ runId, actorId: 'acct_admin', actorName: 'Admin' }, ++nowMs);
+        }
+        const before = specialistStore.readSnapshot().runs;
+        expect(before).toHaveLength(301);
+        expect(before.filter(run => run.status === 'cancelled')).toHaveLength(60);
+
+        // The last completion opens slot 60. Evict the first cancellation, not the oldest dispatch.
+        specialistStore.reportFromSession({ ...source, action: 'complete', summary: 'Done' }, ++nowMs);
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.getRun(source.runId)?.status).toBe('completed');
+        expect(specialistStore.getRun(ids[241])).toBeNull();
+        expect(specialistStore.readSnapshot().runs.map(run => run.id)).toEqual(ids.filter(id => id !== ids[241]).reverse());
+    }, 30_000);
+
+    it('lists all 303 active runs, protects callbacks across reloads and prunes expired records on settlement', async () => {
+        const { seed, enqueue, ids } = await seedActiveRuns(303);
+        const get = (suffix: string, token = 'admin-web') => app.inject({ method: 'GET', url: '/v1/lmc/specialists' + suffix,
+            headers: { authorization: 'Bearer ' + token } });
+        const checkLedger = async (expected: string[]) => {
+            const ordered = expected.slice().reverse();
+            expect(JSON.parse(readFileSync(storePath, 'utf8')).runs.map((r: { id: string }) => r.id)).toEqual(ordered);
+            specialistStore.resetCacheForTests();
+            expect(specialistStore.listRuns({ limit: 999 }).map(r => r.id)).toEqual(ordered);
+            expect((await get('')).json().reliabilityOverview.totalRuns7d).toBe(ordered.length);
+            expect((await get('/runs?limit=420')).json().runs.map((r: { id: string }) => r.id)).toEqual(ordered);
+        };
+        await checkLedger(ids);
+        // Filter before pagination: the only matching group order is the oldest.
+        expect((await get('', 'group-bot')).json().reliabilityOverview.totalRuns7d).toBe(1);
+        expect((await get('/runs?mine=1', 'group-bot')).json()).toMatchObject({ total: 1, runs: [{ id: ids[0] }] });
+        expect((await get('/runs?mine=1', 'group-b')).json()).toMatchObject({ total: 0, runs: [] });
+        const page = (await get('/runs?limit=150')).json();
+        expect(page.total).toBe(303);
+        expect(page.runs).toHaveLength(150);
+        expect((await get('/runs?limit=300')).json().runs).toHaveLength(300);
+        expect((await get('/runs?limit=421')).statusCode).toBe(400);
+        const actor = { accountId: 'acct_eng', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        const group = { ...actor, groupId: 'cidA', hostId: 'acct_admin' };
+        specialistStore.markRunDispatched(ids[0], 'sess_spec_1', ++nowMs);
+        specialistStore.markRunDispatched(ids[1], 'sess_cancel', ++nowMs);
+        specialistStore.markRunDispatched(ids[2], 'sess_approval', ++nowMs);
+        specialistStore.reportFromSession({ runId: ids[2], sessionId: 'sess_approval', action: 'escalate',
+            reason: 'Check', proposedAction: 'Confirm' }, ++nowMs);
+        specialistStore.markRunDispatched(ids[3], 'sess_running', ++nowMs);
+
+        const finish = (summary = 'Done', sessionId = 'sess_spec_1', token = 'spec-session-1') => app.inject({
+            method: 'POST', url: '/v1/lmc/specialists/runs/' + ids[0] + '/report',
+            headers: { authorization: 'Bearer ' + token }, payload: { sessionId, action: 'complete', summary },
+        });
+        expect((await finish()).statusCode).toBe(200);
+        await checkLedger(ids);
+        expect(sendGroupMarkdown).toHaveBeenCalledWith(expect.anything(), expect.any(String), expect.stringContaining('Done'));
+        expect(progressPanel((await control.view(group, ids[0]))!, nowMs).body).toContain('结论：Done');
+        expect((await finish()).json()).toEqual({ ok: true, duplicate: true });
+        expect((await finish('Changed')).statusCode).toBe(409);
+        expect((await finish('Done', 'sess_other', 'other-session')).statusCode).toBe(403);
+        expect(sendGroupMarkdown).toHaveBeenCalledTimes(1);
+
+        expect((await app.inject({ method: 'POST', url: '/v1/lmc/specialists/runs/' + ids[1] + '/cancel',
+            headers: adminHeaders, payload: {} })).statusCode).toBe(200);
+        await checkLedger(ids);
+        expect(specialistStore.findRunBySessionId('sess_cancel')?.id).toBe(ids[1]);
+        expect((await control.view(actor, ids[1]))?.status).toBe('cancelled');
+        expect(specialistStore.markRunDispatchFailed(ids[4], 'Offline', ++nowMs)?.status).toBe('failed');
+        await checkLedger(ids);
+        const fresh = enqueue(seed.id);
+        await checkLedger([...ids, fresh]);
+        expect(specialistStore.getRun(ids[2])?.status).toBe('needs_approval');
+        expect(specialistStore.getRun(ids[3])?.status).toBe('running');
+
+        // No intervening enqueue: a terminal transition must reclaim expired overflow on disk.
+        nowMs += 5 * 60_000;
+        specialistStore.cancelRun({ runId: ids[5], actorId: 'acct_admin', actorName: 'Admin' }, ++nowMs);
+        const remaining = [...ids.slice(2, 4), ...ids.slice(5), fresh];
+        await checkLedger(remaining);
+        expect(specialistStore.getRun(ids[5])?.status).toBe('cancelled');
+        nowMs += 5 * 60_000;
+        specialistStore.markRunDispatchFailed(ids[6], 'Offline', ++nowMs);
+        const live = remaining.filter(id => id !== ids[5] && id !== ids[6]);
+        await checkLedger(remaining.filter(id => id !== ids[5]));
+
+        // Keep 300 other runs active while a single slot turns over rapidly.
+        live.push(enqueue(specialistStore.getRun(ids[3])!.specialistId));
+        expect(live).toHaveLength(300);
+        const finished: string[] = [];
+        for (let i = 0; i < 61; i++) {
+            const runId = enqueue(seed.id, false, nowMs);
+            specialistStore.cancelRun({ runId, actorId: 'acct_admin', actorName: 'Admin' }, nowMs);
+            finished.push(runId);
+        }
+        await checkLedger([...live, ...finished.slice(-60)]);
+        expect(specialistStore.getRun(finished[0])).toBeNull();
+        expect(specialistStore.getRun(finished[60])?.status).toBe('cancelled');
+        // If the clock ties at the cap, prefer the transition on this write over a newer dispatch.
+        enqueue(seed.id, false, nowMs);
+        specialistStore.cancelRun({ runId: ids[3], actorId: 'acct_admin', actorName: 'Admin' }, nowMs);
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.findRunBySessionId('sess_running')?.status).toBe('cancelled');
+        expect(specialistStore.readSnapshot().runs).toHaveLength(360);
+    }, 30_000);
+
     it('preserves internal cron cursor, rejects out-of-retention backfills, and keeps idempotency keys across 300-run rotation', async () => {
         const created = await createSampleSpecialist({
             name: '定时混合专员',
@@ -3136,8 +3326,8 @@ describe('Digital Specialists (v2.10.160)', () => {
         expect(ext.statusCode).toBe(201);
         expect(specialistStore.getSpecialist(specId)?.triggers.schedule?.lastRunAt).toBeNull();
 
-        // Fill 300 newer runs so 'rot-key-0' rotates out of the 300-run ledger window
-        for (let i = 1; i <= 300; i++) {
+        // Rotate past a full window and verify the exact newest 300 after reloading.
+        for (let i = 1; i <= 320; i++) {
             specialistStore.recordExternalRun(
                 specId,
                 {
@@ -3154,6 +3344,10 @@ describe('Digital Specialists (v2.10.160)', () => {
                 nowMs,
             );
         }
+
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.listRuns({ limit: 999 }).map(r => r.externalKey))
+            .toEqual(Array.from({ length: 300 }, (_, i) => 'rot-key-' + (320 - i)));
 
         // P2-5 regression #1: re-submitting rotated key 'rot-key-0' returns 409 instead of creating a duplicate
         const rotatedReplay = await app.inject({

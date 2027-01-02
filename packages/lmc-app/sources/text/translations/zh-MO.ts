@@ -4095,7 +4095,7 @@ export const zhMO: TranslationStructure = {
         specialists: {
             fallbackEngines: '自動容錯移轉的備用引擎',
             fallbackHint: '未勾選其他引擎時，僅使用主引擎，不會自動切換。',
-            retentionHint: '根據最近保留的最多 300 筆執行記錄。',
+            retentionHint: '近 7 天統計以保留的執行記錄為準。通常保留 300 筆，進行中的任務全部保留，剛結束的任務可暫時超出上限。',
             reliability7d: '7 日協作可靠性',
             completedOfTotal: '完成 / 總單數',
             firstPassRate: '首次成功率',

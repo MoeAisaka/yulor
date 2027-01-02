@@ -4095,7 +4095,7 @@ export const es: TranslationStructure = {
         specialists: {
             fallbackEngines: 'Motores de respaldo automático',
             fallbackHint: 'Si no seleccionas otros motores, solo se usará el principal.',
-            retentionHint: 'Se incluyen hasta 300 ejecuciones recientes guardadas.',
+            retentionHint: 'Las estadísticas de 7 días se basan en las tareas conservadas. El límite habitual de 300 puede superarse para mantener todas las tareas activas y, por un breve plazo, las recién finalizadas.',
             reliability7d: 'Fiabilidad de la colaboración · 7 días',
             completedOfTotal: 'Completadas / total',
             firstPassRate: 'Éxito inicial',

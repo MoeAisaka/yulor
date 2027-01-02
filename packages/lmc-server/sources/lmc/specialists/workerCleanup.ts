@@ -34,7 +34,7 @@ async function requestHostCleanup(machineId: string, sessionId: string | null, b
     }
     if (!boundChild && multiAccountEnabled() && machine.account.role !== 'admin') {
         const owningRun = storage ? specialistStore.getRun(storage.runId)
-            : specialistStore.listRuns({ limit: 300 }).find((r) => r.sessionId === sessionId);
+            : specialistStore.findRunBySessionId(sessionId);
         const owningSpec = owningRun ? specialistStore.getSpecialist(owningRun.specialistId) : null;
         const allowedOwnerMachine = Boolean(owningSpec && owningSpec.ownerAccountId === machine.accountId);
         if (!allowedOwnerMachine) {

@@ -3826,7 +3826,7 @@ export const zhHans: TranslationStructure = {
         specialists: {
             fallbackEngines: '自动故障转移备用引擎',
             fallbackHint: '未勾选额外引擎时仅使用主引擎，不自动切换。',
-            retentionHint: '基于最近留存的最多 300 条运行记录。',
+            retentionHint: '近 7 日统计基于留存记录。通常保留 300 条，进行中的任务全部保留，刚结束的任务可短暂超出上限。',
             reliability7d: '7 日协同可靠性',
             completedOfTotal: '完成 / 总单数',
             firstPassRate: '首次直通率',

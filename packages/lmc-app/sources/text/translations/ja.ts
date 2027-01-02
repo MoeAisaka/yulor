@@ -4095,7 +4095,7 @@ export const ja: TranslationStructure = {
         specialists: {
             fallbackEngines: '自動切り替え先のエンジン',
             fallbackHint: '予備のエンジンを選択しない場合は、メインエンジンのみを使用します。',
-            retentionHint: '保存されている直近の実行履歴（最大300件）を集計しています。',
+            retentionHint: '直近7日間の統計は保存されている実行履歴に基づきます。原則300件までですが、進行中のタスクはすべて保持し、終了直後のタスクも一時的に残します。',
             reliability7d: '協働の信頼性（過去7日間）',
             completedOfTotal: '完了数 / 総件数',
             firstPassRate: '初回成功率',

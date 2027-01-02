@@ -4095,7 +4095,7 @@ export const fr: TranslationStructure = {
         specialists: {
             fallbackEngines: 'Moteurs de secours automatiques',
             fallbackHint: 'Sans moteur de secours, seul le moteur principal est utilisé.',
-            retentionHint: 'Calculé sur les 300 dernières exécutions conservées au maximum.',
+            retentionHint: 'Les statistiques sur 7 jours portent sur les tâches conservées. La limite habituelle de 300 peut être dépassée pour toutes les tâches en cours et brièvement pour celles qui viennent de finir.',
             reliability7d: 'Fiabilité de la collaboration · 7 jours',
             completedOfTotal: 'Terminées / total',
             firstPassRate: 'Dès le premier essai',

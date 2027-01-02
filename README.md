@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.247` · `Agent 1.2.385`** — Specialist cards show progress from long-running tools. You can adjust the detail of Codex replies. Antigravity now cleans up old hidden conversations by default.
+> **`v2.10.248` · `Agent 1.2.385`** — DingTalk group cards and receipts hide more directory paths. All active specialist runs are kept even when the list exceeds 300 entries.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

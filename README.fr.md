@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.247` · `Agent 1.2.385`** — Les fiches des spécialistes affichent la progression des outils en cours d’exécution. Vous pouvez régler le niveau de détail des réponses de Codex. Par défaut, Antigravity supprime les anciennes conversations masquées.
+> **`v2.10.248` · `Agent 1.2.385`** — Les cartes et les accusés de réception des groupes DingTalk masquent davantage de chemins de dossiers. Toutes les tâches en cours des spécialistes sont conservées, même au-delà de 300 entrées.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

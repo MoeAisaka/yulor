@@ -3,22 +3,80 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDingtalkQueue } from '../access/dingtalk/durableQueue';
 import { describe, expect, it, vi } from 'vitest';
-import { cleanGroupSummary, specialistFileIds, systemPath } from './groupReceipt';
+import { cleanGroupSummary, containsGroupPath, specialistFileIds, systemPath } from './groupReceipt';
 import { deliverSpecialistReceipt } from './receipts';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import type { BotAttachment } from '../access/dingtalk/botPresentation';
 import type { DigitalSpecialist, SpecialistRun } from './types';
 
+it.each(['', '\n', ' ', '\t', ...'：:,，。;；、=~([{（【「『“‘"\'|<>《〈→！？!?#`'])('accepts group path boundaries after %j', prefix => {
+    for (const separator of ['/', '\\']) {
+        for (const name of ['目录', 'A', '1', '_work', '.config']) {
+            expect(containsGroupPath(prefix + separator + name)).toBe(true);
+        }
+    }
+});
+
+it('detects relative, backticked and bold paths without mistaking code options for paths', () => {
+    for (const path of [
+        '结果保存在 `/workspace/reports/q3`',
+        '见 `/项目/报表/明细`',
+        '输出目录 **/workspace/out**',
+        '见 ../docs/plan',
+        '见 ./docs/plan',
+        '|/项目/报表|',
+    ]) {
+        expect(containsGroupPath(path)).toBe(true);
+        expect(cleanGroupSummary(path)).toBe('');
+    }
+    for (const ordinary of ['`build`/`test`', '**通过**/未通过', '1./2']) {
+        expect(containsGroupPath(ordinary)).toBe(false);
+    }
+});
+
+it.each(['关闭', '切换', '重启', '写入', '读取', '删除', '停留', '离开', '下载', '打印', '导出', '引用', '借鉴',
+    '输入', '校验', '领取', '归还', '取出', '文件', '标签', '正文', '附录', '目录', '电话', '邮箱', '手机'])(
+    'keeps slash siblings such as %s', sibling => {
+        const text = '打开/' + sibling + '/其他';
+        expect(containsGroupPath(text)).toBe(false);
+        expect(cleanGroupSummary(text)).toBe(text);
+    },
+);
+
+it('keeps plain breaks but strips tags with attributes from group summaries', () => {
+    expect(cleanGroupSummary('第一行<br />第二行<br title="ignored" />末尾')).toBe('第一行<br />第二行末尾');
+});
+
+it('distinguishes group path segments from punctuation and dotted numbers', () => {
+    for (const line of ['占比%/目标', '“是”/“否”', '完成*/未完成', 'C++/Rust', '比值 4.5/5.0', '第一行<br />第二行', ' /-3%']) {
+        expect(containsGroupPath(line)).toBe(false);
+    }
+    expect(containsGroupPath('请打开/文件夹/明细')).toBe(true);
+    expect(containsGroupPath('网络\\\\共享\\目录')).toBe(true);
+    expect(containsGroupPath('附件/a.abcdefghijk1')).toBe(true);
+    expect(containsGroupPath('附件/a.abcdefghijk12')).toBe(false);
+});
+
+it('scans long slash lists without mistaking product options for paths or skipping a trailing path', () => {
+    const list = '支持输入/输出/校验/发布，'.repeat(4_300);
+    expect(containsGroupPath(list)).toBe(false);
+    expect(containsGroupPath(list + '请打开了/文档/草稿')).toBe(true);
+    expect(containsGroupPath('路径为/' + '段'.repeat(60_000))).toBe(false);
+});
+
 it('filters adjacent system paths without losing ordinary slashes', () => {
     const text = 'A/B 测试方案，整理前端/后端接口，TCP/IP 和/或 UDP';
     expect(cleanGroupSummary(text)).toBe(text);
-    for (const term of ['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run']) {
+    for (const term of ['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run', 'iOS/Android', '产品/研发/测试', '2027/01/02']) {
         expect(cleanGroupSummary('已核验 ' + term)).toBe('已核验 ' + term);
     }
     expect(systemPath.test('https://example.com/data')).toBe(false);
     expect(cleanGroupSummary('已核验 https://example.com/data')).toBe('已核验');
     for (const path of ['file:///Users/test', '~/data', 'host:/data', 'Mac/Users/example/Work/x', 'build/tmp/example/x']) {
         expect(cleanGroupSummary('产物位于' + path)).toBe('');
+    }
+    for (const path of ['请打开/文档/草稿', '生成于/项目/报表/明细', '见/共享目录/核验结果', '核验 /文档/草稿', '已写入/归档/第一版']) {
+        expect(cleanGroupSummary('完成核验\n' + path)).toBe('完成核验');
     }
     for (const root of ['etc', 'srv', 'opt', 'data', 'mnt', 'usr', 'root', 'var', 'tmp', 'home', 'Users', 'lib', 'lib64']) {
         expect(cleanGroupSummary('查看/' + root + '/example/report')).toBe('');

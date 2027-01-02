@@ -1,12 +1,12 @@
 import { evaluatePromptGuardrails } from '../access/promptGuardrails';
 import { isGroupPublicSpecialist } from './groupAccess';
-import { cleanGroupSummary, systemPath } from './groupReceipt';
+import { cleanGroupSummary, containsGroupPath } from './groupReceipt';
 import { bindGroupRun } from './inheritance';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import { dispatchEngines, executionDigest } from './leadPolicy';
 import type { SpecialistRouteDeps } from './routes';
-import { computeReliabilityOverview, safeProgress, scrubSpecialistText, specialistStore } from './store';
-import { MAX_SPECIALIST_RUNS, SPECIALIST_RUN_ID_RE, type DigitalSpecialist, type SpecialistRun } from './types';
+import { computeReliabilityOverview, MAX_RETAINED_RUNS, safeProgress, scrubSpecialistText, specialistStore } from './store';
+import { SPECIALIST_RUN_ID_RE, type DigitalSpecialist, type SpecialistRun } from './types';
 
 // Constructed by the authenticated bridge only. No account, role, run data or
 // engine selection is taken from the callback payload.
@@ -51,22 +51,22 @@ export function steerPrompt(text: string) {
 function safeLine(value: string, group: boolean) {
     let raw = scrubSpecialistText(value, 2000, true);
     if (group && /私有|私密|隐私|机密|保密|内部|记忆|私聊|单聊|其他群|他群|审批人|负责人|private|hidden|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\bcid[\w-]{5,}|\/saved-files\/|\[链接或路径\]/i.test(raw)) return '';
-    if (group && systemPath.test(raw)) return '';
+    if (group && containsGroupPath(raw)) return '';
     // Keep the surrounding text, never the link or a dangling link instruction.
     if (group && /https?:\/\//i.test(raw)) {
         raw = raw.replace(/https?:\/\/[^\s，。；！？]+/gi, '').trim();
         if (/^(?:查阅|查看|参见|见|链接)[：:]?$/.test(raw)) return '';
     }
-    // A slash between words is ordinary text. Reject rooted paths and relative filenames.
     if (group && /(?::\/\/|www\.|[\w.+-]+[@＠][\w.-]+|[\w-]+\.[a-z]{2,}\b|1[3-9]\d{9})/i.test(raw)) return '';
-    if (group && /(?:^|[^\p{L}\p{N}_-]|[a-z]:|~)[\\/][^\s]|[\\/][^\s\\/]+\.[a-z0-9]{1,12}\b/iu.test(raw)) return '';
     // Group log filters depend on line boundaries. Apply them before safeProgress flattens text.
     const clean = safeProgress(group ? cleanGroupSummary(raw) : raw, 2000);
     if (/\[已省略内部日志\]|eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(clean)) return '';
     if (group && /\[已脱敏\]|\[链接或路径\]/.test(clean)) return '';
-    const line = clean
-        .replace(/(?:原?运行单号[：:]?\s*)?\bsr_[a-z0-9_-]+/gi, '')
-        .replace(/[\[\]()<>*#\x60\\@|]/g, ' ');
+    const content = clean.replace(/(?:原?运行单号[：:]?\s*)?\bsr_[a-z0-9_-]+/gi, '');
+    // Keep only attribute-free breaks and bold words from the sanitized group summary.
+    const line = group
+        ? content.replace(/<br \/>|\*\*[\p{L}\p{N}]{1,80}\*\*|[\[\]()<>*#\x60\\@|]/gu, token => token.length > 1 ? token : ' ')
+        : content.replace(/[\[\]()<>*#\x60\\@|]/g, ' ');
     return scrubSpecialistText(line, 160);
 }
 
@@ -227,7 +227,7 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
                     return { message: '补充要求已送入原会话。' };
                 }
                 if (!['resume', 'restart', 'switch'].includes(action) || run.status !== 'failed'
-                    || specialistStore.listRuns({ limit: MAX_SPECIALIST_RUNS }).some(r => r.retryOf === id)) throw invalid();
+                    || specialistStore.listRuns({ limit: MAX_RETAINED_RUNS }).some(r => r.retryOf === id)) throw invalid();
                 const requestedAgent = action === 'switch' ? await alternate(spec, run) : undefined;
                 if ((action === 'switch' && !requestedAgent) || !await actor.current() || !actor.recognizes(run)) throw invalid();
                 const target = run.dingtalkGroupReplyTarget;
