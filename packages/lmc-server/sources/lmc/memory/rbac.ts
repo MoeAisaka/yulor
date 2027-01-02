@@ -14,6 +14,7 @@ import { MemoryError, denied } from './types';
 type Member = { id: string; role: LmcAccountRole; username?: string; topDeptId?: string };
 export type Actor = Member & {
     web?: boolean;
+    service?: { spaceId: string; shared: boolean };
     group?: boolean;
     confidential?: boolean;
     specialist?: {
@@ -26,7 +27,7 @@ export type Actor = Member & {
 };
 export type Grant = {
     id: string;
-    kind: 'personal' | 'company' | 'confidential' | 'dept' | 'specialist';
+    kind: 'personal' | 'company' | 'confidential' | 'dept' | 'specialist' | 'service';
     ownerAccountId?: string;
     specialistId?: string;
     deptId?: string;
@@ -96,7 +97,7 @@ export async function resolveActor(token: Verified, configOnly = false): Promise
 }
 
 export function isAdmin(actor: Actor) {
-    return actor.web && actor.role === 'admin' && !actor.specialist && !actor.group && !actor.confidential;
+    return actor.web && actor.role === 'admin' && !actor.service && !actor.specialist && !actor.group && !actor.confidential;
 }
 
 function personal(member: Member, writable: boolean): Grant {
@@ -106,6 +107,10 @@ function personal(member: Member, writable: boolean): Grant {
 export function grants(actor: Actor): Grant[] {
     const shared: Grant = { id: 'shared-all', kind: 'company', writable: false };
     if (actor.group) return [shared];
+    if (actor.service) {
+        const own: Grant = { id: actor.service.spaceId, kind: 'service', writable: true };
+        return actor.service.shared ? [own, shared] : [own];
+    }
     const spec = actor.specialist;
     if (spec) {
         const id = 'specialist:' + spec.id + (spec.generation ? '_' + spec.generation : '');

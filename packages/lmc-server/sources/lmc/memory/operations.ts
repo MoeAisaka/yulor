@@ -3,24 +3,27 @@ import { AccessError } from '../access/policy';
 import { memoryBackend } from './config';
 import { resolveActor, type Actor, type Verified } from './rbac';
 import { searchMemory } from './search';
-import { provision, type Access } from './spaces';
+import { directory, provision, type Access } from './spaces';
 import { getContextBundle } from './workingMemory';
 import { addMemory, browseMemory, evolveMemory, getMemoryById, updateMemory } from './store';
 import { add, browse, denied, edit, evolve, locator, MemoryError, page, search } from './types';
 
 function operation<T>(method: 'GET' | 'POST' | 'PATCH', path: string, group: boolean,
     schema: z.ZodType<T>, run: (access: Access, data: T) => Promise<unknown>) {
-    return { method, path, group, async execute(actor: Actor, args: unknown) {
-        if (actor.group && !group) denied();
-        const data = schema.parse(args);
-        return run(await provision(actor), data);
-    } };
+    return { method, path, group, schema,
+        scoped: (access: Access, args: unknown) => run(access, schema.parse(args)),
+        async execute(actor: Actor, args: unknown) {
+            if (actor.group && !group) denied();
+            const data = schema.parse(args);
+            return run(await provision(actor), data);
+        },
+    };
 }
 
 export const operations = {
     memory_search: operation('POST', 'search', true, search, searchMemory),
     memory_get: operation('POST', 'get', true, locator, getMemoryById),
-    memory_list_spaces: operation('GET', 'spaces', true, z.strictObject({}), async access => ({ spaces: access.spaces })),
+    memory_list_spaces: operation('GET', 'spaces', true, z.strictObject({}), async access => ({ spaces: await directory(access) })),
     memory_context_bundle: operation('POST', 'context-bundle', true, page, getContextBundle),
     memory_browse: operation('POST', 'browse', false, browse, browseMemory),
     memory_add: operation('POST', 'memories', false, add, addMemory),

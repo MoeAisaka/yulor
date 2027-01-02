@@ -23,6 +23,7 @@ import { addMemory, getMemoryById } from './store';
 import { provision, type Access } from './spaces';
 import { add } from './types';
 import { nativeResourceHubStore as hub } from '../resourceHub/nativeStore';
+import { mcpHttpCases } from './mcpHttp.mysql';
 import { getContextBundle } from './workingMemory';
 
 // Opt in only on a fresh, migrated disposable MySQL schema. Never reset a populated instance.
@@ -37,7 +38,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
     let dataDir: string;
     beforeAll(async () => {
         if (!new URL(process.env.DATABASE_URL!).pathname.startsWith('/memory_p1') || await db.lmcMemoryDistillRun.count()
-            || await db.lmcMemorySpace.count() || await db.account.count() || await db.simpleCache.count()) {
+            || await db.lmcMemoryMcpToken.count() || await db.lmcMemorySpace.count() || await db.account.count() || await db.simpleCache.count()) {
             throw new Error('A fresh memory_p1 test schema is required');
         }
         initialized = true;
@@ -54,6 +55,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         await db.account.createMany({ data: [
             { id: actor.id, role: 'admin', publicKey: randomUUID() },
             { id: 'member1', role: 'member', publicKey: randomUUID() },
+            { id: 'manager', role: 'co_admin', publicKey: randomUUID() },
         ] });
         await db.lmcDingtalkDepartment.create({ data: { corpId: 'org', deptId: '42', name: 'unit' } });
         await db.lmcDingtalkBinding.create({ data: { accountId: 'member1', corpId: 'org', topDeptId: '42',
@@ -65,7 +67,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
                 if (token === 'memberDevice') return { userId: 'member1', kind: 'device' };
                 if (token === 'session') return { userId: actor.id, kind: 'session', extras: machine };
                 if (token === 'invalid') return { userId: actor.id, kind: 'session', extras: {} };
-                return [actor.id, 'member1'].includes(token) ? { userId: token, kind: 'web' } : null;
+                return [actor.id, 'member1', 'manager'].includes(token) ? { userId: token, kind: 'web' } : null;
             },
         });
         access = await provision(actor);
@@ -76,11 +78,12 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         vi.unstubAllEnvs();
         clearBotTurnAttributionForTest();
         if (initialized) {
+            await db.lmcMemoryMcpToken.deleteMany();
             await db.lmcMemoryDistillRun.deleteMany();
             await db.lmcMemorySpace.deleteMany();
             await db.lmcDingtalkBinding.deleteMany();
             await db.lmcDingtalkDepartment.deleteMany({ where: { corpId: 'org' } });
-            await db.account.deleteMany({ where: { id: { in: [actor.id, 'member1'] } } });
+            await db.account.deleteMany({ where: { id: { in: [actor.id, 'member1', 'manager'] } } });
             await db.simpleCache.deleteMany({ where: { key: 'memory.config.v1' } });
         }
         await db.$disconnect();
@@ -848,4 +851,6 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         vi.stubEnv('LMC_MEMORY_BACKEND', 'dual-shadow');
         expect((await request('search', { spaceId: personal })).json().items).toHaveLength(1);
     });
+
+    mcpHttpCases(app);
 });

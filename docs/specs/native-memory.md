@@ -16,6 +16,7 @@ Phase 1 adds a memory store to the MIT server and exposes it through the built-i
 | R-08 | Responsive search, inspector and management at `/memory` | 2 |
 | R-09 | Resource Hub indexing of public records and resync | 2 |
 | R-10 | Scheduled extraction, sanitized distillation and snapshots | 3 |
+| R-11 | Scoped personal and service credentials for Streamable HTTP MCP | 3 |
 
 Phase 1 covers T-01 through T-04. Phases 2A and 3A add the Resource Hub bridge, subscription distillation, working snapshots and shadow comparison (T-06 through T-08). The Web module (T-05) and production cutover (T-09) remain separate.
 
@@ -30,6 +31,7 @@ Apply `202701020001_native_memory` with Prisma Migrate. The migration sets sessi
 | `LmcMemoryEmbedding` | Memory ID | Space, model, dimensions, quantized bytes, scale, norm and source hash |
 | `LmcMemoryWorkingSnapshot` | Space ID | Summary, highlights, count, compiler and timestamps |
 | `LmcMemoryDistillRun` | Run ID | Job, status, target, watermark, statistics and times |
+| `LmcMemoryMcpToken` | Token ID | Scope, digest, display and revocation metadata |
 
 The unique index on `(spaceId, sourceKind, sourceRef)` serializes source identity. The content hash index is nonunique so two independent imported records with identical prose keep their separate IDs. A space row lock protects the manual deduplication check and lineage change in the same transaction. `replaces` supersedes an active predecessor. `enriches` and `confirms` retain it. Deleting an ancestor with children returns a conflict. Text changes invalidate snapshots and remove stale vectors.
 
@@ -133,6 +135,36 @@ The context bundle compiles up to eight active highlights per space, prioritizin
 Send 1–32 non-sensitive `queries` to `shadow-compare` with optional `spaceId` (default `shared-all`) and `limit` (1–20, default 5). The server measures native mode, ranked titles and scores. With `LMC_NMEM_API_URL` configured it also performs read-only `GET /memories/search` requests with the exact mapped space, query and limit. Department IDs map to the legacy department prefix and personal roots use the provisioned member mapping. Confidential and specialist spaces are excluded. The URL is server-controlled, DNS-pinned and subject to the endpoint guard. Private endpoints need explicit `LMC_MEMORY_SHADOW_ALLOW_PRIVATE_ENDPOINT=true`. Only exact-space active upstream titles pass validation. Provider failures retain native results.
 
 Overlap is the number of distinct matching titles after Unicode normalization, trimming and case folding, divided by K. The report includes each side’s unique titles, mean overlap over successful comparisons and nearest-rank p50 and p95 latencies in milliseconds. Missing external measurements are null.
+
+## R-11 · Standalone MCP clients
+
+Apply `202701020003_memory_mcp_tokens` after the baseline migration. This creates only `LmcMemoryMcpToken`, keyed by a generated ID with a unique SHA-256 token digest, account and token-kind revocation indexes and millisecond UTC timestamps. The existing unit table and ngram index stay in place. A personal row binds an account and optionally pins its own personal space in `ownSpaceId`. A service row has no account and binds exactly one dedicated service space. Both record the issuer, display prefix, tool restrictions, issue time, expiry, revocation and debounced usage time. Only the creation response contains the random credential and client configuration. Keep snippets in private client configuration and rotate by issuing a replacement and revoking the old ID.
+
+### Issue and revoke
+
+Use the following paths under `/v1/lmc/memory/` with a Yulor login. A runtime session or group bot cannot manage tokens. Personal management accepts Web and device credentials. Service management requires a Web administrator or co-administrator.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `mcp-tokens` | Own personal token with Claude Code, Codex TOML and Antigravity snippets |
+| GET | `mcp-tokens` | Own token metadata, plus service metadata for authorized callers using `?includeService=1` |
+| DELETE | `mcp-tokens/:id` | Revoke an owned personal token |
+| POST | `mcp-tokens/service` | Service token with OpenClaw and generic HTTP snippets |
+| GET | `mcp-tokens/service` | Service token metadata |
+| DELETE | `mcp-tokens/service/:id` | Revoke a service credential without deleting its space |
+
+Send a display `name` (1–120 characters), optional `expiresInDays` (1–3650, otherwise no expiry) and optional `allowedTools` (nonempty unique tool names). On creation, save `token` or the relevant entry in `snippets` immediately. Treat the entire response as a secret. Only the display prefix is retained alongside the digest. Each request rechecks expiry and revocation. A conditional asynchronous update records `lastUsedAt` at most once per minute.
+
+- **Personal** — The server resolves the live account, approval state, memory setting and current department. An unpinned token defaults to the personal root and authorized shared reads. Other owned personal subspaces require explicit selection. Full admins can explicitly write to authorized department and company spaces through the privacy gate. A `pinnedSpaceId` must identify an existing owned personal space. Pinning removes other personal spaces and makes shared spaces read-only, including for admins. Confidential, service and specialist spaces are excluded.
+- **Service** — Supply `ownSpaceId` such as `openclaw` or `service:bot`. Use a lower-case slug beginning with a letter, up to 64 letters, digits, underscores or hyphens, optionally prefixed by `service:`. Reserved scopes and legacy member and department namespaces are forbidden. Issuance creates a strict service space with distillation disabled or reuses an exact active match. Each token grants writes only there. Omit `readOnlySpaceIds` for complete isolation or set it to `["shared-all"]` to merge company reads. Full Web admins can discover service IDs in the directory and import legacy content into a provisioned service space with an identical `sourceSpaceId`. Directory visibility grants no content access.
+
+### Streamable HTTP
+
+Connect to `POST /v1/lmc/memory/mcp` over TLS. Send exactly one credential through `Authorization: Bearer <token>`, `X-Yulor-Memory-Key` or `X-Nmem-API-Key`. Probe `GET /v1/lmc/memory/mcp/health` with the same credential. The server accepts one JSON-RPC 2.0 object up to 2 MiB. It negotiates `2025-03-26` or `2024-11-05` via `initialize`, then accepts `ping`, `tools/list`, `tools/call` and the initialized, cancelled and progress notifications. Notifications receive an empty 202. Requests receive JSON. There is no persistent transport session or SSE channel.
+
+The endpoint exposes the eight T-03 operations plus aliases `get_memory_by_id`, `read_context_bundle`, `list_spaces` and `memory_evolves_revise` for get, context, list and evolve respectively. An explicit tool list matches exact names, including aliases. Use the schemas in `tools/list`. The adapter also accepts `memory_id`, comma-separated labels, flat updates and flat successor fields. Evolution uses one predecessor ID, a relation and successor content.
+
+Select one space via `spaceId`, `space_id`, `space`, `X-Yulor-Space-Id` or `X-Nmem-Space-Id`. Conflicting selectors, agent overrides, lists and wildcards are rejected. An unknown or expired credential returns 401, a forbidden grant returns 403 with code `-32003`, batches return 400 and unknown methods return `-32601`. Audits contain token ID, display prefix, kind, recognized method and tool, verdict and latency. Arguments and credential values stay out of logs. Both `native` and `dual-shadow` use native storage. In `external-nmem`, POST and health return 503 with `memory_backend_external`. Listing and revocation remain available.
 
 ## Acceptance gates
 

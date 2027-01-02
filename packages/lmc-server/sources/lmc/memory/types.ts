@@ -2,7 +2,13 @@ import { z } from 'zod';
 
 export const memoryId = z.string().regex(/^[\w-]{1,64}$/);
 export const subspace = z.string().regex(/^[\w-]{1,60}$/);
-export const spaceId = z.string().max(128).regex(/^(?:personal:[\w-]+(?::[\w-]+)?|dept:[\w-]+|specialist:[\w-]+|exec-conf|shared-all)$/);
+export const serviceSpaceId = z.string().regex(/^(?:service:)?[a-z][a-z0-9_-]{0,63}$/)
+    .refine(id => !/^(?:service:)?(?:ymem_[ps]_|member-|dept-|personal-|specialist-)/.test(id))
+    .refine(id => !['default', 'all', 'shared-all', 'exec-conf', 'personal', 'dept', 'specialist'].includes(id.replace(/^service:/, '')));
+export const spaceId = z.union([
+    z.string().max(128).regex(/^(?:personal:[\w-]+(?::[\w-]+)?|dept:[\w-]+|specialist:[\w-]+|exec-conf|shared-all)$/),
+    serviceSpaceId,
+]);
 export const relation = z.enum(['replaces', 'enriches', 'confirms']);
 export const lifecycle = z.enum(['active', 'superseded', 'archived']);
 export const labels = z.array(z.string().min(1).max(128)).max(64)

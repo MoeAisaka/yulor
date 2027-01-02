@@ -1,11 +1,11 @@
 import { db } from '@/storage/db';
 import { specialistStore } from '../specialists/store';
-import { grants, type Actor, type Grant } from './rbac';
-import { denied, subspace } from './types';
+import { grants, isAdmin, type Actor, type Grant } from './rbac';
+import { denied, serviceSpaceId, subspace } from './types';
 
 export type Access = { actor: Actor; spaces: Grant[]; defaultId: string };
 export function definition(g: Grant) {
-    const policy = { personal: 'owner', company: 'all', dept: 'dept', specialist: 'specialist', confidential: 'executive' }[g.kind];
+    const policy = { personal: 'owner', company: 'all', dept: 'dept', specialist: 'specialist', service: 'service', confidential: 'executive' }[g.kind];
     return {
         id: g.id, kind: g.kind, ownerAccountId: g.ownerAccountId ?? null,
         deptId: g.deptId ?? null, specialistId: g.specialistId ?? null,
@@ -50,7 +50,7 @@ export async function provision(actor: Actor, suffix?: string): Promise<Access> 
     }
     const lookup = () => db.lmcMemorySpace.findMany({
         where: { archivedAt: null, OR: [
-            ...list.map(definition),
+            ...list.map(g => g.kind === 'service' ? { ...definition(g), distillEnabled: false } : definition(g)),
             ...(root.kind === 'personal' ? [{ ...definition(root), id: { startsWith: root.id + ':' } }] : []),
         ] }, select: { id: true },
     });
@@ -60,7 +60,8 @@ export async function provision(actor: Actor, suffix?: string): Promise<Access> 
         present = new Set((await lookup()).map(s => s.id));
     }
     // Public sessions must not even lazily insert a space. Never upsert ownership on a slug collision.
-    const create = list.filter(g => !present.has(g.id) && !actor.group && !actor.specialist);
+    if (actor.service && !present.has(root.id)) denied();
+    const create = list.filter(g => !present.has(g.id) && !actor.group && !actor.specialist && !actor.service);
     if (create.length) {
         await db.lmcMemorySpace.createMany({ skipDuplicates: true, data: create.map(g => ({
             ...definition(g), name: g.id, distillEnabled: g.kind === 'personal' && !g.explicit,
@@ -75,6 +76,21 @@ export async function provision(actor: Actor, suffix?: string): Promise<Access> 
     }
     if (suffix && !present.has(root.id + ':' + suffix)) denied();
     return { actor, spaces, defaultId: root.id };
+}
+
+// Web administrators can discover service spaces. Directory metadata is never a data grant.
+export async function directory(access: Access) {
+    if (!isAdmin(access.actor)) return access.spaces;
+    const rows = await db.lmcMemorySpace.findMany({ where: { kind: 'service', archivedAt: null },
+        select: { id: true }, orderBy: { id: 'asc' } });
+    return [...access.spaces, ...rows.map(({ id }): Grant => ({ id, kind: 'service', writable: false, explicit: true }))];
+}
+
+export async function serviceImportTarget(id: string): Promise<Grant> {
+    const grant: Grant = { id: serviceSpaceId.parse(id), kind: 'service', writable: true };
+    if (!await db.lmcMemorySpace.findFirst({ where: { ...definition(grant), archivedAt: null, distillEnabled: false },
+        select: { id: true } })) denied();
+    return grant;
 }
 
 export function readable(access: Access, requested?: string): string[] {

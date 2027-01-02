@@ -2,7 +2,7 @@ import { LOCAL_PATH_SCRUB_PATTERN, scrubSecretPatterns } from '../access/secretS
 import { MemoryError } from './types';
 
 const rules: Record<string, RegExp> = {
-    secret: /(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{4,}|BEGIN (?:[A-Z]+ )*PRIVATE KEY|\bBearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i,
+    secret: /(?:ymem_[ps]_[\w-]{43}|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{4,}|BEGIN (?:[A-Z]+ )*PRIVATE KEY|\bBearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i,
     // Clone without the global flag so successive tests never share lastIndex.
     local_path: new RegExp(LOCAL_PATH_SCRUB_PATTERN.re.source
         + String.raw`|\.ssh[\\/]|(?<![a-z0-9._/-])/(?:etc|opt|var|srv|mnt|data)/?(?=\s|$)`, 'i'),

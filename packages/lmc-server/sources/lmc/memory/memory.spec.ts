@@ -7,6 +7,8 @@ import { lexical, rrf } from './search';
 import { search, edit } from './types';
 import { contentHash } from './store';
 import { allowsMemoryRuntime } from './routes';
+import { personalToken, serviceToken } from './mcpTokens';
+import { callTool, headerSpace, knownTool } from './mcpTools';
 import { selectMemoryBackend } from './runtime';
 import { importInput, lineage } from './nmemImport';
 import { requestJson } from './config';
@@ -59,6 +61,47 @@ describe('exact memory grants', () => {
         expect(writable(a).id).toBe('specialist:sp_test');
         expect(() => writable(a, 'personal:member1')).toThrow();
         expect(() => writable(access({ ...member, specialist: { ...specialist, readOnly: true } }))).toThrow();
+    });
+});
+
+describe('standalone MCP boundaries', () => {
+    it('keeps service grants independent from the issuing administrator', () => {
+        const actor = { id: 'token', role: 'member' as const, service: { spaceId: 'service:fixture', shared: false } };
+        expect(readable(access(actor))).toEqual(['service:fixture']);
+        const combined = access({ ...actor, service: { ...actor.service, shared: true } });
+        expect(readable(combined)).toEqual(['service:fixture', 'shared-all']);
+        expect(() => writable(combined, 'shared-all')).toThrow();
+        expect(writable(combined).id).toBe('service:fixture');
+        expect(knownTool('constructor')).toBe(false);
+        for (const path of ['mcp', 'mcp-tokens', 'mcp-tokens/service']) {
+            expect(allowsMemoryRuntime('POST', '/v1/lmc/memory/' + path, false)).toBe(false);
+        }
+    });
+
+    it('rejects ambiguous selectors before storage and preserves strict per-tool input validation', async () => {
+        const a = access(member);
+        expect(() => headerSpace({ 'x-nmem-space-id': 'shared-all', 'x-yulor-space-id': a.defaultId })).toThrow();
+        expect(() => headerSpace({ 'x-nmem-space-id': 'shared-all,all' })).toThrow();
+        expect(() => headerSpace({ 'x-yulor-host-agent-id': 'untrusted' })).toThrow();
+        expect(headerSpace({ 'x-yulor-space-id': 'shared-all' })).toBe('shared-all');
+        await expect(callTool(a, 'memory_search', { all_spaces: true })).rejects.toMatchObject({ status: 403 });
+        await expect(callTool(a, 'memory_add', { content: 'valid', space_id: 'shared-all' })).rejects.toMatchObject({ status: 403 });
+        await expect(callTool(a, 'memory_update', { id: 'key', patch: { space: 'other' } })).rejects.toMatchObject({ status: 403 });
+        await expect(callTool(a, 'memory_add', { content: 'valid', role: 'admin' })).rejects.toMatchObject({ name: 'ZodError' });
+    });
+
+    it('rejects mixed identities, reserved service IDs, credential names and duplicate tools', () => {
+        const input = { name: 'bot', ownSpaceId: 'openclaw' };
+        expect(personalToken.safeParse(input).success).toBe(false);
+        expect(serviceToken.parse(input).readOnlySpaceIds).toEqual([]);
+        for (const ownSpaceId of ['default', 'service:all', 'shared-all', 'personal:user', 'specialist:job', 'dept:1', 'exec-conf']) {
+            expect(serviceToken.safeParse({ ...input, ownSpaceId }).success).toBe(false);
+        }
+        expect(serviceToken.safeParse({ ...input, readOnlySpaceIds: ['dept:1'] }).success).toBe(false);
+        expect(serviceToken.safeParse({ ...input, allowedTools: ['memory_get', 'memory_get'] }).success).toBe(false);
+        const name = 'ymem_s_' + 'x'.repeat(43);
+        expect(personalToken.safeParse({ name }).success).toBe(false);
+        expect(sanitizeMemory(name).reasons).toContain('secret');
     });
 });
 

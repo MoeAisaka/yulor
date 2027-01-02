@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { parseBearerAuthorization } from '../access/pendingApproval';
 import { readSessionCookie } from '../sessionCookies';
+import { registerMcpHttp } from './mcpHttp';
+import { canManageServices, issueToken, listTokens, personalToken, revokeToken, serviceToken } from './mcpTokens';
 import { attachResourceBridge, syncResources } from './resourceBridge';
 import { commit, commitInput, extract, extractInput, runs } from './distill';
 import { compileWorkingSnapshot, summaryInput } from './workingMemory';
@@ -16,7 +18,7 @@ import { isAdmin, resolveActor, type Actor, type Verified } from './rbac';
 import { operations } from './operations';
 import { provision, readable } from './spaces';
 import { deleteMemory } from './store';
-import { denied, locator, MemoryError, spaceId, subspace } from './types';
+import { denied, locator, MemoryError, memoryId, spaceId, subspace } from './types';
 
 const empty = z.strictObject({});
 const target = z.strictObject({ spaceId });
@@ -29,6 +31,7 @@ export function allowsMemoryRuntime(method: string, path: string, group: boolean
 type Deps = { origin: string; verifyToken: (value: string) => Promise<Verified | null> };
 export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
     app.register(async api => {
+        registerMcpHttp(api, deps.origin);
         const detach = attachResourceBridge();
         api.addHook('onClose', async () => detach());
         api.setErrorHandler((err, _req, reply) => {
@@ -49,17 +52,21 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
         }
 
         function route<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', name: string, schema: z.ZodType<T>,
-            action: (actor: Actor, data: T, params: unknown) => Promise<unknown>, admin: boolean | 'routine' = false) {
+            action: (actor: Actor, data: T, params: unknown) => Promise<unknown>, admin: boolean | 'routine' | 'service' = false) {
             const path = '/v1/lmc/memory/' + name;
             api.route({ method, url: path,
                 ...(['import', 'restore'].includes(name) ? { bodyLimit: LARGE_JSON_BODY_LIMIT } : {}),
                 async handler(req, reply) {
                     reply.header('Cache-Control', 'no-store');
-                    const { actor, session, device } = await auth(req, name === 'config');
+                    // Revocation stays available when memory has been switched off.
+                    const management = name === 'config' || (name.startsWith('mcp-tokens') && method !== 'POST');
+                    const { actor, session, device } = await auth(req, management);
                     // The direct host Agent uses a device bearer. No session bearer gets routine privileges.
-                    if (admin && !isAdmin(actor) && !(admin === 'routine' && device && actor.role === 'admin')) denied();
+                    if (admin === 'service') {
+                        if (!canManageServices(actor)) denied();
+                    } else if (admin && !isAdmin(actor) && !(admin === 'routine' && device && actor.role === 'admin')) denied();
                     if (session && !allowsMemoryRuntime(method, path, !!actor.group)) denied();
-                    if (name !== 'config' && await memoryBackend() === 'external-nmem') {
+                    if (!management && await memoryBackend() === 'external-nmem') {
                         throw new MemoryError(409, 'native_memory_disabled');
                     }
                     if (method !== 'GET') empty.parse(req.query);
@@ -67,6 +74,15 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
                 },
             });
         }
+        const tokenId = z.strictObject({ id: memoryId });
+        route('GET', 'mcp-tokens', z.strictObject({ includeService: z.enum(['0', '1']).optional() }),
+            (actor, data) => listTokens(actor, data.includeService === '1' ? 'both' : 'personal'));
+        route('POST', 'mcp-tokens', personalToken, (actor, data) => issueToken(actor, deps.origin, data));
+        route('DELETE', 'mcp-tokens/:id', empty.prefault({}), (actor, _, params) => revokeToken(actor, tokenId.parse(params).id, false));
+        route('GET', 'mcp-tokens/service', empty, actor => listTokens(actor, 'service'), 'service');
+        route('POST', 'mcp-tokens/service', serviceToken, (actor, data) => issueToken(actor, deps.origin, data), 'service');
+        route('DELETE', 'mcp-tokens/service/:id', empty.prefault({}),
+            (actor, _, params) => revokeToken(actor, tokenId.parse(params).id, true), 'service');
         route('POST', 'resource-hub/resync', z.strictObject({ dryRun: z.boolean().default(false) }),
             (_, data) => syncResources(data.dryRun), true);
         route('POST', 'distill/extract', extractInput, (actor, data) => extract(actor.id, data), 'routine');

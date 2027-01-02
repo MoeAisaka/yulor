@@ -4,8 +4,8 @@ import { db } from '@/storage/db';
 import { requestJson } from './config';
 import { changed } from './embeddings';
 import { guardCopy, lockSpace, unitData } from './store';
-import { writable, type Access } from './spaces';
-import { denied, fields, labels, lifecycle, MemoryError, relation, spaceId } from './types';
+import { serviceImportTarget, writable, type Access } from './spaces';
+import { denied, fields, labels, lifecycle, MemoryError, relation, serviceSpaceId, spaceId } from './types';
 import { parseRecords, recordId } from './sanitizer';
 import { isAdmin } from './rbac';
 
@@ -96,8 +96,12 @@ export function lineage(items: RecordInput[]) {
 // An explicit one-space mapping prevents a legacy default or wildcard from becoming a global grant.
 export async function importNmem(access: Access, input: Input) {
     if (!isAdmin(access.actor)) denied();
-    const space = writable(access, input.spaceId);
     const source = input.sourceSpaceId;
+    const space = serviceSpaceId.safeParse(input.spaceId).success
+        ? await serviceImportTarget(input.spaceId) : writable(access, input.spaceId);
+    if (space.kind === 'service') {
+        if (source !== space.id) denied();
+    } else if (source.startsWith('service:') || await db.lmcMemorySpace.count({ where: { id: source, kind: 'service' } })) denied();
     if ((source === 'exec-conf' || source.startsWith('personal:') || source.startsWith('specialist:')) && source !== space.id) denied();
     if (space.kind === 'company' && source !== 'shared-all') denied();
     if (space.kind === 'dept' && source !== space.id && source !== 'dept-' + space.deptId) denied();

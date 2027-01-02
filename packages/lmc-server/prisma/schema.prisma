@@ -837,6 +837,27 @@ model LmcMemoryWorkingSnapshot {
   updatedAt         DateTime @updatedAt
 }
 
+// Credential material is returned only on issuance. ownSpaceId is an optional pin for personal tokens.
+model LmcMemoryMcpToken {
+  id                   String    @id @default(cuid()) @db.VarChar(64)
+  name                 String    @db.VarChar(120)
+  tokenKind            String    @db.VarChar(24)
+  tokenPrefix          String    @db.VarChar(24)
+  tokenHash            String    @unique @db.Char(64)
+  accountId            String?   @db.VarChar(191)
+  ownSpaceId           String?   @db.VarChar(128)
+  readOnlySpaceIdsJson String    @default(dbgenerated("('[]')")) @db.Text
+  allowedToolsJson     String?   @db.Text
+  createdByAccountId   String    @db.VarChar(191)
+  lastUsedAt           DateTime?
+  expiresAt            DateTime?
+  revokedAt            DateTime?
+  createdAt            DateTime  @default(now())
+
+  @@index([accountId, revokedAt])
+  @@index([tokenKind, revokedAt])
+}
+
 model LmcMemoryDistillRun {
   id            String   @id @default(cuid()) @db.VarChar(64)
   jobKind       String   @db.VarChar(32)

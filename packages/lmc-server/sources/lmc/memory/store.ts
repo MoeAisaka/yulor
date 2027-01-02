@@ -4,7 +4,7 @@ import { db } from '@/storage/db';
 import { visibleRows } from './resourceProjection';
 import { changed } from './embeddings';
 import { checkSharedRecord, recordId } from './sanitizer';
-import { readable, writable, type Access } from './spaces';
+import { directory, readable, writable, type Access } from './spaces';
 import { MemoryError, type Add, type Edit, type Evolve, type Locator } from './types';
 import type { Grant } from './rbac';
 
@@ -80,7 +80,7 @@ async function insert(access: Access, input: Add, evolution?: Evolve) {
             }
         }
         const created = await tx.lmcMemoryUnit.create({ data: {
-            ...data, authorAccountId: access.actor.id,
+            ...data, authorAccountId: space.kind === 'service' ? null : access.actor.id,
             evolvesFromId: evolution?.id, evolvesRelation: evolution?.relation,
         } });
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });
@@ -134,7 +134,7 @@ export async function deleteMemory(access: Access, input: Locator) {
 type Page = { spaceId?: string; limit: number };
 export async function browseMemory(access: Access, input: Page & { cursor?: string; id?: string }) {
     if (input.id) return { item: await getMemoryById(access, { id: input.id, spaceId: input.spaceId }) };
-    if (!input.spaceId) return { spaces: access.spaces };
+    if (!input.spaceId) return { spaces: await directory(access) };
     const rows = await db.lmcMemoryUnit.findMany({
         where: { spaceId: { in: readable(access, input.spaceId) }, lifecycleState: 'active', id: { gt: input.cursor } },
         select: { id: true, title: true, unitType: true, updatedAt: true, sourceRef: true,
