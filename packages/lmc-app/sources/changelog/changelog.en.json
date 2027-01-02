@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.252 — The page moves with the sidebar, and poster badges stay uncovered",
+  "latestTitle": "Yulor 2.10.253 — Built-in memory workspace and MCP access",
   "entries": [
+    {
+      "title": "Yulor 2.10.253 — Built-in memory workspace and MCP access",
+      "summary": "2027-01-02 · Search memories, read a working summary and follow the history of a record in /memory.",
+      "markdown": "- **Memory spaces** With native memory enabled, MySQL stores personal, department, shared and specialist spaces. Search combines ngram full-text matching with optional vector retrieval and applies deterministic privacy rules. Working Memory summaries help you pick up where you left off.\n- **Resources and distillation** The server automatically indexes public Resource Hub items into shared-all in process. Use your subscription to distill memories within a chosen scope.\n- **Migration and rollback** Preview a pinned snapshot for lossless import from external nmem and approve conflicts one record at a time. Back up and restore via JSON. Set LMC_MEMORY_BACKEND to native, external-nmem or dual-shadow to compare retrieval results in shadow mode and switch back when needed.\n- **Agent 1.2.387** Claude Code, Codex and Antigravity sessions support built-in memory tools. Standalone CLIs can use scoped personal tokens and external agents such as OpenClaw can use service tokens with the Streamable HTTP MCP endpoint at /v1/lmc/memory/mcp."
+    },
     {
       "title": "Yulor 2.10.252 — The page moves with the sidebar, and poster badges stay uncovered",
       "summary": "2027-01-02 · When the sidebar collapses or expands, the page beside it glides from where it was and lands at the same moment. Buttons of a poster badge now sit below the card, off the picture.",

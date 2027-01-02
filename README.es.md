@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.252` · `Agent 1.2.386`** — El panel principal se desliza al ritmo de la barra lateral. El estado y los controles aparecen debajo de la credencial de tipo póster. El botón para darle la vuelta permanece en su sitio.
+> **`v2.10.253` · `Agent 1.2.387`** — Busca y organiza recuerdos personales y de equipo en /memory, consulta su historial y concede a herramientas externas acceso limitado mediante MCP.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

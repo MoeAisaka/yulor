@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.252` · `Agent 1.2.386`** — The main pane glides in sync with the sidebar. Status and controls sit below the poster badge, and the flip button stays in place as the card turns.
+> **`v2.10.253` · `Agent 1.2.387`** — Search and organize personal and team memories in /memory, follow changes over time, and grant external tools scoped access through MCP.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

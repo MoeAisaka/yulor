@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.252` · `Agent 1.2.386`** — Le panneau principal glisse en même temps que la barre latérale. Le statut et les commandes se trouvent sous le badge au format affiche. Le bouton pour retourner la carte reste en place.
+> **`v2.10.253` · `Agent 1.2.387`** — Dans /memory, recherchez et classez vos souvenirs personnels et ceux de votre équipe, consultez leur historique et accordez un accès limité aux outils externes via MCP.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

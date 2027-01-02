@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.252` · `Agent 1.2.386`** — Der Hauptbereich bewegt sich im Takt mit der Seitenleiste. Status und Bedienelemente stehen unter dem Posterausweis. Die Schaltfläche zum Umdrehen bleibt an ihrem Platz.
+> **`v2.10.253` · `Agent 1.2.387`** — Unter /memory lassen sich persönliche und gemeinsame Erinnerungen durchsuchen, ordnen und im Verlauf verfolgen. Über MCP erhalten externe Werkzeuge gezielt Zugriff.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

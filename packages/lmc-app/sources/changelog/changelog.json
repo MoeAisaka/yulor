@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.252 — 侧栏与主区同步滑动，海报工牌操作栏外置",
+  "latestTitle": "Yulor 2.10.253 — 内置记忆工作区与 MCP 访问",
   "entries": [
+    {
+      "title": "Yulor 2.10.253 — 内置记忆工作区与 MCP 访问",
+      "summary": "2027-01-02 · 在 /memory 里搜索记忆、查看工作摘要，或沿时间线回顾一条记录的变化。",
+      "markdown": "- **记忆空间** 启用内置记忆后，个人、部门、共享和数字专员各有自己的 MySQL 空间。搜索将 ngram 全文检索与可选的向量检索结合，按固定隐私规则过滤结果。工作记忆摘要帮你接着上次的进度继续。\n- **资源与提炼** 服务进程自动将资源中心的公开内容索引到 shared-all。可以用已有订阅在指定范围内提炼记忆。\n- **迁移与回退** 从外部 nmem 无损导入时，先预览固定快照，再逐条确认冲突。支持 JSON 备份与恢复。通过 LMC_MEMORY_BACKEND 选择 native、external-nmem 或 dual-shadow，在影子模式下比较两套召回结果，随时切回原后端。\n- **Agent 1.2.387** Claude Code、Codex 和 Antigravity 会话支持内置记忆工具。独立 CLI 使用限定范围的个人令牌，OpenClaw 等外部代理使用服务令牌，通过 /v1/lmc/memory/mcp 接入标准 Streamable HTTP MCP。"
+    },
     {
       "title": "Yulor 2.10.252 — 侧栏与主区同步滑动，海报工牌操作栏外置",
       "summary": "2027-01-02 · 收起和展开侧栏时，右侧页面从原位平滑移动，与侧栏同步到位；海报工牌的按钮移到卡片下方，画面不再被遮挡。",
