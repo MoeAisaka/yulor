@@ -7,6 +7,7 @@ import {
   parsePrintTimeoutMs,
   type SpawnFn,
 } from './AgyBackend';
+import { isAgyContentSafetyError } from './stream';
 import { AGY_PRINT_TIMEOUT } from './constants';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 
@@ -24,6 +25,62 @@ function setup(options: { conversationId?: string; printTimeout?: string } = {})
 }
 
 describe('AgyBackend lifecycle', () => {
+  it('requires an official block message or a complete structured refusal code', () => {
+    for (const message of ['open /work/src/content_filter.ts: no such file', 'loaded plugin content_filter v1',
+      'check content safety filters', 'CONTENT_SAFETY_REFUSAL_LOG']) {
+      expect(isAgyContentSafetyError(message)).toBe(false);
+      expect(isAgyContentSafetyError({ reason: message })).toBe(false);
+    }
+    expect(isAgyContentSafetyError({ reason: 'content_filter' })).toBe(true);
+    expect(isAgyContentSafetyError({ data: { code: 'CONTENT_SAFETY_REFUSAL' } })).toBe(true);
+    expect(isAgyContentSafetyError('The response attempt was blocked by content safety filters')).toBe(true);
+  });
+
+  it.each(['stderr', 'plugin', 'tool', 'banner'])('accepts recovered print output after %s', async kind => {
+    const { backend, stderr, child, line, calls, messages } = setup();
+    const turn = backend.sendPrompt('/work', 'hello');
+    const banner = 'The response was blocked by content safety filters';
+    if (kind === 'banner' || kind === 'tool') {
+      line({ event: 'step_update', step_update: { conversation_id: 'ok', step_type: 'agent_response', text_delta: banner } });
+      if (kind === 'tool') line({ event: 'step_update', step_update: { conversation_id: 'ok', step_type: 'tool',
+        step_index: 1, state: 'DONE', tool_info: { error: 'open /work/src/content_filter.ts: no such file' } } });
+    } else stderr.emit('data', kind === 'plugin' ? 'loaded plugin content_filter v1\n' : 'AGY_ERROR: ' + banner + '\n');
+    line({ event: 'result', result: { conversation_id: 'ok', status: 'SUCCESS', finished_reason: 'end_turn',
+      response: kind === 'tool' || kind === 'plugin' ? '' : 'Recovered answer' } });
+    child.emit('close', 0);
+    await turn;
+    expect(backend.endedNormally).toBe(true);
+    if (kind === 'banner' || kind === 'stderr') expect(messages).toContainEqual({ type: 'model-output', textDelta: 'Recovered answer' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(['deltas', 'structured'])('rejects safety-only print results even on exit zero (%s)', async kind => {
+    const { backend, child, calls, line } = setup();
+    const observed = expect(backend.sendPrompt('/work', 'hello')).rejects.toThrow('内容安全策略拦截');
+    if (kind === 'deltas') {
+      for (const text_delta of ['The response was ', 'blocked by content safety filters']) {
+        line({ event: 'step_update', step_update: { conversation_id: 'blocked', step_type: 'agent_response', text_delta } });
+      }
+    }
+    line({ event: 'result', result: { conversation_id: 'blocked', status: 'SUCCESS',
+      ...(kind === 'structured' ? { error: { reason: 'CONTENT_SAFETY_REFUSAL' } } : {}) } });
+    child.emit('close', 0);
+    await observed;
+    expect(calls).toHaveLength(1);
+  });
+
+  it('prioritizes content safety over transient print errors and background wakeups', async () => {
+    const { backend, stderr, child, calls, messages, line } = setup();
+    const turn = backend.sendPrompt('/work', 'hello');
+    const observed = expect(turn).rejects.toThrow('内容安全策略拦截');
+    line({ event: 'init', conversation_id: 'blocked', init: {} });
+    stderr.emit('data', 'AGY_ERROR: UNAVAILABLE (code 503): The response was blocked by content safety filters\n');
+    child.emit('close', 1);
+    await observed;
+    expect(calls).toHaveLength(1);
+    expect(messages).toContainEqual({ type: 'status', status: 'error', detail: '当前回复被模型内容安全策略拦截，请调整表述后重试。' });
+  });
+
   it('does not pass runner reconnect identity to native tools', async () => {
     vi.stubEnv('HAPPY_RECONNECT_SESSION_ID', 'fixture-owner');
     vi.stubEnv('HAPPY_RECONNECT_ENCRYPTION_KEY', 'fixture-key');

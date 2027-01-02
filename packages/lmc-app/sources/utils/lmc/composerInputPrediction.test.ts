@@ -191,6 +191,12 @@ describe('what the user may answer next', () => {
         expect(performance.now() - start).toBeLessThan(200);
     });
 
+    it('still detects a changed proposal in the middle of repeated completed facts', () => {
+        const log = '已删除'.repeat(4000);
+        expect(hasRiskyProposal(log + '必须删除生产数据' + log)).toBe(true);
+        expect(hasRiskyProposal('was deleted '.repeat(2000) + 'delete files ' + 'was deleted '.repeat(2000))).toBe(true);
+    });
+
     it('asks for the fix after a diagnosis, and for a summary after a report', () => {
         expect(after(user('为什么报错'), agent('根因是缓存键没有带上版本号。'))).toMatchObject({ rule: 'fix-cause' });
         expect(after(user('why?'), agent('The root cause is a stale cache key.'))).toMatchObject({ rule: 'fix-cause', text: 'Fix this root cause and add a regression test' });

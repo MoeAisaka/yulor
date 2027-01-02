@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.246` · `Agent 1.2.384`** — Admins können für jeden Spezialisten Ersatz-Engines auswählen. Die Sieben-Tage-Übersicht zeigt die Anzahl der berücksichtigten Ausführungen. Codeansichten weisen auf unvollständige Ausgaben hin.
+> **`v2.10.247` · `Agent 1.2.385`** — Die Karten der Spezialisten zeigen den Fortschritt länger laufender Werkzeuge. Sie können die Ausführlichkeit der Codex-Antworten einstellen. Antigravity entfernt standardmäßig alte ausgeblendete Unterhaltungen.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

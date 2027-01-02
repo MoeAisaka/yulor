@@ -315,6 +315,38 @@ describe('CodexAppServerClient sandbox integration', () => {
         } finally { await client.disconnect(); }
     });
 
+    it.each([
+        [undefined, undefined, null],
+        ['invalid', 'max', null],
+        ['none', 'high', { model_reasoning_summary: 'none', model_verbosity: 'high' }],
+        ['concise', 'low', { model_reasoning_summary: 'concise', model_verbosity: 'low' }],
+        ['detailed', 'medium', { model_reasoning_summary: 'detailed', model_verbosity: 'medium' }],
+        ['auto', 'HIGH', { model_reasoning_summary: 'auto' }],
+        ['auto extra', 'high', { model_verbosity: 'high' }],
+    ] as const)('keeps validated summary %s and verbosity %s across Codex threads', async (summary, verbosity, config) => {
+        const requests: MockRpcMessage[] = [];
+        mockSpawn.mockImplementation(() => createMockProcess({ onRequest: (msg, stdout) => {
+            if (['thread/start', 'thread/resume', 'thread/fork'].includes(msg.method ?? '')) {
+                requests.push(msg);
+                pushJsonLine(stdout, { id: msg.id, result: { thread: { id: 'output-thread' }, model: 'gpt-test' } });
+            }
+        } }));
+        const { CodexAppServerClient } = await import('./codexAppServerClient');
+        vi.stubEnv('LMC_CODEX_REASONING_SUMMARY', summary);
+        vi.stubEnv('LMC_CODEX_VERBOSITY', verbosity);
+        const client = new CodexAppServerClient();
+        try {
+            await client.connect();
+            await client.startThread({ model: 'gpt-test' });
+            await client.resumeThread();
+            await client.forkThread({ threadId: 'output-thread' });
+            expect(requests.map(r => r.params.config)).toEqual([config, config, config]);
+        } finally {
+            vi.unstubAllEnvs();
+            await client.disconnect();
+        }
+    });
+
     it('resumes metadata-only without hydrating full history or starting a turn', async () => {
         const requests: MockRpcMessage[] = [];
         mockSpawn.mockImplementation(() => createMockProcess({ onRequest: (msg, stdout) => {

@@ -8,7 +8,7 @@ import { normalizePermissionModeForEngine } from 'lmc-wire';
 import { cachedDefaultEffort, cachedDefaultModel } from '@/runtime/modelCatalogCache';
 import { startSessionProgressMonitor } from '@/modules/diagnostics/noProgress';
 import { readComputerUseSetup } from '@/runtime/computerUse';
-import { createSpecialistUnreportedTurnGuard, buildSpecialistEnvVars, clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv } from '@/modules/yulor/specialistRuntime';
+import { createSpecialistUnreportedTurnGuard, buildSpecialistEnvVars, clampSpecialistRuntimePermissionMode, readSpecialistBirthFromEnv, specialistProgressNote } from '@/modules/yulor/specialistRuntime';
 import { codexUsageLimits } from './usageLimits';
 import { engineCapabilities } from '@/runtime/managedRuntime';
 import { registerEngineAuth, isEngineAuthError } from '@/utils/engineAuth';
@@ -1668,6 +1668,9 @@ export async function runCodex(opts: {
 
     // Event handler: same EventMsg types as the legacy MCP server — no changes needed
     const handleEvent = (msg: EventMsg) => {
+        if (specialistBirth && msg.type === 'mcp_tool_call_progress') {
+            msg = { ...msg, message: specialistProgressNote((msg as any).message) };
+        }
         providerActivity++;
         progress.progress();
         logger.debug(`[Codex] Event: ${JSON.stringify(msg)}`);
@@ -1850,6 +1853,11 @@ export async function runCodex(opts: {
             const text = typeof (msg as any).message === 'string' ? (msg as any).message.trim() : '';
             if (text.length > 0) {
                 messageBuffer.addMessage(text, 'status');
+                const turnId = (msg as any).turnId ?? (msg as any).turn_id;
+                if (!isSubagentScopedEvent && !shouldExit && !ownershipLost && !refreshHandoff
+                    && (!turnId || turnId === client.turnId)) {
+                    specialistGuard?.reportProgress(text);
+                }
                 const key = String((msg as any).callId ?? (msg as any).call_id ?? '');
                 const now = Date.now();
                 const prev = codexMcpProgressGate.get(key);

@@ -318,6 +318,62 @@ describe('AgyBackend persistent ACP mode', () => {
     },
   );
 
+  it.each(['recovered', 'plugin', 'tool'])('accepts normal ACP completion after %s diagnostics', async kind => {
+    const proc = createMockAcpProcess((msg, p) => {
+      if (msg.id === undefined) return;
+      if (msg.method === 'session/prompt') {
+        const send = (update: object) => p.send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-good', update } });
+        if (kind === 'tool') {
+          send({ sessionUpdate: 'tool_call', toolCallId: 'file', title: 'read_file', status: 'in_progress' });
+          send({ sessionUpdate: 'tool_call_update', toolCallId: 'file', status: 'failed',
+            rawOutput: 'open /work/src/content_filter.ts: no such file' });
+        } else p.stderr.emit('data', kind === 'plugin' ? 'loaded plugin content_filter v1\n'
+          : 'The response attempt was blocked by content safety filters\n');
+        if (kind !== 'plugin') send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Finished normally' } });
+      }
+      p.send({ jsonrpc: '2.0', id: msg.id, result: msg.method === 'initialize' ? { protocolVersion: 1 }
+        : msg.method === 'session/new' ? sessionCatalogPayload('acp-good')
+        : msg.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
+    });
+    const backend = new AgyBackend({ cwd: '/work', permissionMode: 'acceptEdits', model: 'Gemini 4 Argon (High)',
+      spawnFn: (() => proc) as unknown as SpawnFn });
+    try {
+      await backend.startSession();
+      await backend.sendPrompt('/work', 'answer');
+      expect(backend.endedNormally).toBe(true);
+      expect(proc.sent.filter(m => m.method === 'session/prompt')).toHaveLength(1);
+    } finally { await backend.dispose(); }
+  });
+
+  it.each(['rpc', 'banner', 'result', 'stderr', 'reason'])('ends a content safety refusal without replay or empty-turn rescue (%s)', async kind => {
+    const banner = 'The response was blocked by content safety filters';
+    const proc = createMockAcpProcess((msg, p) => {
+      if (msg.id === undefined) return;
+      if (msg.method === 'session/prompt') {
+        if (kind === 'rpc') {
+          p.send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'unexpected EOF', data: { reason: 'CONTENT_SAFETY_REFUSAL' } } });
+          return;
+        }
+        if (kind === 'banner') p.send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-filter',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: banner } } } });
+        if (kind === 'stderr') p.stderr.emit('data', banner + '\n');
+      }
+      p.send({ jsonrpc: '2.0', id: msg.id, result:
+        msg.method === 'initialize' ? { protocolVersion: 1 } : msg.method === 'session/new' ? sessionCatalogPayload('acp-filter')
+        : msg.method === 'session/prompt' ? kind === 'result' ? { stopReason: 'refusal', refusal: banner }
+          : kind === 'reason' ? { stopReason: 'CONTENT_SAFETY_REFUSAL' } : { stopReason: 'end_turn' } : {} });
+    });
+    const backend = new AgyBackend({ cwd: '/work', permissionMode: 'acceptEdits', model: 'Gemini 4 Argon (High)',
+      transientStreamRetryDelaysMs: [0], spawnFn: (() => proc) as unknown as SpawnFn });
+    try {
+      await backend.startSession();
+      await expect(backend.sendPrompt('/work', 'answer')).rejects.toThrow('内容安全策略拦截');
+      expect(backend.endedNormally).toBe(false);
+      expect(proc.sent.filter(m => m.method === 'session/prompt')).toHaveLength(1);
+      expect(formatAgyStatusMessageText(banner, true)).toContain('内容安全策略拦截');
+    } finally { await backend.dispose(); }
+  });
+
   it.each(['max_tokens', 'max_turn_requests', 'refusal'])('fails empty ACP %s immediately without a rescue', async stopReason => {
     const proc = createMockAcpProcess((msg, p) => {
       if (msg.id !== undefined) p.send({ jsonrpc: '2.0', id: msg.id, result:

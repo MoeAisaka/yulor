@@ -292,14 +292,40 @@ function trail(items: unknown[]): string[] {
     return [...new Set(newest)].slice(0, 8).reverse();
 }
 
-function recordProgress(run: SpecialistRun, note: string) {
+function hasSalvageableProgress(run: SpecialistRun): boolean {
+    const progress = [...(run.progressTrail ?? []), run.progressNoteTransient ? null : run.progressNote].some(note =>
+        note && !/^(正在创建专员|正在向执行宿主机|专员已接单|宿主机暂不可达|等待负责人审批|负责人 .*已批准|续跑指令结果未确认|.* 暂不可用，转至 |\[已省略内部日志\])/.test(note));
+    return Boolean(run.checkpoints?.length || run.effectKeys?.length || run.deliverables.length || progress);
+}
+
+function clearTransientProgress(run: SpecialistRun) {
+    if (!run.progressNoteTransient) return;
+    run.progressNote = run.progressTrail?.at(-1) ?? null;
+    delete run.progressNoteTransient;
+}
+
+function recordProgress(run: SpecialistRun, note: string, transient = false) {
+    if (transient && run.progressNote?.startsWith(UNCONFIRMED_CONTINUATION)) return;
     run.progressNote = safeProgress(note, 500);
+    if (transient) {
+        run.progressNoteTransient = true;
+        return;
+    }
+    delete run.progressNoteTransient;
     run.progressTrail = trail([...(run.progressTrail ?? []), run.progressNote]);
 }
 
 const UNCONFIRMED_CONTINUATION = '续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑';
 
 function salvage(run: SpecialistRun) {
+    if (run.progressNoteTransient) {
+        clearTransientProgress(run);
+        if (!run.summary && !hasSalvageableProgress(run)) {
+            run.error = safeProgress(run.error, 500) || '执行中断';
+            delete run.retryAt;
+            return;
+        }
+    }
     // This warning belongs in the failure receipt, never in the list of completed steps.
     if (run.progressNote?.startsWith(UNCONFIRMED_CONTINUATION)) {
         run.error = [run.progressNote, run.error].filter(Boolean).join('。');
@@ -660,6 +686,7 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
             return parsed.success ? [parsed.data] : [];
         }))] } : {}),
         ...(typeof obj.recoveredDispatch === 'boolean' ? { recoveredDispatch: obj.recoveredDispatch } : {}),
+        ...(obj.progressNoteTransient === true ? { progressNoteTransient: true as const } : {}),
         ...(Array.isArray(obj.progressTrail) ? { progressTrail: trail(obj.progressTrail.slice(-8)) } : {}),
         ...(obj.partialResult === true && status === 'failed' ? { partialResult: true } : {}),
         ...(typeof obj.retryCount === 'number' && Number.isInteger(obj.retryCount) && obj.retryCount > 0
@@ -918,9 +945,7 @@ export function computeReliabilityOverview(runs: readonly SpecialistRun[], nowMs
         } else if (run.status === 'failed') {
             const category = failureCategory(run.error || run.summary || '');
             failures.set(category, (failures.get(category) ?? 0) + 1);
-            const progress = [...(run.progressTrail ?? []), run.progressNote].some(note =>
-                note && !/^(正在创建专员|正在向执行宿主机|专员已接单|宿主机暂不可达|等待负责人审批|负责人 .*已批准|续跑指令结果未确认|.* 暂不可用，转至 |\[已省略内部日志\])/.test(note));
-            if (run.checkpoints?.length || run.effectKeys?.length || run.deliverables.length || progress) salvagedCount++;
+            if (hasSalvageableProgress(run)) salvagedCount++;
         }
     }
     return {
@@ -1125,6 +1150,7 @@ function cancelRunInDraft(state: StoredSpecialistsFile, input: {
         run.pendingApproval = null;
     }
     run.status = 'cancelled';
+    delete run.progressNoteTransient;
     run.progressNote = null;
     run.error = input.note ? scrubSpecialistText(input.note, 500, false) : `已由 ${actorName} 取消`;
     run.updatedAt = nowMs;
@@ -2001,6 +2027,7 @@ export const specialistStore = {
         automatic?: boolean;
         checkpoint?: Omit<SpecialistCheckpoint, 'at'>;
         effectKey?: string;
+        transient?: boolean;
         note?: string;
         summary?: string;
         error?: string;
@@ -2029,6 +2056,9 @@ export const specialistStore = {
                 actorName: run.triggeredByName, note: '协同指令已过期' }, nowMs);
             writeFileState(state);
             return result;
+        }
+        if (input.transient && (input.action !== 'progress' || input.checkpoint || input.effectKey !== undefined || input.deliverables)) {
+            throw new AccessError(400, 'invalid_transient_progress', '临时工具进度只能更新当前说明');
         }
         if (input.effectKey !== undefined || input.checkpoint !== undefined) {
             if (input.action !== 'progress') throw new AccessError(400, 'progress_only', '仅可在更新进度时记录检查点');
@@ -2059,12 +2089,13 @@ export const specialistStore = {
         if (input.action === 'progress') {
             const note = scrubSpecialistText(input.note || input.checkpoint?.stage || (input.effectKey ? '已登记完成操作' : ''), 500, true);
             if (!note) throw new AccessError(400, 'progress_note_required', '回传进度时请提供简明进展说明');
-            run.status = 'running';
-            recordProgress(run, note);
+            if (!input.transient) run.status = 'running';
+            recordProgress(run, note, input.transient);
         } else if (input.action === 'complete') {
             const summary = scrubSpecialistText(input.summary, 1600, true);
             if (!summary) throw new AccessError(400, 'summary_required', '完成结单时请提供结论摘要');
             run.status = 'completed';
+            delete run.progressNoteTransient;
             run.summary = summary;
             run.progressNote = null;
             run.error = null;
@@ -2077,7 +2108,8 @@ export const specialistStore = {
             run.error = error || null;
             if (summary) run.summary = summary;
             if (input.automatic && !summary) salvage(run);
-            else if (run.deliverables.some(item => item.kind === 'file')) run.partialResult = true;
+            else clearTransientProgress(run);
+            if (run.deliverables.some(item => item.kind === 'file')) run.partialResult = true;
             run.completedAt = nowMs;
         } else if (input.action === 'escalate') {
             const reason = scrubSpecialistText(input.reason, 400, true);
@@ -2086,6 +2118,7 @@ export const specialistStore = {
                 throw new AccessError(400, 'escalation_details_required', '挂起审批需同时提供挂起原因与拟执行方案');
             }
             run.status = 'needs_approval';
+            delete run.progressNoteTransient;
             run.progressNote = `等待负责人审批：${scrubSpecialistText(reason, 160, false)}`;
             run.pendingApproval = {
                 id: `ap_${randomBytes(6).toString('hex')}`,

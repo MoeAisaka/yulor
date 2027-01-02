@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.246` · `Agent 1.2.384`** — Les administrateurs peuvent choisir des moteurs de secours pour chaque spécialiste. Le bilan de fiabilité sur sept jours indique le nombre d’exécutions prises en compte. Les vues de code signalent les résultats incomplets.
+> **`v2.10.247` · `Agent 1.2.385`** — Les fiches des spécialistes affichent la progression des outils en cours d’exécution. Vous pouvez régler le niveau de détail des réponses de Codex. Par défaut, Antigravity supprime les anciennes conversations masquées.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -19,6 +19,7 @@ export function appendBoundedStderr(current: string, chunk: string, maxChars: nu
 
 export function extractAgyStderrError(stderrText: string): string | null {
   if (!stderrText.trim()) return null;
+  if (isAgyContentSafetyError(stderrText)) return AGY_CONTENT_SAFETY_NOTICE;
   for (const rawLine of stderrText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -69,6 +70,25 @@ export function sanitizeAgyDiagnostic(raw: string): string {
     .slice(0, 240);
 }
 
+export const AGY_CONTENT_SAFETY_NOTICE = '当前回复被模型内容安全策略拦截，请调整表述后重试。';
+
+/** Provider errors can contain nested reason codes. Never match a path or a plugin name. */
+export function isAgyContentSafetyError(raw: unknown, depth = 0): boolean {
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    return text === AGY_CONTENT_SAFETY_NOTICE || /^(?:content_filter|content_safety_refusal)$/i.test(text)
+      || /\bresponse (?:attempt )?(?:was|is) blocked by (?:the )?content safety filters?\b/i.test(text);
+  }
+  if (!raw || typeof raw !== 'object' || depth >= 4) return false;
+  const obj = raw as Record<string, unknown>;
+  return ['reason', 'code', 'type', 'error', 'refusal', 'message', 'data', 'stopReason', 'finish_reason']
+    .some(key => isAgyContentSafetyError(obj[key], depth + 1));
+}
+
+export function isAgySafetyBanner(text: string): boolean {
+  return /^(?:⚠️?\s*)?(?:the |this )?response (?:attempt )?(?:was|is) blocked by (?:the )?content safety filters?[.!]?$/i.test(text.trim());
+}
+
 export function isTransientAgyAuthError(raw: string | null | undefined): boolean {
   if (!raw) return false;
   if (/\bnot logged in\b|\brun\s+agy\s+login\b|\bsign[ -]?in\b|\bregion\b/i.test(raw)) return false;
@@ -103,7 +123,7 @@ export function isInvalidArgumentAgyError(raw: string | null | undefined): boole
  */
 export function isTransientAgyStreamError(raw: string | null | undefined): boolean {
   if (!raw) return false;
-  if (isTransientAgyAuthError(raw) || isAgyAcpAuthRequiredError(raw) || isInvalidArgumentAgyError(raw)) return false;
+  if (isAgyContentSafetyError(raw) || isTransientAgyAuthError(raw) || isAgyAcpAuthRequiredError(raw) || isInvalidArgumentAgyError(raw)) return false;
   if (/\bRESOURCE_EXHAUSTED\b|\bPERMISSION_DENIED\b|\bcode\s*(?:403|429)\b|\bquota\b|\brate[ -]?limit/i.test(raw)) return false;
   return /\bstream idle timeout\b|\bThe stream was interrupted\b|\bunexpected EOF\b|\bECONNRESET\b|\bETIMEDOUT\b|\bhttp2:\s*(?:server sent GOAWAY|client connection lost)\b|\bUNAVAILABLE\b[\s\S]*\bcode\s*503\b|\bINTERNAL\b[\s\S]*\brst_stream\b|\bACP server exited unexpectedly\b/i.test(
     raw,
@@ -111,6 +131,7 @@ export function isTransientAgyStreamError(raw: string | null | undefined): boole
 }
 
 export function formatAgyTurnError(rawError: string | null | undefined, fallback: string = GENERIC_AGY_RESULT_ERROR): string {
+  if (isAgyContentSafetyError(rawError)) return AGY_CONTENT_SAFETY_NOTICE;
   const clean = typeof rawError === 'string' ? sanitizeAgyDiagnostic(rawError) : '';
   if (!clean) return fallback;
   if (isTransientAgyAuthError(rawError)) {
@@ -135,6 +156,7 @@ export function formatAgyTurnError(rawError: string | null | undefined, fallback
 export function formatAgyStatusMessageText(detail: string, dingTalk = false): string {
   // Keep provider diagnostics for the retry/usage classifiers. The chat
   // receives only a fixed notice, never an upstream response or identifier.
+  if (isAgyContentSafetyError(detail)) return '\n' + AGY_CONTENT_SAFETY_NOTICE + '\n';
   if (dingTalk) {
     if (/conversation not found|session not found|failed to read session|load it with session\/load/i.test(detail)) {
       return '\n原会话已无法继续，请重新发送刚才的消息。\n';
@@ -167,6 +189,8 @@ export interface AgyFinishOptions {
 export class AgyStream {
   private buffer = '';
   private output = false;
+  // The print transport may deliver the entire refusal as deltas with an empty result.
+  private shortReply: string | null = '';
   private ended = false;
   private initSeen = false;
   private toolSeen = false;
@@ -224,13 +248,25 @@ export class AgyStream {
 
   finish(opts: AgyFinishOptions = {}): void {
     this.flushPendingLine();
+    const onlyBanner = !!this.shortReply && isAgySafetyBanner(this.shortReply);
+    if (onlyBanner && !this.resultResponse.trim()) {
+      throw new Error(AGY_CONTENT_SAFETY_NOTICE);
+    }
     if (!this.ended) {
       if (opts.stderrError) throw new Error(formatAgyTurnError(opts.stderrError));
       throw new Error('Antigravity ended without a successful result; retry after checking its login and CLI version');
     }
     const exitCode = opts.exitCode ?? 0;
-    const stderrError = opts.stderrError ?? null;
     const hasResponse = this.output || Boolean(this.resultResponse.trim());
+    const recovered = exitCode === 0 && (hasResponse || this.toolSeen)
+      && (!this.resultFinishedReason || ['stop', 'end_turn'].includes(this.resultFinishedReason));
+    // stderr covers every upstream attempt, including attempts superseded by a good response.
+    const stderrError = recovered && isAgyContentSafetyError(opts.stderrError) ? null : opts.stderrError ?? null;
+    if (isAgyContentSafetyError(stderrError) || isAgyContentSafetyError(this.resultFinishedReason)
+      || this.resultFinishedReason === 'refusal' || isAgySafetyBanner(this.resultResponse)) {
+      throw new Error(AGY_CONTENT_SAFETY_NOTICE);
+    }
+    if (!hasResponse && isAgyContentSafetyError(this.resultError)) throw new Error(AGY_CONTENT_SAFETY_NOTICE);
     if (this.resultStatus !== 'SUCCESS') {
       // agy 1.4.x steps.BuildJSONOutput scans the entire resumed conversation history and leaves
       // result.status="ERROR" on subsequent turns if any earlier step in the conversation failed,
@@ -241,7 +277,7 @@ export class AgyStream {
         throw new Error(formatAgyTurnError(stderrError ?? this.resultError, GENERIC_AGY_RESULT_ERROR));
       }
     }
-    if (!this.output && this.resultResponse) {
+    if ((!this.output || onlyBanner) && this.resultResponse) {
       this.emit({ type: 'model-output', textDelta: this.resultResponse });
     }
   }
@@ -278,6 +314,9 @@ export class AgyStream {
       }
       if (step.step_type === 'agent_response') {
         if (typeof step.text_delta === 'string' && step.text_delta) {
+          if (this.shortReply !== null) {
+            this.shortReply = this.shortReply.length + step.text_delta.length <= 256 ? this.shortReply + step.text_delta : null;
+          }
           this.output = true;
           this.emit({ type: 'model-output', textDelta: step.text_delta });
         }
@@ -286,6 +325,8 @@ export class AgyStream {
         }
       }
       if (step.step_type === 'tool' || step.tool_info !== undefined || step.tool_name !== undefined) {
+        if (this.shortReply && isAgySafetyBanner(this.shortReply)) this.output = false;
+        this.shortReply = '';
         this.toolSeen = true;
       }
       if (step.step_type === 'tool' && Number.isSafeInteger(step.step_index) && step.step_index >= 0) {
@@ -308,7 +349,8 @@ export class AgyStream {
       this.identify(result.conversation_id);
       if (result.usage && typeof result.usage === 'object') this.emit({ type: 'token-count', engine: 'agy', usage: result.usage });
       this.resultStatus = typeof result.status === 'string' ? result.status : null;
-      this.resultError = typeof result.error === 'string' && result.error.trim() ? result.error.trim() : null;
+      this.resultError = typeof result.error === 'string' && result.error.trim() ? result.error.trim()
+        : result.error && isAgyContentSafetyError(result.error) ? AGY_CONTENT_SAFETY_NOTICE : null;
       this.resultFinishedReason =
         typeof result.finished_reason === 'string' && result.finished_reason.trim()
           ? result.finished_reason.trim()

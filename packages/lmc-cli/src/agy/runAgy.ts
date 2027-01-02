@@ -70,7 +70,7 @@ import { normalizeRemotePermissionMode } from '@/claude/utils/permissionMode';
 import { AgyBackend } from './AgyBackend';
 import { inspectAgyCli } from './preflight';
 import { isDingTalkConversation } from '@/modules/common/missingConversation';
-import { formatAgyStatusMessageText, isAgyTurnCancelledError } from './stream';
+import { AGY_CONTENT_SAFETY_NOTICE, formatAgyStatusMessageText, isAgyContentSafetyError, isAgyTurnCancelledError } from './stream';
 import { specialistRunStorage } from '@/daemon/specialistWorkspace';
 import { canUseHostAdminToolchain, getSharedRuntime } from '@/daemon/sharedRuntime';
 import {
@@ -152,6 +152,7 @@ export interface RunAgyOptions {
  * "no output for 5 minutes (possible SSH hang)" banner while agy retries silently.
  */
 export function formatAgyUpstreamRetryNotice(rawError: string): string {
+  if (isAgyContentSafetyError(rawError)) return AGY_CONTENT_SAFETY_NOTICE;
   const normalized = rawError.replace(/\s+/g, ' ').trim();
   const attemptMatch = normalized.match(/\battempt\s+(\d+)\b/i);
   const attemptLabel = attemptMatch ? `（第 ${attemptMatch[1]} 次重试）` : '';
@@ -195,6 +196,38 @@ export interface FinalizeAgyRunnerShutdownSession {
   sendSessionDeath: () => void;
   flush: () => Promise<void>;
   close: () => Promise<void>;
+}
+
+export function agyIdleAcpMs(headless: boolean, env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.LMC_ACP_IDLE_MS ?? env.LMC_SHARED_ACP_IDLE_MS ?? (headless ? 5 : 15) * 60_000);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(60_000, Math.floor(raw)) : 0;
+}
+
+export function createAgyIdleAcpTimer(options: {
+  idleMs: () => number;
+  busy: () => boolean;
+  hasActiveAsyncWork: () => boolean;
+  hibernate: (idleMs: number) => void;
+}) {
+  let timer: NodeJS.Timeout | undefined;
+  const clear = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const schedule = () => {
+    clear();
+    const delay = options.idleMs();
+    if (delay <= 0) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (options.busy()) return;
+      // Keep checking in case a completion notice is lost. A drain resets the entire idle window.
+      if (options.hasActiveAsyncWork()) return schedule();
+      options.hibernate(delay);
+    }, delay);
+    timer.unref?.();
+  };
+  return { clear, schedule };
 }
 
 export interface FinalizeAgyRunnerShutdownParams {
@@ -522,23 +555,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   let thinking = false;
   let turnActive = false;
   let lastUpstreamRetrySummary: string | null = null;
-  let idleAcpHibernateTimer: NodeJS.Timeout | null = null;
   const rawTurnStallNoticeMs = process.env.LMC_NO_PROGRESS_TIMEOUT_MS
     ? Number(process.env.LMC_NO_PROGRESS_TIMEOUT_MS)
     : (process.env.LMC_TURN_STALL_NOTICE_MS ? Number(process.env.LMC_TURN_STALL_NOTICE_MS) : Number.NaN);
   const progressThresholdMs = Number.isFinite(rawTurnStallNoticeMs) && rawTurnStallNoticeMs >= 1000
     ? Math.floor(rawTurnStallNoticeMs)
     : undefined;
-  const rawAcpIdleMs = Number(process.env.LMC_ACP_IDLE_MS ?? process.env.LMC_SHARED_ACP_IDLE_MS ?? 15 * 60 * 1000);
-  const acpIdleMs = Number.isFinite(rawAcpIdleMs) && rawAcpIdleMs > 0
-    ? Math.max(60_000, Math.floor(rawAcpIdleMs))
-    : 0;
-  const clearIdleAcpHibernateTimer = () => {
-    if (idleAcpHibernateTimer) {
-      clearTimeout(idleAcpHibernateTimer);
-      idleAcpHibernateTimer = null;
-    }
-  };
   let autonomousTurnActive = false;
   let autonomousCancelRequested = false;
   const autonomousSettledWaiters: Array<() => void> = [];
@@ -1096,6 +1118,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const agyTaskMeter = createTaskMeter();
   let lastTurnWasRoutine = false;
   const turnNotifications = createAgyTurnNotificationCoordinator({
+    onAsyncWorkDrained: () => {
+      if (!shouldExit && !turnActive && !autonomousTurnActive) scheduleIdleAcpHibernate();
+    },
     getSession: () => session,
     isGroupBot: () => marketplaceBundle?.groupSafeOnly === true,
     hasQueuedMessages: () => messageQueue.size() > 0,
@@ -1110,9 +1135,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const specialistTurnTracker = createSpecialistTurnOutputTracker();
   let correctingLoop = false;
   let userAborted = false;
+  const isHeadless = () => !!specialistBirth || session.getMetadata()?.orchestration?.role === 'worker';
   const reliability = new TurnReliability({
     metadata: () => session.getMetadata(),
-    headless: () => !!specialistBirth || session.getMetadata()?.orchestration?.role === 'worker',
+    headless: isHeadless,
     waiting: () => userAborted || shouldExit || waitingHub > 0 || !!approvals?.hasPendingRequests()
       || !!Object.keys(session.getAgentState()?.requests ?? {}).length || messageQueue.size() > 0
       || nativeSchedules.hasActiveSchedules(),
@@ -1128,6 +1154,23 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   });
   let workerFailures: ReturnType<typeof createWorkerFailureReporter> | null = null;
   let unreportedTurnGuard: ReturnType<typeof createWorkerUnreportedTurnGuard> | null = null;
+
+  const { clear: clearIdleAcpHibernateTimer, schedule: scheduleIdleAcpHibernate } = createAgyIdleAcpTimer({
+    idleMs: () => shouldExit ? 0 : agyIdleAcpMs(isHeadless()),
+    busy: () => shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0 || nativeSchedules.hasActiveSchedules(),
+    hasActiveAsyncWork: turnNotifications.hasActiveAsyncWork,
+    hibernate: acpIdleMs => {
+      void backend.hibernateIdleAcp()
+        .then((hibernated) => {
+          if (hibernated) {
+            log(`Hibernated idle ACP subprocess after ${Math.round(acpIdleMs / 60000)}m inactivity (upstream connection released; context preserved for auto-resume)`);
+          }
+        })
+        .catch((err) => {
+          logger.debug('[agy] Idle ACP hibernate failed:', err);
+        });
+    },
+  });
 
   const onBackendMessage = (msg: AgentMessage) => {
     if (verbose) {
@@ -1296,7 +1339,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
           ? (msg.payload as Record<string, unknown>)
           : null;
       const rawError = typeof payload?.error === 'string' ? payload.error.trim() : '';
-      if (rawError) {
+      if (rawError && !isAgyContentSafetyError(rawError)) {
         const notice = isDingTalk() ? '模型服务暂时无法响应，正在自动重试。发送 /stop 可中止本轮。'
           : formatAgyUpstreamRetryNotice(rawError);
         lastUpstreamRetrySummary = rawError.replace(/\s+/g, ' ').slice(0, 160);
@@ -1412,27 +1455,6 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   }
 
   registerAgyAttachments(session, process.cwd());
-  const scheduleIdleAcpHibernate = () => {
-    clearIdleAcpHibernateTimer();
-    if (acpIdleMs <= 0 || shouldExit) return;
-    idleAcpHibernateTimer = setTimeout(() => {
-      idleAcpHibernateTimer = null;
-      if (shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0 || nativeSchedules.hasActiveSchedules()) {
-        return;
-      }
-      void backend.hibernateIdleAcp()
-        .then((hibernated) => {
-          if (hibernated) {
-            log(`Hibernated idle ACP subprocess after ${Math.round(acpIdleMs / 60000)}m inactivity (upstream connection released; context preserved for auto-resume)`);
-          }
-        })
-        .catch((err) => {
-          logger.debug('[agy] Idle ACP hibernate failed:', err);
-        });
-    }, acpIdleMs);
-    idleAcpHibernateTimer.unref?.();
-  };
-
   const agentMail = startAgentMail(session, opts.credentials.token, () => {
     const meta = session.getMetadata();
     return { machine: meta?.name || meta?.host || settings.machineId!, engine: 'Antigravity',
@@ -2004,6 +2026,10 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
         if (decision === 'retry') {
           await continueTurn(RESCUE);
           decision = finishAttempt();
+        }
+        if (decision === 'failed' && backend.abnormalStopReason === 'refusal') {
+          session.sendSessionEvent({ type: 'message', message: AGY_CONTENT_SAFETY_NOTICE });
+          throw new Error(AGY_CONTENT_SAFETY_NOTICE);
         }
         if (decision === 'failed') throw new Error(reliability.failureReason);
         if (catalogTurn.sentFullCatalog) marketplaceCatalogInjected = true;

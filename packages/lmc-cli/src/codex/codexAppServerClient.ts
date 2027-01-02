@@ -304,6 +304,8 @@ export class CodexAppServerClient {
     private approvalHandler: ApprovalHandler | null = null;
     private rateLimitsHandler: ((value: unknown) => void) | null = null;
 
+    private readonly reasoningSummary = process.env.LMC_CODEX_REASONING_SUMMARY;
+    private readonly verbosity = process.env.LMC_CODEX_VERBOSITY;
     private serviceTier?: CodexServiceTier;
     private contextLimits: CodexContextLimits;
 
@@ -1061,6 +1063,13 @@ export class CodexAppServerClient {
             config = mcpServers ? { mcp_servers: mcpServers } : {};
         }
         if (readSpecialistBirthFromEnv()?.permissionMode === 'read-only') config['features.shell_tool'] = false;
+        // Codex applies these model settings at thread creation, resume and fork.
+        if (this.reasoningSummary && ['auto', 'concise', 'detailed', 'none'].includes(this.reasoningSummary)) {
+            config.model_reasoning_summary = this.reasoningSummary;
+        }
+        if (this.verbosity && ['low', 'medium', 'high'].includes(this.verbosity)) {
+            config.model_verbosity = this.verbosity;
+        }
         if (this.serviceTier !== undefined) config.service_tier = this.serviceTier;
         if (this.serviceTier === 'fast') config['features.fast_mode'] = true;
         if (this.contextLimits.contextWindow !== undefined) config.model_context_window = this.contextLimits.contextWindow;

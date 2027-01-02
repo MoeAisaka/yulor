@@ -167,6 +167,15 @@ describe('an administrator at the editor', () => {
         expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ duty: 'Review changes', execution: { allowedEngines } });
     });
 
+    it('restores the stored backup after switching primary away and back', async () => {
+        await open({ ...stored, execution: { ...stored.execution, allowedEngines: ['agy', 'claude'] } });
+        await press('specialist-agent-claude');
+        await press('specialist-agent-agy');
+        expect($('specialist-fallback-claude')!.getAttribute('aria-checked')).toBe('true');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1].execution.allowedEngines).toEqual(['agy', 'claude']);
+    });
+
     it('resets a primary-only policy after explicitly adding and clearing a backup', async () => {
         await open({ ...stored, execution: { ...stored.execution, allowedEngines: ['agy'] } });
         await press('specialist-fallback-claude');

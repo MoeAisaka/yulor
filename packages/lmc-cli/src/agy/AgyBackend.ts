@@ -40,6 +40,8 @@ import {
   extractAgyStderrError,
   isAgyTurnCancelledError,
   isAgyAcpAuthRequiredError,
+  AGY_CONTENT_SAFETY_NOTICE,
+  isAgyContentSafetyError,
   isInvalidArgumentAgyError,
   isTransientAgyAuthError,
   isTransientAgyStreamError,
@@ -558,6 +560,12 @@ export class AgyBackend implements AgentBackend {
       if (this.cancelled || (!outcome.ok && outcome.cancelled)) {
         this.emit({ type: 'status', status: 'idle' });
         throw new AgyTurnCancelledError();
+      }
+
+      // Safety refusals must bypass every replay path, even when wrapped in a transient error.
+      if (!outcome.ok && (isAgyContentSafetyError(outcome.rawTurnError) || isAgyContentSafetyError(outcome.detail))) {
+        this.emit({ type: 'status', status: 'error', detail: AGY_CONTENT_SAFETY_NOTICE });
+        throw new Error(AGY_CONTENT_SAFETY_NOTICE);
       }
 
       if (!outcome.ok && outcome.abortedRetryBeforePrompt) {

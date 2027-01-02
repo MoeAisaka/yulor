@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.246 — Specialist backup engines and large file handling",
+  "latestTitle": "Yulor 2.10.247 — Specialist tool progress and background resource management",
   "entries": [
+    {
+      "title": "Yulor 2.10.247 — Specialist tool progress and background resource management",
+      "summary": "2027-01-02 · Long-running tools can update specialist progress cards. Input suggestions are faster on long messages.",
+      "markdown": "- **Agent 1.2.385** Codex supports optional reasoning summaries and response verbosity. Specialist cards receive sanitized tool updates without using checkpoint slots.\n- **Antigravity** Safety blocks prompt you to rephrase. Idle specialist and worker sessions hibernate after five minutes by default. Interactive sessions keep the 15-minute default. Daily cleanup (on by default, can be turned off via LMC_AGY_CLEANUP_ENABLED=0) targets only hidden conversations inactive for over seven days and keeps the latest 20.\n- **Fixes** Group receipts hide nested system paths. Switching the primary engine away and back preserves backup choices. Input suggestions avoid repeated work on recurring text."
+    },
     {
       "title": "Yulor 2.10.246 — Specialist backup engines and large file handling",
       "summary": "2027-01-02 · Admins can choose backup engines for specialists. The seven-day panel now shows how many records it covers.",

@@ -93,6 +93,7 @@ import {
   type NativeMigrationBundleDescriptor,
 } from './nativeSessionTransfer';
 import { findAgyBin } from '@/agy/constants';
+import { startAgyCleanup } from './agyCleanup';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { detectCLIAvailability } from '@/utils/detectCLI';
@@ -3138,6 +3139,7 @@ export async function startDaemon(): Promise<void> {
     const autoUpgradeFirst=setTimeout(autoUpgrade,AUTO_UPGRADE.firstCheckMs);autoUpgradeFirst.unref();
     const autoUpgradeTimer=setInterval(autoUpgrade,AUTO_UPGRADE.intervalMs);autoUpgradeTimer.unref();
 
+    const stopAgyCleanup = startAgyCleanup(message => logger.debug(message));
     const releaseRetention = startReleaseRetentionLoop({
       lmcHomeDir: configuration.lmcHomeDir,
       isUpgradeActive: async () => {
@@ -3168,6 +3170,7 @@ export async function startDaemon(): Promise<void> {
       clearInterval(upgradeTimer);
       clearTimeout(autoUpgradeFirst);
       clearInterval(autoUpgradeTimer);
+      stopAgyCleanup();
       await releaseRetention.stop();
 
       // Release ownership BEFORE spawning the new daemon. Otherwise the spawned
@@ -3307,6 +3310,7 @@ export async function startDaemon(): Promise<void> {
       clearInterval(upgradeTimer);
       clearTimeout(autoUpgradeFirst);
       clearInterval(autoUpgradeTimer);
+      stopAgyCleanup();
       await releaseRetention.stop();
 
       // Update daemon state before shutting down (bounded so an offline center never blocks local cleanup)

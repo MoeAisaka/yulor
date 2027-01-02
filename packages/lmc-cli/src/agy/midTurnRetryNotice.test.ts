@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { SpawnFn } from './stream';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 import { AgyAcpSession } from './AgyAcpSession';
-import { formatAgyUpstreamRetryNotice } from './runAgy';
+import { createAgyTurnNotificationCoordinator } from './turnNotifications';
+import { agyIdleAcpMs, createAgyIdleAcpTimer, formatAgyUpstreamRetryNotice } from './runAgy';
 
 class FakeAcpChild extends EventEmitter {
   readonly stdin = new PassThrough();
@@ -36,6 +37,55 @@ class FakeAcpChild extends EventEmitter {
 
 describe('Agy mid-turn upstream retry error visibility', () => {
   const tempDirs: string[] = [];
+
+  it('uses shorter idle windows for headless ACP without changing explicit overrides', () => {
+    expect(agyIdleAcpMs(false, {})).toBe(15 * 60_000);
+    expect(agyIdleAcpMs(true, {})).toBe(5 * 60_000);
+    for (const headless of [false, true]) {
+      expect(agyIdleAcpMs(headless, { LMC_ACP_IDLE_MS: '70000', LMC_SHARED_ACP_IDLE_MS: '90000' })).toBe(70_000);
+      expect(agyIdleAcpMs(headless, { LMC_ACP_IDLE_MS: '0' })).toBe(0);
+      expect(agyIdleAcpMs(headless, { LMC_SHARED_ACP_IDLE_MS: '90000' })).toBe(90_000);
+    }
+  });
+
+  it('waits for both a background command and a subagent, then starts a fresh idle window', () => {
+    vi.useFakeTimers();
+    const hibernate = vi.fn();
+    const idle = agyIdleAcpMs(true, {});
+    const coord = createAgyTurnNotificationCoordinator({
+      getSession: () => null, isGroupBot: () => false, hasQueuedMessages: () => false,
+      onAsyncWorkDrained: () => timer.schedule(),
+    });
+    const timer = createAgyIdleAcpTimer({ idleMs: () => idle, busy: () => false, hasActiveAsyncWork: coord.hasActiveAsyncWork, hibernate });
+    try {
+      coord.observeToolCall('run_command', 'a');
+      coord.observeToolResult('a', 'Command is running as a background task with task ID task-1');
+      coord.observeToolCall('invoke_subagent', 'b');
+      coord.observeToolResult('b', { status: 'running', conversationId: 'child' });
+      timer.schedule();
+      vi.advanceTimersByTime(idle);
+      expect(hibernate).not.toHaveBeenCalled();
+      coord.onAsyncWorkSettled({ ids: ['task-1'] });
+      expect(coord.hasActiveAsyncWork()).toBe(true);
+      vi.advanceTimersByTime(idle + 1000);
+      coord.onAsyncWorkSettled({ ids: ['child'] });
+      expect(coord.hasActiveAsyncWork()).toBe(false);
+      vi.advanceTimersByTime(idle - 1);
+      expect(hibernate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(hibernate).toHaveBeenCalledExactlyOnceWith(idle);
+    } finally {
+      timer.clear();
+      coord.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never announces automatic retries for a content refusal', () => {
+    const notice = formatAgyUpstreamRetryNotice('The response was blocked by content safety filters');
+    expect(notice).toContain('内容安全策略拦截');
+    expect(notice).not.toMatch(/自动重试|正在重试/);
+  });
 
   afterEach(() => {
     while (tempDirs.length > 0) {
@@ -227,6 +277,16 @@ describe('Agy mid-turn upstream retry error visibility', () => {
     expect(retryEventsAfterLarge).toHaveLength(3);
     expect((retryEventsAfterLarge[2].payload as any).stepIndex).toBe(82);
 
+    // The first refusal is observed by the timer. The second lands between polls.
+    const refusal = (step_index: number) => appendFileSync(transcriptPath, JSON.stringify({
+      step_index, source: 'SYSTEM', type: 'ERROR_MESSAGE', status: 'DONE',
+      error: 'The response attempt was blocked by content safety filters',
+    }) + '\n');
+    refusal(83);
+    await new Promise(r => setTimeout(r, 90));
+    refusal(84);
+    child.sendJson({ jsonrpc: '2.0', method: 'session/update', params: { sessionId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered answer' } } } });
     // Finish the turn cleanly.
     child.sendJson({
       jsonrpc: '2.0',

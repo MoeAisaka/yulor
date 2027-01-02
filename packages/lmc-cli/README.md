@@ -130,6 +130,11 @@ happy connect status
 | `HAPPY_HOME_DIR` | Custom home directory for Happy data (default: `~/.happy`) |
 | `HAPPY_DISABLE_CAFFEINATE` | Disable macOS sleep prevention |
 | `HAPPY_EXPERIMENTAL` | Enable experimental features |
+| `LMC_AGY_CLEANUP_ENABLED` | Set to `0` to disable automatic Antigravity cleanup. By default, the daemon first checks five minutes after startup and then every 24 hours. It deletes only hidden conversations unchanged for at least seven days and keeps the 20 most recent conversations. |
+| `LMC_CODEX_REASONING_SUMMARY` | Set the Codex reasoning summary to `auto`, `concise`, `detailed`, or `none`. |
+| `LMC_CODEX_VERBOSITY` | Set the level of detail in Codex replies to `low`, `medium`, or `high`. |
+
+Set these variables before starting the Agent. Codex overrides apply when a thread starts, resumes, or forks. An unset or unrecognized value leaves the corresponding Codex setting unchanged.
 
 ### Sandbox (experimental)
 

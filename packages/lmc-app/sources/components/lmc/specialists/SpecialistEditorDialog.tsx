@@ -28,7 +28,7 @@ import { businessLineLabel, memoryScopeLabel, shareTierLabel } from './specialis
 import { SpecialistKnowledgePanel } from './SpecialistKnowledgePanel';
 import { SpecialistPicker } from './SpecialistPicker';
 import {
-    AGENT_NAMES, CRON_PRESETS, awaitsPublishReview, formFor, formProblem, inputFrom, isMemoryScopeAllowedForTier, localTimezone, mayLeadWorkers, memberInputFrom, memberPatchFrom, pickMachine, pickTier, specialistErrorText,
+    AGENT_NAMES, CRON_PRESETS, awaitsPublishReview, backupsForPrimary, formFor, formProblem, inputFrom, isMemoryScopeAllowedForTier, localTimezone, mayLeadWorkers, memberInputFrom, memberPatchFrom, pickMachine, pickTier, specialistErrorText,
     type FormRules, type SpecialistForm,
 } from './specialistsModel';
 import { smoothScroll } from '@/hooks/usePaneMotion';
@@ -340,7 +340,7 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 <MissionField testID="specialist-directory" label={t('lmc.specialists.directory')} hint={member && machine?.lockDirectory ? t('lmc.specialists.directoryLocked') : undefined} editable={!(member && machine?.lockDirectory)} value={form.directory} onChangeText={(directory) => set({ directory })} maxLength={SPECIALIST_LIMITS.directory} autoCapitalize="none" autoCorrect={false} />,
                             )}
                             <Labelled label={t('lmc.specialists.agent')}>
-                                <MissionSegmented testID="specialist-agent" value={form.agent} onChange={(agent) => set({ agent, ...(agent === form.agent ? {} : { model: '', fallbackEngines: form.fallbackEngines.filter(item => item !== agent) }) })} options={SPECIALIST_AGENTS.map((agent) => ({ value: agent, label: AGENT_NAMES[agent], disabled: machine !== undefined && machine.agents.length > 0 && !machine.agents.includes(agent) }))} />
+                                <MissionSegmented testID="specialist-agent" value={form.agent} onChange={(agent) => set({ agent, ...(agent === form.agent ? {} : { model: '', fallbackEngines: backupsForPrimary(form, agent) }) })} options={SPECIALIST_AGENTS.map((agent) => ({ value: agent, label: AGENT_NAMES[agent], disabled: machine !== undefined && machine.agents.length > 0 && !machine.agents.includes(agent) }))} />
                             </Labelled>
                             {!member && (
                                 <Labelled label={t('lmc.specialists.fallbackEngines')} hint={t('lmc.specialists.fallbackHint')}>
@@ -353,8 +353,8 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                                     accessibilityRole="checkbox" accessibilityLabel={AGENT_NAMES[agent]}
                                                     accessibilityState={{ checked, disabled: primary }} aria-checked={checked}
                                                     onPress={() => set({ fallbackEnginesEdited: true, fallbackEngines: checked
-                                                        ? form.fallbackEngines.filter(item => item !== agent)
-                                                        : [...form.fallbackEngines, agent] })}
+                                                        ? form.fallbackEngines.filter(item => item !== agent && item !== form.agent)
+                                                        : [...form.fallbackEngines.filter(item => item !== form.agent), agent] })}
                                                     style={{ minHeight: 44, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6,
                                                         borderRadius: uiRadius.control, borderWidth: 1, borderColor: checked ? colors.brand : theme.colors.divider,
                                                         backgroundColor: checked ? colors.brandSoft : theme.colors.surface }}>

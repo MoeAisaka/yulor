@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.246` · `Agent 1.2.384`** — Admins can choose backup engines for each specialist. The seven-day reliability panel shows how many runs it covers, and code views flag incomplete output.
+> **`v2.10.247` · `Agent 1.2.385`** — Specialist cards show progress from long-running tools. You can adjust the detail of Codex replies. Antigravity now cleans up old hidden conversations by default.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

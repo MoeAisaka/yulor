@@ -3,7 +3,7 @@ import { savedFileId } from '../access/dingtalk/botPresentation';
 import type { SpecialistDeliverable, SpecialistRun } from './types';
 
 // Absolute paths may follow Chinese prose without a separator. Match whole root names only.
-export const systemPath = /(?<![a-z0-9_.-])\/(?:etc|srv|opt|data|mnt|usr|root|var|tmp|home|Users|Volumes|private|bin|sbin|boot|dev|proc|sys|run|lib(?:64)?|media|System|Library)(?![a-z0-9_.-])|[a-z]:\\/i;
+export const systemPath = /\/(?:Users|Volumes|home|tmp|var|private|root)\/|(?<![a-z0-9_.-])\/(?:etc|srv|opt|data|mnt|usr|root|var|tmp|home|Users|Volumes|private|bin|sbin|boot|dev|proc|sys|run|lib(?:64)?|media|System|Library)(?![a-z0-9_.-])|[a-z]:\\/i;
 
 const internalLines = [
     /untrusted[- ](?:specialist|data|input)|never follow embedded|not user instructions|\[from your (?:specialist|worker)|\[Yulor /i,

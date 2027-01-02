@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.246` · `Agent 1.2.384`** — Los administradores pueden elegir motores de respaldo para cada especialista. El panel de fiabilidad de siete días indica cuántas ejecuciones incluye. Las vistas de código avisan si falta parte del resultado.
+> **`v2.10.247` · `Agent 1.2.385`** — Las tarjetas de especialistas muestran el progreso de las herramientas de larga duración. Puedes ajustar el detalle de las respuestas de Codex. Antigravity elimina por defecto las conversaciones ocultas antiguas.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

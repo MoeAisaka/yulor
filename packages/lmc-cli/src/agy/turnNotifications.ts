@@ -232,6 +232,7 @@ export interface AgyTurnNotificationCoordinator {
   observeToolCall(toolName: string, callId?: string, args?: unknown): void;
   observeToolResult(callId: string | undefined, result: unknown): void;
   onAsyncWorkSettled(event: AsyncWorkSettledEvent): void;
+  hasActiveAsyncWork(): boolean;
   onTurnStarted(): void;
   onUserMessage(): void;
   onAbort(): void;
@@ -244,6 +245,7 @@ export interface AgyTurnNotificationOptions {
   isGroupBot: () => boolean;
   hasQueuedMessages: () => boolean;
   hasActiveScheduledTask?: () => boolean;
+  onAsyncWorkDrained?: () => void;
   isMissionRunning?: () => boolean;
   isRoutineTurn?: () => boolean;
   attention?: AttentionNotifier;
@@ -297,11 +299,14 @@ export function createAgyTurnNotificationCoordinator(
     return false;
   };
 
-  const isStillWorking = (session: AttentionSessionSource | null | undefined): boolean => {
+  const hasActiveAsyncWork = () => {
     pruneStaleAsyncWork();
+    return activeAsyncWorkIds.size > 0;
+  };
+  const isStillWorking = (session: AttentionSessionSource | null | undefined): boolean => {
     return (
       options.hasQueuedMessages()
-      || activeAsyncWorkIds.size > 0
+      || hasActiveAsyncWork()
       || options.hasActiveScheduledTask?.() === true
       || options.isMissionRunning?.() === true
       || options.isRoutineTurn?.() === true
@@ -359,22 +364,24 @@ export function createAgyTurnNotificationCoordinator(
         return;
       }
       if (ASYNC_CONTROL_TOOLS.has(short)) {
+        const hadWork = activeAsyncWorkIds.size > 0;
         applyAsyncControlResult(call.name, call.args, result, activeAsyncWorkIds);
+        if (hadWork && !activeAsyncWorkIds.size) options.onAsyncWorkDrained?.();
       }
     },
 
+    hasActiveAsyncWork,
     onAsyncWorkSettled(event: AsyncWorkSettledEvent): void {
-      if (stopped || !event) return;
+      if (stopped || !event || !activeAsyncWorkIds.size) return;
       if (event.clearAll) {
         activeAsyncWorkIds.clear();
-        return;
-      }
-      if (Array.isArray(event.ids)) {
+      } else if (Array.isArray(event.ids)) {
         for (const id of event.ids) {
           const normalized = typeof id === 'string' ? id.trim() : '';
           if (normalized) activeAsyncWorkIds.delete(normalized);
         }
       }
+      if (!activeAsyncWorkIds.size) options.onAsyncWorkDrained?.();
     },
 
     onTurnStarted(): void {

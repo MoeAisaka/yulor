@@ -392,6 +392,39 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(await control.list(actor)).toMatchObject([{ title, outcome }]);
             expect(await control.view({ ...actor, groupId: 'other' }, run.id)).toBeNull();
         });
+        it.each([0, 8])('keeps live tool notes out of %i durable milestones and salvage after restart', async count => {
+            const run = await launch();
+            const source = { runId: run.id, sessionId: run.sessionId };
+            const notes = Array.from({ length: count }, (_, i) => i ? 'stage ' + i : 'agy 暂不可用，转至 codex');
+            for (const note of notes) specialistStore.reportFromSession({ ...source, action: 'progress', note }, nowMs);
+            const post = (extra: object = {}, token = 'spec-session-1') => app.inject({
+                method: 'POST', url: '/v1/lmc/specialists/runs/' + run.id + '/report',
+                headers: token ? { authorization: 'Bearer ' + token } : {},
+                payload: { sessionId: run.sessionId, action: 'progress', note: 'live', transient: true, ...extra },
+            });
+            cardUpdates.mockClear();
+            for (const token of ['', 'eng-web']) expect((await post({}, token)).statusCode).toBeGreaterThanOrEqual(400);
+            expect((await post({ sessionId: 'other' })).statusCode).toBeGreaterThanOrEqual(400);
+            for (const extra of [{ effectKey: 'x' }, { checkpoint: { id: 'a', stage: 'stage', summary: 'done' } },
+                { deliverables: [] }, { action: 'complete', summary: 'done' }, { transient: 'true' }]) {
+                expect((await post(extra)).statusCode).toBe(400);
+            }
+            expect(cardUpdates).not.toHaveBeenCalled();
+            for (let i = 0; i < 10; i++) expect((await post({ note: 'live ' + i })).statusCode).toBe(200);
+            expect(cardUpdates.mock.calls.at(-1)?.[0].progressNote).toBe('live 9');
+            specialistStore.resetCacheForTests();
+            const live = specialistStore.getRun(run.id)!;
+            expect(live.progressNote).toBe('live 9');
+            expect(live.progressTrail ?? []).toEqual(notes);
+            expect(computeReliabilityOverview([{ ...live, status: 'failed' }], nowMs).salvagedCount).toBe(count ? 1 : 0);
+            const { run: failed } = specialistStore.reportFromSession({ ...source, action: 'fail', automatic: true, error: 'offline' }, nowMs);
+            expect(failed.progressTrail ?? []).toEqual(notes);
+            expect(failed.progressNote).toBe(notes.at(-1) ?? null);
+            expect(failed.summary ?? '').not.toContain('live');
+            expect(!!failed.partialResult).toBe(!!count);
+            expect(computeReliabilityOverview([failed], nowMs).salvagedCount).toBe(count ? 1 : 0);
+        });
+
         it('persists bounded, sanitized checkpoints and denies unauthorized or duplicate effects', async () => {
             const run = await launch();
             const post = (body: object, token = 'spec-session-1') => app.inject({

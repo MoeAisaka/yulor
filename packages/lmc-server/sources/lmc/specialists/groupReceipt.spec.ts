@@ -17,7 +17,7 @@ it('filters adjacent system paths without losing ordinary slashes', () => {
     }
     expect(systemPath.test('https://example.com/data')).toBe(false);
     expect(cleanGroupSummary('已核验 https://example.com/data')).toBe('已核验');
-    for (const path of ['file:///Users/test', '~/data', 'host:/data']) {
+    for (const path of ['file:///Users/test', '~/data', 'host:/data', 'Mac/Users/example/Work/x', 'build/tmp/example/x']) {
         expect(cleanGroupSummary('产物位于' + path)).toBe('');
     }
     for (const root of ['etc', 'srv', 'opt', 'data', 'mnt', 'usr', 'root', 'var', 'tmp', 'home', 'Users', 'lib', 'lib64']) {

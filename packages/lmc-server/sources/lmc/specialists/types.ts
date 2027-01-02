@@ -310,6 +310,8 @@ export interface SpecialistRun {
     effectKeys?: string[];
     recoveredDispatch?: boolean;
     progressTrail?: string[];
+    /** Live tool activity is not evidence of completed work, even after a restart. */
+    progressNoteTransient?: true;
     partialResult?: boolean;
     retryCount?: number;
     retryAt?: number;
@@ -655,6 +657,7 @@ export const SpecialistRunReportInputSchema = z.object({
     // Only the ledger may accumulate more than four references across publications.
     checkpoint: CheckpointSchema.refine(cp => (cp.artifactRefs?.length ?? 0) <= 4).optional(),
     effectKey: EffectKeySchema.optional(),
+    transient: z.boolean().optional(),
     automatic: z.boolean().optional(),
     note: z.string().trim().max(500).optional(),
     summary: z.string().trim().max(1600).optional(),
@@ -662,7 +665,8 @@ export const SpecialistRunReportInputSchema = z.object({
     reason: z.string().trim().max(400).optional(),
     proposedAction: z.string().trim().max(800).optional(),
     deliverables: z.array(SpecialistDeliverableSchema).max(MAX_DELIVERABLES_PER_RUN).optional(),
-}).strict().refine(body => body.action === 'progress' || (!body.checkpoint && !body.effectKey));
+}).strict().refine(body => body.action === 'progress' || (!body.checkpoint && !body.effectKey && body.transient === undefined))
+    .refine(body => !body.transient || (!!body.note && !body.checkpoint && !body.effectKey && !body.deliverables));
 
 export const SpecialistDecisionInputSchema = z.object({
     approvalId: z.string().trim().min(4).max(64),

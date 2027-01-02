@@ -77,7 +77,9 @@ function isUnsafeInlinePayloadInRiskyContext(payload: string): boolean {
     const head = RISKY_CONTEXT_SAFE_PAYLOAD_HEAD_RE.exec(payload);
     if (!head) return true;
     if (RISKY_CONTEXT_TRAILING_CONSENT_RE.test(payload.slice(head[0].length))) return true;
-    return RISKY_CONTEXT_BARE_OR_EXEC_PAYLOAD_RE.test(payload)
+    // A bare approval/execution command cannot start with these unambiguous follow-up verbs.
+    return (!/^(?:检查|核验|验证|复核|排查|查看|总结|整理|解释|说明|对比|优化|梳理|把)/.test(payload)
+            && RISKY_CONTEXT_BARE_OR_EXEC_PAYLOAD_RE.test(payload))
         || RISKY_CONTEXT_CARRY_OR_TARGET_PAYLOAD_RE.test(payload);
 }
 
@@ -101,15 +103,13 @@ function isSafeZhPastGap(rawGap: string): boolean {
     return rest.length === 0;
 }
 
-function isCompletedOrBenignFactInClause(clause: string, matchIndex: number, matchText: string): boolean {
-    const after = clause.slice(matchIndex + matchText.length, matchIndex + matchText.length + 48);
+function isCompletedOrBenignFactInClause(before: string, matchText: string, after: string): boolean {
     if (ARTIFACT_PREP_AFTER_RE.test(after)) return false;
     // Benign UI component nouns ("删除按钮样式优化") and verification/report headings ("双中心发版核验")
     // are exempt ONLY inside the Tier 1 tag path (where strict risky-context payload guards still apply).
     if (/^删除$/.test(matchText) && /^(?:按钮|图标|弹窗|确认框|样式|入口|文案)(?!文件|目录|配置|服务|组件|表|库)/.test(after)) return true;
     if (/^(?:上线|发版|发布)/.test(matchText) && /^(?:核验|验证|复核|检查|结果|日志|记录|报告|说明|摘要)/.test(after)) return true;
 
-    const before = clause.slice(Math.max(0, matchIndex - 28), matchIndex);
     if (!before) return false;
 
     const enBugfix = EN_BUGFIX_PREFIX_RE.exec(before);
@@ -136,7 +136,8 @@ function isCompletedOrBenignFactInClause(clause: string, matchIndex: number, mat
 /** True when any sub-clause proposes or threatens a destructive/production-release action rather than reporting a completed past fact. */
 export function hasRiskyProposal(text: string): boolean {
     if (!RISKY.test(text)) return false;
-    const clauses = text.split(/(?<=[。！？?!；;，,\n])|(?<=\.)(?=\s|$)/);
+    const clauses = /[。！？?!；;，,\n.]/.test(text)
+        ? text.split(/(?<=[。！？?!；;，,\n])|(?<=\.)(?=\s|$)/) : [text];
     const riskyGlobal = new RegExp(RISKY_SOURCE, 'gi');
     for (const clause of clauses) {
         if (!clause.trim()) continue;
@@ -146,9 +147,17 @@ export function hasRiskyProposal(text: string): boolean {
         }
         riskyGlobal.lastIndex = 0;
         let match: RegExpExecArray | null;
+        // Repeated log entries often have identical local context. Reuse only an exact
+        // benign match; still scan the entire clause for new proposals and negations.
+        let lastWindow = '', lastOffset = -1, lastLength = -1;
         while ((match = riskyGlobal.exec(clause)) !== null) {
-            if (!isCompletedOrBenignFactInClause(clause, match.index, match[0])) {
-                return true;
+            const offset = Math.min(28, match.index);
+            const window = clause.slice(match.index - offset, riskyGlobal.lastIndex + 48);
+            if (offset !== lastOffset || match[0].length !== lastLength || window !== lastWindow) {
+                if (!isCompletedOrBenignFactInClause(window.slice(0, offset), match[0], window.slice(offset + match[0].length))) return true;
+                lastWindow = window;
+                lastOffset = offset;
+                lastLength = match[0].length;
             }
             if (match[0].length === 0) riskyGlobal.lastIndex += 1;
         }
@@ -675,7 +684,8 @@ const PROPOSED_ACTION_LIST_HEADING_RE = /(?:^[ \t]*(?:#{1,4}[ \t]*)?(?:建议的
 const CHOICE_ASK_TAIL_RE = /(?:(?:你|您)(?:更)?(?:倾向|想选|选|希望|觉得|偏好)|选哪|哪(?:个|种|一种|一个|条)(?:方案|方式|深度|更|好|合适)?|请选择|请(?:你|您)?拍板|(?:你|您)来定|(?:你|您)拍板|\b(?:which (?:one|option|approach|of these|would|do)|what would you prefer|your call|pick one|let me know which)\b)/i;
 
 function isProposedActionList(text: string): boolean {
-    if (PROPOSED_ACTION_LIST_HEADING_RE.test(text)) return true;
+    if (/(?:下一步|后续|待办|剩余|方案|计划|步骤|next|follow|remaining|to ?dos?|plan|approach|steps)/i.test(text)
+        && PROPOSED_ACTION_LIST_HEADING_RE.test(text)) return true;
     const tail = text.trim().split('\n').filter((line) => line.trim()).slice(-2).join('\n');
     return CHOICE_ASK_TAIL_RE.test(tail);
 }

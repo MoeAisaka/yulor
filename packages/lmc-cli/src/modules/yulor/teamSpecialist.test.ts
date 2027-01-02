@@ -33,6 +33,7 @@ import {
     settleSpecialistTurnOutput,
     SPECIALIST_EXCLUDED_TOOL_NAMES,
     specialistToolAllowed,
+    specialistProgressNote,
 } from './specialistRuntime';
 import { YULOR_ACCOUNT_TOKEN_TOOL_NAMES, YULOR_COMMON_TOOL_NAMES, YULOR_PLATFORM_TOOL_DEFS, specialistProgressTool } from './toolSchemas';
 import { runTeamSpecialist, type YulorToolPort } from './tools';
@@ -578,6 +579,51 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         } finally {
             delete process.env.LMC_SPECIALIST_ID;
         }
+    });
+
+    it.each(['key: sample', 'account_id: sample', '读取 /tmp/result', 'GET https://example.test', 'select id from sample',
+        '私聊记录', 'sr_1234abcdabcd', '处理中 ' + '字'.repeat(130) + ' token: sample'])('withholds sensitive tool progress (%#)', raw => {
+        expect(specialistProgressNote(raw)).toBe('工具正在处理，请稍候');
+    });
+
+    it('throttles MCP notes across calls, strips sensitive progress and never reports checkpoints', async () => {
+        const post = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({});
+        const runId = 'sr_123456789012';
+        let bound = runId;
+        const guard = createSpecialistUnreportedTurnGuard({
+            runId, sessionId: 'lead', serverUrl: 'https://example.test', getAuthToken: () => 'fixture',
+            metadata: () => ({ specialist: { runId: bound } } as any),
+            httpClient: { post, get: async () => ({}) },
+        });
+        vi.useFakeTimers();
+        try {
+            guard.reportProgress('before turn');
+            guard.onTurnStarted();
+            guard.reportProgress('Step 2/5: scanning    rows');
+            expect(post).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(4999);
+            guard.reportProgress('another call');
+            expect(post).toHaveBeenCalledExactlyOnceWith('https://example.test/v1/lmc/specialists/runs/' + runId + '/report',
+                { sessionId: 'lead', action: 'progress', transient: true, note: 'Step 2/5: scanning rows' }, expect.objectContaining({ timeout: 5000 }));
+            await vi.advanceTimersByTimeAsync(1);
+            guard.reportProgress('Bearer hidden /home/test');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(post.mock.calls[1][1]).toEqual({ sessionId: 'lead', action: 'progress', transient: true, note: '工具正在处理，请稍候' });
+            guard.reportProgress('核验'.repeat(100));
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(post.mock.calls[2][1].note).toBe('核验'.repeat(60));
+            bound = 'sr_987654321098';
+            guard.reportProgress('wrong run');
+            bound = runId;
+            guard.reportProgress('stale');
+            guard.markAwaitingApproval();
+            await vi.advanceTimersByTimeAsync(5000);
+            guard.reportProgress('paused');
+            guard.markExplicitReport();
+            guard.reportProgress('ended');
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(post).toHaveBeenCalledTimes(3);
+        } finally { vi.useRealTimers(); }
     });
 
     it('checkpoints only the current bound child report and drops sensitive details', () => {

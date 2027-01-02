@@ -431,7 +431,7 @@ function toClientRun(
         || canApprove
         || run.triggeredByAccountId === actor.id
         || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId);
-    const { effectKeys: _keys, checkpoints: _checkpoints, recoveredDispatch: _recovered, pendingSteer: _steer, retryOf: _retry, externalKey: _externalKey, dingtalkGroupReplyTarget: _target, groupPublicAtDispatch: _public, ...publicRun } = run;
+    const { progressNoteTransient: _transient, effectKeys: _keys, checkpoints: _checkpoints, recoveredDispatch: _recovered, pendingSteer: _steer, retryOf: _retry, externalKey: _externalKey, dingtalkGroupReplyTarget: _target, groupPublicAtDispatch: _public, ...publicRun } = run;
     // A partial result may quote intermediate child work. Only participants
     // may read it, even when successful reports are visible to the audience.
     if (!canSeePrivatePrompt) {
@@ -2395,7 +2395,7 @@ export function registerSpecialistRoutes(
                     runId,
                     sessionId: body.sessionId,
                     action: body.action,
-                    checkpoint: body.checkpoint, effectKey: body.effectKey,
+                    checkpoint: body.checkpoint, effectKey: body.effectKey, transient: body.transient,
                     note: body.note,
                     summary: body.summary,
                     error: body.error,

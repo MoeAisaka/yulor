@@ -28,7 +28,8 @@ it('round-trips admin backups, clears the last one with null and excludes them f
     const editing = formFor(saved, 'me', '');
     expect(editing.fallbackEngines).toEqual(['codex', 'claude']);
     expect(inputFrom(editing, saved).execution.allowedEngines).toEqual(['agy', 'codex', 'claude']);
-    expect(inputFrom({ ...editing, fallbackEngines: [] }, saved).execution.allowedEngines).toBeNull();
+    expect(inputFrom({ ...editing, fallbackEnginesEdited: true, fallbackEngines: [] }, saved).execution.allowedEngines).toBeNull();
+    expect(inputFrom({ ...editing, fallbackEngines: [] }, saved).execution.allowedEngines).toEqual(['agy', 'codex', 'claude']);
     expect(memberInputFrom(editing, saved, []).execution).not.toHaveProperty('allowedEngines');
     expect(formFor(saved, 'me', '', true).fallbackEngines).toEqual([]);
 });

@@ -69,6 +69,9 @@ import {
   formatAgyTurnError,
   GENERIC_AGY_RESULT_ERROR,
   AGY_STREAM_INTERRUPTED_MESSAGE,
+  AGY_CONTENT_SAFETY_NOTICE,
+  isAgyContentSafetyError,
+  isAgySafetyBanner,
   isAgyTurnCancelledError,
   isAgyUnknownModelIdError,
   sanitizeAgyDiagnostic,
@@ -201,7 +204,7 @@ class AcpRpcError extends Error {
         : err?.data && typeof err.data === 'object'
           ? `${rawMsg}: ${JSON.stringify(err.data)}`
           : rawMsg;
-    super(dataText);
+    super(isAgyContentSafetyError(err) ? AGY_CONTENT_SAFETY_NOTICE : dataText);
     this.name = 'AcpRpcError';
     this.rpcMethod = method;
     this.rpcCode = typeof err?.code === 'number' ? err.code : undefined;
@@ -440,6 +443,7 @@ interface ActiveTurnState {
   errorWatchOffset: number;
   errorWatchSkipPartialFirstLine: boolean;
   lastReportedErrorStepIdx: number;
+  safetyRefusal?: boolean;
   lastProcessedSystemStepIdx: number;
   emittedToolCalls: Set<string>;
   completedToolCalls: Set<string>;
@@ -600,6 +604,9 @@ function validateAcpMethodResult(method: string, result: unknown): string | null
       return null;
     case 'session/prompt': {
       if (typeof result.stopReason !== 'string' || !VALID_ACP_STOP_REASONS.has(result.stopReason)) {
+        if (isAgyContentSafetyError(result)) {
+          return AGY_CONTENT_SAFETY_NOTICE;
+        }
         return 'Invalid Antigravity ACP session/prompt result: missing or unsupported stopReason';
       }
       if (result.usage !== undefined && result.usage !== null && !isPlainObject(result.usage)) {
@@ -2007,6 +2014,7 @@ export class AgyAcpSession {
           if (
             mediaBlocks.length === 0
             || !(error instanceof AcpRpcError)
+            || isAgyContentSafetyError(error.message)
             || error.rpcCode !== ACP_INVALID_PARAMS_CODE
             || turn.sawOutput
             || turn.sawToolActivity
@@ -2056,6 +2064,14 @@ export class AgyAcpSession {
       }
       if (turn.abortReason) {
         throw turn.abortReason;
+      }
+
+      // A failed attempt may remain in stderr even after the provider recovered.
+      const recovered = stopReason === 'end_turn' && (turn.sawOutput || turn.sawToolActivity);
+      if (turn.safetyRefusal || isAgySafetyBanner(turn.lastMessageTextTail)
+        || (!recovered && isAgyContentSafetyError(this.turnStderrBuf))
+        || isAgyContentSafetyError(promptResult)) {
+        throw new Error(AGY_CONTENT_SAFETY_NOTICE);
       }
 
       // ACP end_turn is not proof of provider success: agy can end normally
@@ -2151,6 +2167,13 @@ export class AgyAcpSession {
 
       const startupStderr = setupProc?.startupStderrBuf ?? this.proc?.startupStderrBuf ?? '';
       const stderrError = extractAgyStderrError(this.turnStderrBuf || startupStderr);
+      if (turn.safetyRefusal || isAgySafetyBanner(turn.lastMessageTextTail) || isAgyContentSafetyError(stderrError)
+        || (error instanceof Error && isAgyContentSafetyError(error.message))) {
+        return {
+          ok: false, detail: AGY_CONTENT_SAFETY_NOTICE, rawTurnError: AGY_CONTENT_SAFETY_NOTICE,
+          stderrError, exitCode: this.lastExitCode, promptDispatched, retrySafety, attemptRef,
+        };
+      }
       if (error instanceof AcpProcessClosedError) {
         const rawErr = stderrError ?? error.message;
         return {
@@ -3453,6 +3476,8 @@ export class AgyAcpSession {
 
       turn.sawAnyTurnStreamEvent = true;
       turn.sawToolActivity = true;
+      turn.safetyRefusal = false;
+      turn.lastMessageTextTail = '';
 
       if (this.isMissionGatedNow()) {
         const permToolCall = asPlainObject(params.toolCall);
@@ -3750,6 +3775,10 @@ export class AgyAcpSession {
     if (kind === 'agent_message_chunk') {
       const text = extractTextFromContent(update.content);
       if (typeof text === 'string' && text.length > 0) {
+        // Consume earlier transcript errors before this new response, even on a fast
+        // recovery between polls. Never poll the filesystem for every streamed token.
+        if (!turn.lastMessageTextTail) this.pollMidTurnErrorTranscript(turn);
+        if (text.trim()) turn.safetyRefusal = false;
         turn.lastMessageTextTail = (turn.lastMessageTextTail + text).slice(-512);
         turn.sawOutput = true;
         turn.pendingUnflushedOutput = true;
@@ -3764,6 +3793,8 @@ export class AgyAcpSession {
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (kind === 'tool_call') this.pollMidTurnErrorTranscript(turn);
+      turn.safetyRefusal = false;
       this.noteAutoReviewReason(
         update,
         typeof update.toolCallId === 'string' ? update.toolCallId : '',
@@ -4641,6 +4672,8 @@ export class AgyAcpSession {
             (typeof parsed.content === 'string' && parsed.content.trim()) ||
             '';
           if (!errRaw) continue;
+          turn.safetyRefusal = isAgyContentSafetyError(errRaw);
+          if (turn.safetyRefusal) continue;
           this.emit({
             type: 'event',
             name: 'upstream-retry-error',

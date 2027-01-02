@@ -235,6 +235,11 @@ export function pickTier(form: SpecialistForm, shareTier: SpecialistShareTier): 
     return shareTier === form.shareTier ? form : { ...form, shareTier, memoryScope: TIER_MEMORY[shareTier] };
 }
 
+// Keep stored backups selected while the admin previews a different primary.
+export function backupsForPrimary(form: SpecialistForm, primary: SpecialistAgent) {
+    return form.fallbackEnginesEdited ? form.fallbackEngines.filter(agent => agent !== primary) : form.fallbackEngines;
+}
+
 /** Choosing a machine fills in its folder, unless the person already wrote one of their own. */
 export function pickMachine(form: SpecialistForm, machineId: string, machines: readonly SpecialistMachineOption[], member = false): SpecialistForm {
     const next = machines.find((machine) => machine.id === machineId);
@@ -246,7 +251,7 @@ export function pickMachine(form: SpecialistForm, machineId: string, machines: r
         directory: untouched ? next?.defaultDirectory ?? '' : form.directory,
         agent: next && next.agents.length > 0 && !next.agents.includes(form.agent) ? next.agents[0] : form.agent,
     };
-    if (!member) return { ...picked, fallbackEngines: form.fallbackEngines.filter(agent => agent !== picked.agent) };
+    if (!member) return { ...picked, fallbackEngines: backupsForPrimary(form, picked.agent) };
     if (next?.ownership === 'cluster') return { ...picked, useWorktree: false };
     return pickTier(picked, 'exclusive');
 }
@@ -331,11 +336,10 @@ export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null
     let allowedEngines = engines.length > 1 ? engines : null;
     if (!form.fallbackEnginesEdited && before?.execution.allowedEngines) {
         const previous = before.execution.allowedEngines;
-        const backups = previous.filter(agent => agent !== form.agent);
         if (before.execution.agent !== form.agent) {
             // Switching the primary must not implicitly remove the child-engine restriction.
             allowedEngines = previous.length || form.fallbackEngines.length ? engines : [];
-        } else if (backups.length === form.fallbackEngines.length && backups.every((agent, i) => agent === form.fallbackEngines[i])) {
+        } else {
             allowedEngines = previous;
         }
     }

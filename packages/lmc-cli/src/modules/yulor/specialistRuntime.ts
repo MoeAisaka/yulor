@@ -438,7 +438,23 @@ export function isSpecialistSafeMcpToolName(
 const SPECIALIST_REPORT_MAX_SUMMARY_CHARS = 1600;
 const SPECIALIST_REPORT_MAX_ERROR_CHARS = 500;
 
+/** Tool progress may be copied to a group card. Reject diagnostics, paths and identities
+ * before clipping, allowing numeric step counts such as "Step 2/5". */
+export function specialistProgressNote(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const text = raw.slice(0, 1000).replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    const pathOrAddress = /[\\{}@＠<>=\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]|(?<!\d)\/|\/(?!\d)|\b[\w-]+\.[a-z]{2,}\b|\d+(?:\.\d+){3}/i;
+    const sensitive = /[\w-]{24,}|\d{7}|secret|passw|cookie|token|bearer|auth|api.?key|\bkey\b|credential|private|confidential|(?:session|account|staff|group|conversation).?id|(?:sr|sp)_\w{8,}|sk[-_]|ghp_|eyJ[\w-]+\.|凭据|密码|密钥|令牌|私密|隐私|保密|私聊|内部|机密|账号|手机号|身份证/i;
+    const diagnostic = /\b(?:select|insert|update|delete|drop|stdout|stderr|traceback)\b/i;
+    if (pathOrAddress.test(text) || sensitive.test(text) || diagnostic.test(text)) {
+        return '工具正在处理，请稍候';
+    }
+    return Array.from(text).slice(0, 120).join('');
+}
+
 export interface SpecialistUnreportedTurnGuard {
+    reportProgress: (message: string) => void;
     onTurnStarted: (prompt?: string) => void;
     markExplicitReport: () => void;
     markAwaitingApproval: () => void;
@@ -472,9 +488,12 @@ export function createSpecialistUnreportedTurnGuard(opts: {
     const http = opts.httpClient ?? axios;
     const log = opts.log ?? (() => {});
 
+    let progressActive = false;
+    let lastProgressAt = -Infinity;
     let generation = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const cancelRetry = () => {
+        progressActive = false;
         generation++;
         if (retry) clearTimeout(retry);
         retry = undefined;
@@ -542,8 +561,27 @@ export function createSpecialistUnreportedTurnGuard(opts: {
     };
 
     return {
+        reportProgress(message) {
+            const now = Date.now();
+            if (!progressActive || terminalSettled || pausedForApprovalThisTurn || now - lastProgressAt < 5000) return;
+            if (!opts.sessionId || !SAFE_SPECIALIST_RUN_ID_RE.test(opts.runId)
+                || opts.metadata?.()?.specialist?.runId !== opts.runId) return;
+            const note = specialistProgressNote(message);
+            if (!note) return;
+            lastProgressAt = now;
+            const turn = generation;
+            void Promise.resolve().then(async () => {
+                if (generation !== turn || opts.metadata?.()?.specialist?.runId !== opts.runId) return;
+                const token = opts.getAuthToken()?.trim();
+                if (!token) return;
+                await http.post(base + '/v1/lmc/specialists/runs/' + encodeURIComponent(opts.runId) + '/report', {
+                    sessionId: opts.sessionId, action: 'progress', transient: true, note,
+                }, { headers: { Authorization: 'Bearer ' + token }, timeout: 5000 });
+            }).catch(() => {});
+        },
         onTurnStarted(prompt) {
             cancelRetry();
+            progressActive = true;
             pausedForApprovalThisTurn = false;
             // Only a completed child on this lead's live dispatch board can contribute a checkpoint.
             if (terminalSettled || !prompt?.trimStart().startsWith('[from your worker ')) return;
