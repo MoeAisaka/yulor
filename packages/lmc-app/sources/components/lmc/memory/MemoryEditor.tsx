@@ -64,11 +64,15 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, r
     const writable = spaces.filter((space) => space.writable);
     const space = spaces.find(({ id }) => id === spaceId);
     // An edit starts from the server's own text, so it goes out of sight with the space it came from.
-    const closed = !readable || (target.mode !== 'create' && !space);
+    // A new memory waits out of sight too, until it is given a space that takes it.
+    const closed = !readable || (target.mode === 'create' ? !space?.writable : !space);
     const mayWrite = !closed && space?.writable === true;
-    // A press can still come from what was on screen a moment ago.
-    const allowed = React.useRef(mayWrite);
-    allowed.current = mayWrite;
+    // A press can still come from what was on screen a moment ago. It counts only for the very space it was shown for,
+    // with access unbroken since and the form still here: losing access, another space and unmounting each end a permit for good.
+    const permit = React.useMemo(() => (mayWrite ? { spaceId } : null), [mayWrite, spaceId]);
+    const livePermit = React.useRef<typeof permit>(null);
+    React.useLayoutEffect(() => { livePermit.current = permit; return () => { livePermit.current = null; }; }, [permit]);
+    const allowed = () => permit !== null && livePermit.current === permit;
     const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
     const state: DraftState = busy ? 'saving' : dirty ? 'dirty' : 'clean';
     React.useEffect(() => { onState(state); }, [state, onState]);
@@ -81,7 +85,7 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, r
     const change = (patch: Partial<MemoryDraft>) => unlessSaving(() => setDraft((current) => ({ ...current, ...patch })));
     const pushLabel = () => change({ labels: addLabel(draft.labels, draft.newLabel), newLabel: '' });
     const submit = () => {
-        if (!allowed.current) return;
+        if (!allowed()) return;
         setChecked(true);
         if (problem) return;
         if (target.mode === 'edit') {
@@ -95,10 +99,19 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, r
     const types = (UNIT_TYPES as readonly string[]).includes(draft.unitType) ? [...UNIT_TYPES] : [...UNIT_TYPES, draft.unitType];
     const blocked = (error as MemoryApiError | null)?.code === 'memory_privacy_blocked';
 
+    const spaceField = (
+        <Field label={t('lmc.memory.space')}>
+            <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => unlessSaving(() => setSpaceId(option.id))} />)}
+            </View>
+        </Field>
+    );
+
     if (closed) {
         return (
             <View testID="memory-editor-closed" style={{ padding: uiSpace.lg, gap: uiSpace.md }}>
                 <Notice icon="lock-closed-outline" body={t('lmc.memory.draftHeld')} />
+                {readable && target.mode === 'create' && writable.length ? spaceField : null}
                 <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}><MemoryButton label={t('common.cancel')} onPress={onCancel} disabled={busy !== null} /></View>
             </View>
         );
@@ -106,13 +119,7 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, r
     return (
         <View testID="memory-editor" style={{ flex: 1, minHeight: 0 }}>
             <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: uiSpace.lg, gap: uiSpace.lg, opacity: busy ? 0.6 : 1 }}>
-                {target.mode === 'create' && (writable.length > 1 || (writable.length > 0 && !mayWrite)) ? (
-                    <Field label={t('lmc.memory.space')}>
-                        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                            {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => unlessSaving(() => setSpaceId(option.id))} />)}
-                        </View>
-                    </Field>
-                ) : null}
+                {target.mode === 'create' && writable.length > 1 ? spaceField : null}
                 {target.mode === 'evolve' ? (
                     <Field label={t('lmc.memory.relation')} hint={t(`lmc.memory.relationHint_${relation}` as const)}>
                         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

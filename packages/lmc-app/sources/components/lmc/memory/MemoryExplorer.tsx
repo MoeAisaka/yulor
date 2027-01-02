@@ -350,6 +350,7 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
             known={items}
             spaces={spaces}
             revision={revision}
+            dataVersion={dataVersion}
             onLost={forget}
             onOpen={openMemory}
             onEdit={(item) => setEditor({ mode: 'edit', item })}

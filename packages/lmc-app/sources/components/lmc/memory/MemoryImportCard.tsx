@@ -139,7 +139,7 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
     const commit = async () => {
         if (!preview || committing) return;
         const overwriteRecordIds = [...approved];
-        if (overwriteRecordIds.length && !await Modal.confirm(t('lmc.memory.overwriteTitle'), [t('lmc.memory.overwriteBody', { count: overwriteRecordIds.length }), ...(followers ? [t('lmc.memory.importFollowers', { count: followers })] : [])].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.overwrite'), destructive: true })) return;
+        if (overwriteRecordIds.length && !await Modal.confirm(t('lmc.memory.overwriteTitle'), [t('lmc.memory.overwriteBody', { count: overwriteRecordIds.length }), ...(followers ? [t('lmc.memory.importCommitAtLeast', { count: writes }), t('lmc.memory.importFollowers', { count: followers })] : [])].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.overwrite'), destructive: true })) return;
         // The form may have moved on while the question was open.
         if (!sameBasis(preview.basis, latest.current)) return;
         const { basis: from, result } = preview;

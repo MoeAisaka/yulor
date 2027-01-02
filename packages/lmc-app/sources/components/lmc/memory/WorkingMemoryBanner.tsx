@@ -32,14 +32,18 @@ export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ spa
     const lines = draft ? draft.highlights.split('\n').map((line) => line.trim()).filter(Boolean) : [];
     const valid = Boolean(draft?.summary.trim()) && draft!.summary.trim().length <= SUMMARY_LIMIT && lines.length <= HIGHLIGHTS_LIMIT && lines.every((line) => line.length <= HIGHLIGHT_LIMIT);
     const started = React.useRef('');
-    // A press can still come from what was on screen a moment ago.
-    const allowed = React.useRef(false);
-    allowed.current = readable && space.writable;
+    const mayWrite = readable && space.writable;
+    // A press can still come from what was on screen a moment ago. It counts only for the very space it was shown for,
+    // with access unbroken since and the form still here: losing access, another space and unmounting each end a permit for good.
+    const permit = React.useMemo(() => (mayWrite ? { spaceId: space.id } : null), [mayWrite, space.id]);
+    const livePermit = React.useRef<typeof permit>(null);
+    React.useLayoutEffect(() => { livePermit.current = permit; return () => { livePermit.current = null; }; }, [permit]);
+    const allowed = () => permit !== null && livePermit.current === permit;
     const state: DraftState = busy ? 'saving' : draft && JSON.stringify(draft) !== started.current ? 'dirty' : 'clean';
     React.useEffect(() => { onState(state); }, [state, onState]);
     React.useEffect(() => () => onState('clean'), [onState]);
     const edit = () => {
-        if (!allowed.current) return;
+        if (!allowed()) return;
         clearError();
         setOpen(true);
         const next = { summary: snapshot?.summary ?? '', highlights: highlights.map(({ text }) => text).join('\n') };
@@ -49,7 +53,7 @@ export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ spa
     const change = (patch: Partial<NonNullable<typeof draft>>) => { if (!busy) setDraft((current) => (current ? { ...current, ...patch } : current)); };
     const cancel = async () => { if (await mayLeaveDraft(state)) setDraft(null); };
     const save = () => {
-        if (!allowed.current || !valid) return;
+        if (!allowed() || !valid) return;
         void run('save', () => updateWorkingMemory(space.id, { summary: draft!.summary.trim(), highlights: lines }), (next) => { setDraft(null); onChanged(next); });
     };
 

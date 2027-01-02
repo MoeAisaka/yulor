@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     api: {} as Record<string, ReturnType<typeof vi.fn>>, confirm: vi.fn(async () => true), copy: vi.fn(async () => true), toast: vi.fn(),
-    account: { loaded: true, accountId: 'a', isAdmin: true, isCoAdmin: false }, tab: undefined as string | undefined, setParams: vi.fn(), width: 1280,
+    account: { loaded: true, accountId: 'a', isAdmin: true, isCoAdmin: false }, tab: undefined as string | undefined, setParams: vi.fn(), width: 1280, counts: false,
     version: 0, listeners: new Set<() => void>(), prompt: vi.fn(async () => null as string | null), alert: vi.fn(), pick: vi.fn(), token: 'web-token',
 }));
 /** Reads the mocked surroundings again whenever `change` alters them. */
@@ -39,7 +39,7 @@ vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mo
 vi.mock('@/hooks/usePersonalizationMotion', () => ({ usePersonalizationMotion: () => 'off' }));
 vi.mock('@/sync/personalization', () => ({ motionDuration: () => 0 }));
 vi.mock('@/modal', () => ({ Modal: { confirm: mocks.confirm, alert: mocks.alert, prompt: mocks.prompt } }));
-vi.mock('@/text', () => ({ t: (key: string) => key.replace('lmc.memory.', ''), getDateLocale: () => 'en-US' }));
+vi.mock('@/text', () => ({ t: (key: string, params?: { count?: number }) => key.replace('lmc.memory.', '') + (mocks.counts && params?.count !== undefined ? `(${params.count})` : ''), getDateLocale: () => 'en-US' }));
 vi.mock('@/sync/serverConfig', () => ({ getServerUrl: () => '' }));
 vi.mock('@/sync/sync', () => ({ sync: { getCredentials: () => null } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => mocks.account }));
@@ -91,7 +91,7 @@ const render = async () => { act(() => root.render(React.createElement(MemoryPag
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
-    Object.assign(mocks, { account: { loaded: true, accountId: 'a', isAdmin: true, isCoAdmin: false }, tab: undefined, width: 1280 });
+    Object.assign(mocks, { account: { loaded: true, accountId: 'a', isAdmin: true, isCoAdmin: false }, tab: undefined, width: 1280, counts: false });
     mocks.api = {
         listMemorySpaces: vi.fn(async () => [{ id: 'personal:a', kind: 'personal', writable: true }, { id: 'shared-all', kind: 'company', writable: false }, { id: 'service:bot', kind: 'service', writable: false, explicit: true }]),
         getWorkingMemory: vi.fn(async () => []), searchMemories: vi.fn(async () => ({ searchMode: 'lexical_fallback', items: [item()] })), getMemoryById: vi.fn(async () => item()),
@@ -776,10 +776,54 @@ describe('a draft whose space closes', () => {
         await press('memory-new');
         type('memory-field-title', 'New'); type('memory-field-content', 'Body');
         await spacesAre([own, team(false)]);
-        expect($('memory-editor-save')).toBeNull();
+        for (const id of ['memory-editor-save', 'memory-field-title', 'memory-field-content']) expect($(id), id).toBeNull();
         await press('memory-editor-space-personal:a');
         await press('memory-editor-save');
         expect(mocks.api.addMemory.mock.calls[0][0]).toMatchObject({ title: 'New', spaceId: 'personal:a' });
+    });
+
+    it('keeps a new memory out of sight until it has a space again, and never sends it to the one taken away (P2-A1)', async () => {
+        await press('memory-new');
+        type('memory-field-title', 'New'); type('memory-field-content', 'Body');
+        const held = heldPress('memory-editor-save');
+        const fire = async () => { act(() => held()); await settle(); expect(mocks.api.addMemory).not.toHaveBeenCalled(); };
+        await spacesAre([own]);
+        expect($('memory-editor-closed')).not.toBeNull();
+        for (const id of ['memory-editor-save', 'memory-field-title', 'memory-field-content', 'memory-editor-space-dept:1']) expect($(id), id).toBeNull();
+        await fire();
+        await press('memory-editor-space-personal:a');
+        expect([value('memory-field-title'), value('memory-field-content')]).toEqual(['New', 'Body']);
+        // Writable again, but for another space than the one the press was for.
+        await fire();
+        await press('memory-editor-save');
+        expect(mocks.api.addMemory.mock.calls.map(([sent]: any) => [sent.title, sent.spaceId])).toEqual([['New', 'personal:a']]);
+    });
+
+    it('does not take up a press from before access was lost once it is back, nor one from a closed editor (P2-A1)', async () => {
+        await editMemory();
+        const before = heldPress('memory-editor-save');
+        await spacesAre(disabled());
+        await spacesAre([own, team(true)]);
+        act(() => before());
+        await settle();
+        const last = heldPress('memory-editor-save');
+        mocks.confirm.mockResolvedValue(true);
+        await press('memory-space-personal:a');
+        expect($('memory-editor')).toBeNull();
+        act(() => last());
+        await settle();
+        expect(mocks.api.updateMemory).not.toHaveBeenCalled();
+    });
+
+    it('sends no summary from a banner that is gone, even an untouched one (P2-A2)', async () => {
+        await press('memory-working-edit');
+        const held = heldPress('memory-working-save');
+        await press('memory-space-personal:a');
+        expect($('memory-working-save')).toBeNull();
+        act(() => held());
+        await settle();
+        expect(mocks.confirm).not.toHaveBeenCalled();
+        expect(mocks.api.updateWorkingMemory).not.toHaveBeenCalled();
     });
 
     it('asks before a hidden draft is given up (P2-A)', async () => {
@@ -813,6 +857,21 @@ describe('a remote record that follows another', () => {
         await press('memory-import-commit');
         expect((mocks.confirm.mock.calls.at(-1) as unknown[])[1]).toContain('importFollowers');
         expect(mocks.api.importFromNmem.mock.calls.at(-1)![0].overwriteRecordIds).toEqual(['a']);
+    });
+});
+
+describe('the question before a mixed import', () => {
+    it('names the least that comes in, next to what is replaced and what depends (P2-B)', async () => {
+        Object.assign(mocks, { tab: 'admin', counts: true });
+        mocks.api.importFromNmem.mockResolvedValueOnce({ dryRun: true, wouldInsert: 5, wouldUpdate: 2, inserted: 0, updated: 0, skipped: 2, previewToken: 'tok', conflicts: [{ recordId: 'a', reason: 'local_modified' }, { recordId: 'c', reason: 'parent_conflict' }] });
+        await render();
+        await press('memory-import-from-remote');
+        type('memory-import-url', 'https://old.test');
+        await press('memory-import-preview');
+        await press('memory-conflict-a');
+        mocks.confirm.mockResolvedValueOnce(false);
+        await press('memory-import-commit');
+        expect((mocks.confirm.mock.calls.at(-1) as unknown[])[1]).toBe('overwriteBody(1)\n\nimportCommitAtLeast(8)\n\nimportFollowers(1)');
     });
 });
 
@@ -866,6 +925,48 @@ describe('memories written in bulk', () => {
             });
         }
     }
+
+    /** An import that ends while the person is back in front of what they had open. */
+    const importWhile = async (reading: Promise<MemoryItem>) => {
+        await change({ tab: 'admin' });
+        const slow = later<unknown>();
+        mocks.api.importFromNmem.mockImplementation(async (input: any) => (input.dryRun ? { ...done, dryRun: true, wouldInsert: 1, inserted: 0 } : slow.promise));
+        await startImport();
+        await change({ tab: undefined });
+        const held = $('memory-edit') && heldPress('memory-edit');
+        mocks.api.getMemoryById.mockReturnValue(reading);
+        slow.resolve(done);
+        await settle();
+        return held;
+    };
+
+    it('are read again by an open memory, which takes no change until the new text is there (P2-C)', async () => {
+        mocks.api.getMemoryById.mockResolvedValue(item({ id: 'm0', spaceId: lab, content: 'Before' }));
+        await press('memory-type-fact');
+        await press('memory-card-m0');
+        expect($('memory-edit')!.hasAttribute('disabled')).toBe(false);
+        const fresh = later<MemoryItem>();
+        const held = await importWhile(fresh.promise);
+        expect(['memory-edit', 'memory-evolve'].map((id) => $(id)!.hasAttribute('disabled'))).toEqual([true, true]);
+        act(() => held!());
+        await settle();
+        expect($('memory-editor')).toBeNull();
+        fresh.resolve(item({ id: 'm0', spaceId: lab, content: 'After' }));
+        await settle();
+        expect($('memory-inspector')!.textContent).toContain('After');
+        await press('memory-edit');
+        expect(value('memory-field-content')).toBe('After');
+    });
+
+    it('leave an editor that is already open as it is (P2-C)', async () => {
+        mocks.api.getMemoryById.mockResolvedValue(item({ id: 'm0', spaceId: lab, content: 'Before' }));
+        await press('memory-type-fact');
+        await press('memory-card-m0');
+        await press('memory-edit');
+        type('memory-field-title', 'Mine');
+        await importWhile(Promise.resolve(item({ id: 'm0', spaceId: lab, content: 'After' })));
+        expect([value('memory-field-title'), value('memory-field-content')]).toEqual(['Mine', 'Before']);
+    });
 });
 
 describe('indexing under settings that changed', () => {

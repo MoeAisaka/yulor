@@ -85,7 +85,7 @@ const Meta = ({ label, value }: { label: string; value: string }) => (
 );
 
 /** One memory in full, with where it came from and what may be done with it. */
-export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId, initial, known, spaces, revision, active, onLost, onOpen, onEdit, onEvolve, onChanged, onPickLabel, onClose }: {
+export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId, initial, known, spaces, revision, dataVersion, active, onLost, onOpen, onEdit, onEvolve, onChanged, onPickLabel, onClose }: {
     id: string;
     spaceId: string;
     /** The list's copy, shown until the server's own arrives. */
@@ -95,6 +95,8 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
     spaces: readonly MemorySpace[];
     /** Changes after an edit, so the memory is read again. */
     revision: number;
+    /** Goes up after a bulk write, which may have changed this memory too. */
+    dataVersion: number;
     /** Off while another tab is in front; read again on the way back. */
     active: boolean;
     /** The server has closed this memory, so the list's copy has to go too. */
@@ -112,13 +114,21 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
     const [attempt, setAttempt] = React.useState(0);
     const { busy, error, run, clearError } = useAction();
     const onAccess = React.useContext(MemoryAccessContext);
+    // One reading of this memory. Its text is a base for changes only once the reading now due has arrived.
+    const reading = React.useMemo(() => ({ id, spaceId, revision, dataVersion, attempt, active }), [id, spaceId, revision, dataVersion, attempt, active]);
+    const [arrived, setArrived] = React.useState<typeof reading | null>(null);
+    const liveReading = React.useRef<typeof reading | null>(null);
+    React.useLayoutEffect(() => { liveReading.current = reading; return () => { liveReading.current = null; }; }, [reading]);
+    const current = arrived === reading;
+    /** Also turns away a press held from before the reading became due. */
+    const startFrom = (then: (item: MemoryItem) => void) => { if (item && current && liveReading.current === reading) then(item); };
     React.useEffect(() => {
         if (!active) return;
         const controller = new AbortController();
         // A refusal stands until the server says otherwise, so asking again never brings the old text back.
         setFailure((current) => (current?.id === id && isMemoryAccessLost(current.error) ? current : null));
         getMemoryById({ id, spaceId }, controller.signal).then(
-            (item) => { if (!controller.signal.aborted) { setLoaded(item); setFailure(null); } },
+            (item) => { if (!controller.signal.aborted) { setLoaded(item); setArrived(reading); setFailure(null); } },
             (reason) => {
                 if (controller.signal.aborted || isMemoryAborted(reason)) return;
                 setFailure({ id, error: reason });
@@ -126,7 +136,7 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
             },
         );
         return () => controller.abort();
-    }, [id, spaceId, revision, attempt, active, onLost, onAccess]);
+    }, [id, spaceId, active, reading, onLost, onAccess]);
     // A refused change may mean the memory itself is closed by now; reading it again tells.
     React.useEffect(() => { if (isMemoryAccessLost(error)) setAttempt((count) => count + 1); }, [error]);
     React.useEffect(clearError, [id, clearError]);
@@ -205,9 +215,9 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
                             <ErrorNotice error={error} />
                             {editable ? (
                                 <View testID="memory-actions" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm }}>
-                                    <MemoryButton testID="memory-edit" icon="create-outline" label={t('lmc.memory.edit')} onPress={() => onEdit(item)} disabled={busy !== null} />
+                                    <MemoryButton testID="memory-edit" icon="create-outline" label={t('lmc.memory.edit')} onPress={() => startFrom(onEdit)} disabled={busy !== null || !current} />
                                     {/* Only a memory in effect can be followed; the server keeps replaced ones as they are. */}
-                                    {item.lifecycleState === 'active' ? <MemoryButton testID="memory-evolve" icon="git-branch-outline" label={t('lmc.memory.evolve')} onPress={() => onEvolve(item)} disabled={busy !== null} /> : null}
+                                    {item.lifecycleState === 'active' ? <MemoryButton testID="memory-evolve" icon="git-branch-outline" label={t('lmc.memory.evolve')} onPress={() => startFrom(onEvolve)} disabled={busy !== null || !current} /> : null}
                                     {item.lifecycleState === 'active' ? <MemoryButton testID="memory-archive" icon="archive-outline" label={t('lmc.memory.archive')} onPress={() => void archive()} busy={busy === 'archive'} /> : null}
                                     {item.lifecycleState === 'archived' ? <MemoryButton testID="memory-restore" icon="arrow-undo-outline" label={t('lmc.memory.restore')} onPress={() => void run('restore', () => restoreArchivedMemory(item.id, item.spaceId), onChanged)} busy={busy === 'restore'} /> : null}
                                 </View>
