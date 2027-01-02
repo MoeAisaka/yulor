@@ -1,15 +1,17 @@
 import { publicIndexSource } from '../resourceHub/nativeStore';
-import { sanitizeMemory } from './sanitizer';
+import { authorMatcher, normalizeMemoryText, sanitizeMemory } from './sanitizer';
 
 type Resource = ReturnType<typeof publicIndexSource>['resources'][number];
+
+const internalHost = /\b(?:localhost|[a-z0-9_-]+\.(?:internal|intranet|corp|local|localdomain|lan|private))\b/i;
 
 export function resourceFields(r: Resource) {
     const labels = [...new Set([r.project, r.type, ...r.topics.slice(0, 4)])];
     const summary = [r.description, r.conclusion].filter(Boolean).join('\n');
     const sourceRef = 'resource:' + r.id;
-    const text = [r.name, summary, ...labels, sourceRef].join('\n').normalize('NFKC');
+    const text = normalizeMemoryText([r.name, summary, ...labels, sourceRef].join('\n'));
     if (sanitizeMemory(text).blocked || /(?:\w+:\/\/|www\.|\b(?:\d{1,3}\.){3}\d{1,3}\b)/i.test(text)
-        || r.authorNames.some(name => text.toLowerCase().includes(name.normalize('NFKC').toLowerCase()))) return null;
+        || internalHost.test(text) || authorMatcher(r.authorNames)(text)) return null;
     const content = [labels.join(' · '), Array.from(summary).slice(0, 480).join(''),
         '/resources?id=' + encodeURIComponent(r.id)].filter(Boolean).join('\n');
     if (sanitizeMemory(content).blocked) return null;

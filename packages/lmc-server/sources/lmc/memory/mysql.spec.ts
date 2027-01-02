@@ -24,7 +24,7 @@ import { provision, type Access } from './spaces';
 import { add } from './types';
 import { nativeResourceHubStore as hub } from '../resourceHub/nativeStore';
 import { mcpHttpCases } from './mcpHttp.mysql';
-import { getContextBundle } from './workingMemory';
+import { compileWorkingSnapshot, getContextBundle } from './workingMemory';
 
 // Opt in only on a fresh, migrated disposable MySQL schema. Never reset a populated instance.
 describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory', () => {
@@ -93,6 +93,38 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
     const request = (route: string, payload?: object, token = actor.id, method: 'POST' | 'GET' | 'PATCH' | 'DELETE' | 'PUT' = payload ? 'POST' : 'GET') =>
         app.inject({ method, url: root + route, payload, headers: token ? { authorization: 'Bearer ' + token } : {} });
     const note = { title: 'release', content: '发布流程检查', labels: ['quality'], eventStart: '2026-06-01' };
+
+    it.each(['x'.repeat(229) + '1767225600123', '120\n345\n6789'])(
+        'skips unsafe automatic excerpts without blocking HTTP or MCP context %#', async content => {
+            const spaceId = 'shared-all';
+            const unsafe = content.slice(0, 240).replace(/\s+/g, ' ');
+            const note = { title: 'excerpt', content, spaceId };
+            const row = await request('memories', note);
+            expect(row.statusCode).toBe(200);
+            const ids = [row.json().id];
+            try {
+                const bundle = await request('context-bundle', { spaceId });
+                expect(bundle.statusCode).toBe(200);
+                expect(bundle.json()).toMatchObject({ snapshots: [], items: [{ content }] });
+                expect(await db.lmcMemoryWorkingSnapshot.count({ where: { spaceId } })).toBe(0);
+                const key = (await request('mcp-tokens', { name: 'context' }, 'member1')).json();
+                const rpc = await request('mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',
+                    params: { name: 'read_context_bundle', arguments: { spaceId } } }, key.token);
+                expect(rpc.json().error).toBeUndefined();
+                expect(JSON.parse(rpc.json().result.content[0].text)).toMatchObject({ snapshots: [], items: [{ content }] });
+                const safe = await request('memories', { ...note, title: 'safe', content: 'Release checks' });
+                ids.push(safe.json().id);
+                const mixed = (await request('context-bundle', { spaceId })).json().snapshots[0];
+                expect(mixed.summary).toContain('Release checks');
+                expect(mixed.summary).not.toContain(unsafe);
+                expect(JSON.parse(mixed.highlightsJson)).toMatchObject([{ id: ids[1] }]);
+                const manual = await request('spaces/shared-all/working-memory', { summary: unsafe }, actor.id, 'PUT');
+                expect(manual.statusCode).toBe(422);
+                expect(manual.json().error).toBe('memory_privacy_blocked');
+            } finally {
+                for (const id of ids) await request('memories', { spaceId, id }, actor.id, 'DELETE');
+            }
+        });
 
     it('rejects unauthenticated, malformed and cross-account access, including guessed IDs', async () => {
         expect((await request('spaces', undefined, '')).statusCode).toBe(401);
@@ -596,6 +628,12 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         await state('archived');
         update({ archived: false });
         await state('active');
+        update({ description: ['wiki', 'corp', 'internal'].join('.') + ':8443' });
+        expect((await request('get', { id: original.id }, 'group')).statusCode).toBe(404);
+        await state('archived');
+        expect(await resync(true)).toMatchObject({ blocked: 1 });
+        update({ description: 'Public revision' });
+        await state('active');
         update({ description: 'sudo command' });
         await state('archived');
         expect(hub.findRawResourceById(id)?.description).toBe('sudo command');
@@ -639,7 +677,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         })).toBe(0));
     });
 
-    it('compiles private context, honors manual TTL and never mutates group or foreign spaces', async () => {
+    it('compiles private context, retains manual summaries beyond the system TTL and never mutates group or foreign spaces', async () => {
         const spaceId = personal + ':working';
         await request('spaces', { subspace: 'working' });
         const path = 'spaces/' + spaceId + '/working-memory';
@@ -654,9 +692,16 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect((await request('spaces/shared-all/working-memory', { summary: 'exec-conf' }, actor.id, 'PUT')).statusCode).toBe(422);
         expect((await request(path, { summary: 'new context', highlights: ['one'] }, actor.id, 'PUT')).statusCode).toBe(200);
         expect((await bundle()).snapshots[0].summary).toBe('new context');
-        await db.lmcMemoryWorkingSnapshot.update({ where: { spaceId }, data: { compiledAt: new Date(0) } });
-        expect((await bundle()).snapshots[0].compiledBy).toBe('system');
+        for (const compiledBy of ['agent', 'manual']) {
+            await db.lmcMemoryWorkingSnapshot.update({ where: { spaceId }, data: { compiledBy, compiledAt: new Date(0) } });
+            expect((await bundle()).snapshots[0]).toMatchObject({ compiledBy, summary: 'new context' });
+            expect(await compileWorkingSnapshot(await provision(actor), spaceId)).toMatchObject({ compiledBy, summary: 'new context' });
+        }
+        expect((await request(path, { summary: 'explicit revision' }, actor.id, 'PUT')).statusCode).toBe(200);
+        expect((await bundle()).snapshots[0].summary).toBe('explicit revision');
         await request('memories', { id: created.id, spaceId, patch: { content: 'changed context' } }, actor.id, 'PATCH');
+        expect((await bundle()).snapshots[0]).toMatchObject({ compiledBy: 'system', summary: expect.stringContaining('changed context') });
+        await db.lmcMemoryWorkingSnapshot.update({ where: { spaceId }, data: { compiledAt: new Date(0), summary: 'expired' } });
         expect((await bundle()).snapshots[0].summary).toContain('changed context');
         const current = await provision(actor);
         const times = [];
@@ -850,6 +895,61 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect((await request('config')).json().memoryBackend).toBe('external-nmem');
         vi.stubEnv('LMC_MEMORY_BACKEND', 'dual-shadow');
         expect((await request('search', { spaceId: personal })).json().items).toHaveLength(1);
+    });
+
+    it('extracts backdated imports and replays historical clocks with a guarded reset ticket', async () => {
+        const extract = async (body = {}) => {
+            const reply = await request('distill/extract', { limit: 50, ...body });
+            expect(reply.statusCode).toBe(200);
+            return reply.json();
+        };
+        const commit = (watermark: string, items: object[] = [], dryRun = false) =>
+            request('distill/commit', { watermark, items, dryRun });
+        const load = async (id: string, historical: boolean) => {
+            const updated_at = '2001-01-01T00:00:00Z';
+            const result = await request('import', { spaceId: personal, sourceSpaceId: 'default', memories: [
+                { id, title: id, content: 'Run every test before merge and deliver', updated_at,
+                    ...(historical ? { created_at: updated_at } : {}) },
+            ] });
+            expect(result.json()).toMatchObject({ inserted: 1 });
+        };
+        const where = { id: actor.id };
+        await db.account.update({ where, data: { firstName: 'test', lastName: 'live' } });
+        try {
+            const seed = await request('memories', { title: 'watermark', content: 'initial release' });
+            expect(seed.statusCode).toBe(200);
+            await vi.waitFor(async () => expect((await extract()).candidates).toContainEqual(
+                expect.objectContaining({ title: 'watermark' })));
+            expect((await commit((await extract()).watermark)).statusCode).toBe(200);
+            await load('backdated', false);
+            const recent = await vi.waitFor(async () => {
+                const batch = await extract();
+                expect(batch.candidates).toMatchObject([{ title: 'backdated' }]);
+                return batch;
+            });
+            const safe = { scope: 'company', title: 'Rules', content: 'Run every test before merge and deliver' };
+            expect((await commit(recent.watermark, [safe, { ...safe, content: 'By LIVE.' }])).json())
+                .toMatchObject({ created: 1, blocked: 1, reasons: [{ index: 1, reasons: ['personal_name'] }] });
+            expect((await extract()).candidates).toEqual([]);
+            await load('historical', true);
+            const before = await extract();
+            expect(before.candidates).toEqual([]);
+            const reset = await extract({ resetCursor: true, limit: 1 });
+            expect(reset.candidates).toMatchObject([{ title: 'historical' }]);
+            expect(reset.hasMore).toBe(true);
+            expect((await commit(reset.watermark, [], true)).json()).toMatchObject({ dryRun: true });
+            expect((await extract()).candidates).toEqual([]);
+            expect((await commit(reset.watermark)).statusCode).toBe(200);
+            expect((await commit(before.watermark)).statusCode).toBe(409);
+            expect((await commit(reset.watermark)).statusCode).toBe(409);
+            const next = await extract();
+            expect(next.candidates).not.toContainEqual(expect.objectContaining({ title: 'historical' }));
+            expect(next.candidates).toContainEqual(expect.objectContaining({ title: 'backdated' }));
+            expect((await commit(next.watermark)).statusCode).toBe(200);
+            expect((await extract()).candidates).toEqual([]);
+        } finally {
+            await db.account.update({ where, data: { firstName: null, lastName: null } });
+        }
     });
 
     mcpHttpCases(app);

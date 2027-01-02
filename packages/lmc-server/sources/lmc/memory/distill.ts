@@ -4,7 +4,7 @@ import { Prisma } from '@/generated/client';
 import { db } from '@/storage/db';
 import { changed } from './embeddings';
 import { lockPublicationSpace } from './publication';
-import { sanitizeMemory } from './sanitizer';
+import { authorMatcher, sanitizeMemory } from './sanitizer';
 import { guardCopy, unitData } from './store';
 import { denied, fields, memoryId, MemoryError, relation } from './types';
 
@@ -16,14 +16,16 @@ const item = fields.pick({ title: true, content: true, labels: true, unitType: t
     unitType: fields.shape.unitType.refine(type => type !== 'resource_index'),
     evolvesFromId: memoryId.optional(), evolvesRelation: relation.optional(),
 }).refine(row => (row.scope === 'dept') === !!row.topDeptId && (!row.evolvesRelation || !!row.evolvesFromId));
-export const extractInput = z.strictObject({ limit: z.number().int().min(1).max(50).default(16) });
+export const extractInput = z.strictObject({
+    limit: z.number().int().min(1).max(50).default(16), resetCursor: z.boolean().default(false),
+});
 export const commitInput = z.strictObject({
     watermark: memoryId, items: z.array(item).max(64), dryRun: z.boolean().default(false),
 });
 type Tx = Prisma.TransactionClient;
 const cursor = z.strictObject({ at: z.iso.datetime(), id: memoryId });
-const ticket = z.strictObject({
-    base: memoryId.nullable(), end: cursor.nullable(), digest: z.string().length(64), limit: extractInput.shape.limit,
+const ticket = extractInput.extend({
+    base: memoryId.nullable(), end: cursor.nullable(), digest: z.string().length(64),
 });
 
 async function latest(tx: Tx) {
@@ -37,20 +39,22 @@ async function latest(tx: Tx) {
 }
 
 type Source = {
-    id: string; updatedAt: Date; unitType: string; title: string; content: string | null;
+    id: string; cursorAt: Date; updatedAt: Date; unitType: string; title: string; content: string | null;
     topDeptId: string | null; topDeptName: string | null;
     username: string | null; firstName: string | null; lastName: string | null;
 };
 
 async function readPage(tx: Tx, actorId: string, limit: number, start: z.output<typeof cursor> | null, endAt?: z.output<typeof cursor> | null) {
-    const after = start ? Prisma.sql`AND (u.updatedAt > ${new Date(start.at)}
-        OR (u.updatedAt = ${new Date(start.at)} AND u.id > ${start.id}))` : Prisma.empty;
+    // Imports can carry an old upstream modification time. Use one ordering expression for both ticket bounds.
+    const clock = Prisma.sql`GREATEST(u.createdAt, u.updatedAt)`;
+    const after = start ? Prisma.sql`AND (${clock} > ${new Date(start.at)}
+        OR (${clock} = ${new Date(start.at)} AND u.id > ${start.id}))` : Prisma.empty;
     // A later page may arrive during synthesis. Revalidate exactly the issued window.
-    const through = endAt === undefined ? Prisma.empty : endAt ? Prisma.sql`AND (u.updatedAt < ${new Date(endAt.at)}
-        OR (u.updatedAt = ${new Date(endAt.at)} AND u.id <= ${endAt.id}))` : Prisma.sql`AND FALSE`;
+    const through = endAt === undefined ? Prisma.empty : endAt ? Prisma.sql`AND (${clock} < ${new Date(endAt.at)}
+        OR (${clock} = ${new Date(endAt.at)} AND u.id <= ${endAt.id}))` : Prisma.sql`AND FALSE`;
     // SQL selects only opted-in, owned personal data. Never clip a secret before checking it.
     const rows = await tx.$queryRaw<Source[]>`
-        SELECT u.id, u.updatedAt, u.unitType, u.title,
+        SELECT u.id, ${clock} AS cursorAt, u.updatedAt, u.unitType, u.title,
             IF(CHAR_LENGTH(u.content) <= 8192 AND NOT EXISTS (
                 SELECT 1 FROM LmcMemoryUnit restricted
                 WHERE restricted.spaceId = 'exec-conf' AND restricted.content = u.content
@@ -65,39 +69,30 @@ async function readPage(tx: Tx, actorId: string, limit: number, start: z.output<
           AND s.id <> 'exec-conf' AND s.distillEnabled = 1 AND s.archivedAt IS NULL
           AND b.offboardedAt IS NULL AND (u.authorAccountId IS NULL OR u.authorAccountId = a.id)
           AND u.lifecycleState = 'active' AND u.unitType <> 'resource_index' AND u.sourceKind <> 'resource_hub'
-          AND u.updatedAt < UTC_TIMESTAMP(3) ${after} ${through}
-        ORDER BY u.updatedAt, u.id LIMIT ${limit + 1}
+          AND ${clock} < UTC_TIMESTAMP(3) ${after} ${through}
+        ORDER BY cursorAt, u.id LIMIT ${limit + 1}
         ${endAt ? Prisma.sql`FOR SHARE OF s, u, a` : Prisma.empty}`;
     const page = rows.slice(0, limit);
     const tail = page.at(-1);
-    const end = tail ? { at: tail.updatedAt.toISOString(), id: tail.id } : start;
+    const end = tail ? { at: tail.cursorAt.toISOString(), id: tail.id } : start;
     const digest = createHash('sha256').update(JSON.stringify([actorId, page])).digest('hex');
-    const names = new Set<string>();
-    const candidates = page.flatMap(({ title, content, unitType, username, firstName, lastName, topDeptId, topDeptName }) => {
-        for (const name of [username, firstName, lastName]) if (name?.trim()) names.add(name.trim().normalize('NFKC').toLowerCase());
+    const containsName = authorMatcher(page.flatMap(row => [row.username, row.firstName, row.lastName]));
+    const candidates = page.flatMap(({ title, content, unitType, topDeptId, topDeptName }) => {
         if (!content || sanitizeMemory([title, content, unitType, topDeptName, topDeptId].join('\n')).blocked) return [];
         if (!dept.safeParse(topDeptId).success) topDeptId = null;
         return [{ title, content, unitType, topDeptId, topDeptName: topDeptId ? topDeptName : null,
             targetSpaceId: topDeptId ? 'dept:' + topDeptId : 'shared-all' }];
     });
-    const containsName = (text: string) => {
-        const normalized = text.normalize('NFKC').toLowerCase();
-        return [...names].some(name => {
-            if (!normalized.includes(name)) return false;
-            // Short account slugs must not suppress unrelated words throughout a batch.
-            if (!/^[a-z0-9_-]+$/.test(name)) return true;
-            return normalized.split(/[^a-z0-9_-]+/).includes(name);
-        });
-    };
     const safe = candidates.filter(row => !containsName([row.title, row.content, row.topDeptName].join('\n')));
     const departments = new Set(safe.flatMap(row => row.topDeptId ? [row.topDeptId] : []));
     return { digest, end, departments, containsName, candidates: safe, blocked: page.length - safe.length, hasMore: rows.length > limit };
 }
 
-export async function extract(actorId: string, { limit }: z.output<typeof extractInput>) {
+export async function extract(actorId: string, { limit, resetCursor }: z.output<typeof extractInput>) {
     return db.$transaction(async tx => {
         const { base, start } = await latest(tx);
-        const { digest, end, candidates, departments, blocked, hasMore, containsName } = await readPage(tx, actorId, limit, start);
+        const { digest, end, candidates, departments, blocked, hasMore, containsName } =
+            await readPage(tx, actorId, limit, resetCursor ? null : start);
         const existing = [];
         for (const spaceId of ['shared-all', ...Array.from(departments, id => 'dept:' + id)]) {
             const rows = await tx.lmcMemoryUnit.findMany({
@@ -107,7 +102,7 @@ export async function extract(actorId: string, { limit }: z.output<typeof extrac
             existing.push({ spaceId, titles: rows.filter(row => !sanitizeMemory(row.title).blocked && !containsName(row.title)) });
         }
         const run = await tx.lmcMemoryDistillRun.create({ data: { jobKind, status: 'extracted',
-            watermarkJson: JSON.stringify({ base, end, digest, limit }),
+            watermarkJson: JSON.stringify({ base, end, digest, limit, resetCursor }),
             statsJson: JSON.stringify({ candidates: candidates.length, blocked, hasMore }) } });
         return { watermark: run.id, candidates, blocked, hasMore, existing };
     });
@@ -134,7 +129,7 @@ export async function commit(actorId: string, input: z.output<typeof commitInput
             const expected = ticket.parse(JSON.parse(run.watermarkJson!));
             const { base, start, finished } = await latest(tx);
             if (base !== expected.base) stale();
-            const page = await readPage(tx, actorId, expected.limit, start, expected.end);
+            const page = await readPage(tx, actorId, expected.limit, expected.resetCursor ? null : start, expected.end);
             if (page.digest !== expected.digest) stale();
             if (input.items.length && !page.candidates.length) denied();
             const departments = new Set(input.items.flatMap(row => row.topDeptId ? [row.topDeptId] : []));

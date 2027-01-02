@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { resourceFields } from './resourceProjection';
 import { grants, type Actor } from './rbac';
 import { readable, writable, type Access } from './spaces';
 import { sanitizeMemory, checkSharedWrite } from './sanitizer';
@@ -114,6 +115,31 @@ describe('shared privacy gate', () => {
         for (const id of ['shared-all', 'dept:42']) expect(() => checkSharedWrite(id, 'ok', [value])).toThrow();
         expect(() => checkSharedWrite('personal:member1', value)).not.toThrow();
     });
+    it('distinguishes mixed hex, decimals and zero-padded IDs from phone numbers', () => {
+        for (const text of ['commit 9f13812345678ab0c1', '0.05712345678', 'ratio 12.13800138000', '000012345678']) {
+            expect(sanitizeMemory(text).blocked, text).toBe(false);
+            expect(sanitizeMemory(text + ' tel13800138000').reasons).toContain('phone');
+        }
+        expect(sanitizeMemory('9f13812345678ab0c1 02112345678').reasons).toContain('phone');
+        expect(sanitizeMemory('0.1 / 057188886666').reasons).toContain('phone');
+        expect(sanitizeMemory('2'.repeat(17) + 'X').reasons).toContain('personal_id');
+    });
+
+    it('filters author identifiers by word and refuses internal host references in resource fields', () => {
+        const resource = { id: 'release', name: 'Deliver reliably', type: 'Report', project: 'General',
+            description: 'Run every test before merge', conclusion: '', topics: [], authorNames: ['test', 'iv', 'live'] };
+        expect(resourceFields(resource)).toMatchObject({ title: resource.name });
+        expect(resourceFields({ ...resource, description: 'IV test' })).not.toBeNull();
+        expect(resourceFields({ ...resource, description: 'LIVE: review' })).toBeNull();
+        expect(resourceFields({ ...resource, authorNames: ['test-author'], description: 'by Test-Author' })).toBeNull();
+        expect(resourceFields({ ...resource, authorNames: ['测试组'], description: '由测试组确认' })).toBeNull();
+        for (const suffix of ['internal', 'local', 'lan', 'corp', 'intranet']) {
+            const host = ['wiki', 'corp', suffix].join('.');
+            expect(resourceFields({ ...resource, description: host + ':8443' })).toBeNull();
+            expect(resourceFields({ ...resource, topics: [host.toUpperCase()] })).toBeNull();
+        }
+    });
+
     it('rejects local roots, split keys and international phones without treating dates as phones', () => {
         for (const root of ['etc', 'opt', 'var', 'srv', 'mnt', 'data']) {
             expect(sanitizeMemory('/' + root + '/file').reasons).toContain('local_path');
