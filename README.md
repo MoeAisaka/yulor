@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.250` · `Agent 1.2.386`** — The desktop sidebar now fits in one card and collapses without repeatedly reflowing the chat. Long file names shorten to keep the tab’s close button visible.
+> **`v2.10.252` · `Agent 1.2.386`** — The main pane glides in sync with the sidebar. Status and controls sit below the poster badge, and the flip button stays in place as the card turns.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

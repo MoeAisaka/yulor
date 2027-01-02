@@ -4,6 +4,10 @@ import { resolve } from 'node:path';
 import { settingsDefaults } from '@/sync/settings';
 import { localSettingsDefaults } from '@/sync/localSettings';
 import { SIDEBAR_MOTION_CSS } from '@/utils/sidebarMotion.web';
+import { resolveDesktopSidebarWidth } from './lmc/sidebarMetrics';
+
+/** As in desktopShell.ts, which needs the native modules; desktopShell.test.ts holds 48 to the rest. */
+const DESKTOP_SIDEBAR_INSET = 8, DESKTOP_SIDEBAR_RADIUS = 20, DESKTOP_RAIL_CARD_WIDTH = 48;
 
 const sourcesDir = resolve(__dirname, '..');
 
@@ -31,17 +35,26 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
     });
 
-    it('keeps every destination in the brand row, so the list below starts right after the search field', () => {
+    it('keeps every destination in the brand row, and only the brand row above the list', () => {
         const source = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
-        const brandRow = source.slice(source.indexOf('<View style={styles.brandRow}>'), source.indexOf('<SessionSearchRow'));
+        const header = source.slice(source.indexOf('<View style={styles.headerZone}>'), source.indexOf('testID="sidebar-list-zone"'));
+        const brandRow = header.slice(header.indexOf('<View style={styles.brandRow}>'), header.indexOf('styles.navRows'));
         const ids = [...brandRow.matchAll(/testID="([^"]+)"/g)].map((match) => match[1]);
         expect(ids).toEqual(['sidebar-inbox-button', 'sidebar-automation-button', 'sidebar-briefings-button', 'sidebar-resources-button', 'sidebar-toggle-button']);
         expect(brandRow).toMatch(/\{canViewBriefings \? \(\s*<BrandAction\s*testID="sidebar-briefings-button"/);
         expect(brandRow).toMatch(/\{resourceHub \? \(\s*<BrandAction\s*testID="sidebar-resources-button"/);
-        const rest = source.slice(source.indexOf('<SessionSearchRow'));
+        expect(header).not.toContain('SessionSearchRow');
         // The only rows left are the two the native app cannot reach from an account menu.
-        expect(rest).toMatch(/Platform\.OS !== 'web' \? \(\s*<View style=\{styles\.navRows\}>/);
-        expect([...rest.matchAll(/<SidebarNavRow testID="([^"]+)"/g)].map((match) => match[1])).toEqual(['sidebar-reflect-button', 'sidebar-wiki-button']);
+        expect(header).toMatch(/Platform\.OS !== 'web' \? \(\s*<View style=\{styles\.navRows\}>/);
+        expect([...header.matchAll(/<SidebarNavRow testID="([^"]+)"/g)].map((match) => match[1])).toEqual(['sidebar-reflect-button', 'sidebar-wiki-button']);
+    });
+
+    it('has new session and search between the list and the account, as the phone drawer does', () => {
+        const source = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
+        const order = ['testID="sidebar-list-zone"', '<PinnedMiniAppsShelf />', '<DingtalkLinkPrompt', 'testID="sidebar-action-zone"', '<SessionSearchRow query={query} onQueryChange={setQuery} focusRequest={searchRequests} />', 'testID="sidebar-account-zone"'].map((part) => source.indexOf(part));
+        expect(order).not.toContain(-1);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        expect(source.match(/<SessionSearchRow/g)).toHaveLength(1);
     });
 
     it('keeps one logo on one spot in both states, and never slides the rail', () => {
@@ -78,19 +91,60 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(new Set(moved)).toEqual(new Set(['opacity', 'transform', 'visibility', 'background-color', 'none!important']));
     });
 
-    it('fades what leaves before what comes, and narrows the card into the rail', () => {
+    it('fades what leaves before what comes, and slides the card into the rail without scaling it', () => {
         expect(SIDEBAR_MOTION_CSS).toMatch(/="collapsed"\] \[data-lmc-sidebar-content\]\{opacity:0;transition-duration:calc\([^}]*\* \.2\);transition-delay:0s\}/);
         expect(SIDEBAR_MOTION_CSS).toMatch(/\[data-lmc-rail-fade\]\{transition:opacity [^}]*\* \.7\) ease calc\([^}]*\* \.3\)\}/);
-        expect(SIDEBAR_MOTION_CSS).toContain('transform:scaleX(var(--lmc-rail-card-scale,.2))');
-        expect(SIDEBAR_MOTION_CSS).toContain('html[data-lmc-motion="gentle"] [data-lmc-sidebar-surface]{transform:none!important}');
+        expect(SIDEBAR_MOTION_CSS).not.toMatch(/scaleX|scale3d|transform-origin/);
+        const card = SIDEBAR_MOTION_CSS.split('\n').filter((line) => /\[data-lmc-sidebar-surface\]\{/.test(line));
+        expect([...card.join().matchAll(/transform:([^;}]+)/g)].map((match) => match[1])).toEqual(['translate3d(calc(var(--lmc-rail-card-width,100%) - 100%),0,0)', 'none!important']);
+    });
+
+    it('never pulls the card in behind its own left edge when the window is resized on the way', () => {
+        // The end of the slide comes from the card's own width, so a new width starts no new slide from where the old one was.
+        const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
+        expect(navigator).toContain("'--lmc-rail-card-width': `${DESKTOP_RAIL_CARD_WIDTH}px`");
+        expect(navigator.match(/'--lmc-[a-z-]+'/g)).toEqual(["'--lmc-rail-card-width'"]);
+        const [, offset] = SIDEBAR_MOTION_CSS.match(/="collapsed"\] \[data-lmc-sidebar-surface\]\{transform:translate3d\(calc\(([^;]*)\),0,0\)/)!;
+        const shift = (width: number) => { const [to, from] = offset.replace(/var\([^)]*\)/, `${DESKTOP_RAIL_CARD_WIDTH}px`).split(' - ').map((part) => part.endsWith('%') ? width * parseFloat(part) / 100 : parseFloat(part)); return to - from; };
+        for (const width of [1100, 910].map((page) => resolveDesktopSidebarWidth(page, 440) - DESKTOP_SIDEBAR_INSET * 2)) {
+            expect(width + shift(width)).toBe(DESKTOP_RAIL_CARD_WIDTH);
+            // Whatever part of the way is done when this becomes the width, the right corners are clear of the edge's window.
+            for (let done = 0; done <= 1; done += .05) expect(width + shift(width) * done - DESKTOP_SIDEBAR_RADIUS).toBeGreaterThan(DESKTOP_SIDEBAR_RADIUS);
+        }
+    });
+
+    it('swaps the two cards whole: where they lie over each other, or between the words and the icons when motion is gentle', () => {
+        const rule = (selector: string) => SIDEBAR_MOTION_CSS.split('\n').find((line) => line.startsWith(`${selector}{`));
+        // On the very tick that hides the open card, so their shadows never add up.
+        expect(rule('[data-lmc-rail-card]')).toBe('[data-lmc-rail-card]{transition:visibility 0s linear var(--lmc-sidebar-duration,275ms)}');
+        expect(rule('[data-lmc-sidebar-panel="collapsed"]')).toBe('[data-lmc-sidebar-panel="collapsed"]{visibility:hidden;transition-delay:var(--lmc-sidebar-duration,275ms)}');
+        expect(rule('[data-lmc-nav-rail="closed"] [data-lmc-rail-card]')).toBe('[data-lmc-nav-rail="closed"] [data-lmc-rail-card]{visibility:hidden;transition-delay:0s}');
+        const gentle = 'html[data-lmc-motion="gentle"] ';
+        expect(rule(`${gentle}[data-lmc-sidebar-surface]`)).toBe(`${gentle}[data-lmc-sidebar-surface]{transform:none!important}`);
+        // One clock for both, in both directions, and neither card is ever seen through.
+        expect(rule(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card])`)).toBe(`${gentle}:is([data-lmc-sidebar-face],[data-lmc-rail-card]){transition:visibility 0s linear calc(var(--lmc-sidebar-duration,275ms) * .3)}`);
+        expect(rule(`${gentle}[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-face]`)).toBe(`${gentle}[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-face]{visibility:hidden}`);
+        for (const line of SIDEBAR_MOTION_CSS.split('\n').filter((text) => /data-lmc-(sidebar-face|sidebar-surface|rail-card)\b/.test(text))) expect(line).not.toContain('opacity');
+        // The one clock follows the person's setting; only full motion takes longer than what moves in place.
+        expect(rule(':root')).toBe(':root{--lmc-sidebar-duration:calc(var(--lmc-motion-duration,220ms) * 1.25)}');
+        expect(rule('html:is([data-lmc-motion="gentle"],[data-lmc-motion="off"])')).toContain('{--lmc-sidebar-duration:var(--lmc-motion-duration,140ms)}');
+        // Off is 0ms on it; the system's reduced motion takes the delays away as well.
+        for (const line of SIDEBAR_MOTION_CSS.split('\n').filter((text) => /^\[data-lmc-(sidebar-surface|rail-card)/.test(text))) expect(line).toContain('--lmc-sidebar-duration');
+        expect(SIDEBAR_MOTION_CSS).toMatch(/prefers-reduced-motion:reduce\)\{[^}]*transition-duration:0ms!important\}[^}]*\[data-lmc-sidebar-panel\] \*[^}]*\[data-lmc-nav-rail\] \*\{transition-delay:0s!important\}/);
+    });
+
+    it('opens the search field by sliding it, so its round ends keep their shape', () => {
+        const source = readFileSync(resolve(sourcesDir, 'components/lmc/DeviceEngineSessionList.tsx'), 'utf8');
+        expect(source).not.toContain('scaleX');
+        expect(source).toContain("transform: presence.shown || motion !== 'full' ? 'none' : 'translate3d(16px, 0, 0)'");
     });
 
     it('is one card with zones in it, and the rail wears the same card', () => {
-        const sidebar = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
+        const sidebar = readFileSync(resolve(sourcesDir, 'components/lmc/SidebarCardFace.tsx'), 'utf8');
+        expect(readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8').match(/<SidebarCardFace \/>/g)).toHaveLength(1);
         const shelf = readFileSync(resolve(sourcesDir, 'components/lmc/PinnedMiniAppsShelf.tsx'), 'utf8');
         const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
         for (const source of [sidebar, rail]) {
-            expect(source.match(/lmcSurface: 'panel'/g)).toHaveLength(1);
             expect(source.match(/lmcSurfaceBorder\(theme\)/g)).toHaveLength(1);
             expect(source.match(/lmcElevation\(theme, 2\)/g)).toHaveLength(1);
             expect(source).toContain('borderRadius: DESKTOP_SIDEBAR_RADIUS');

@@ -6,12 +6,12 @@ export function resolveDesktopSidebarWidth(windowWidth: number, preferredWidth: 
 }
 
 /**
- * What the sidebar's top card actually measures.
+ * What the sidebar's header, from the card's top edge to the line under it, actually measures.
  *
  * The session pane puts its status card on the same line, and "the same height"
  * has to mean the height that card really has — it is content-derived, so any
- * number written down here would drift the first time the search row or the
- * brand row changes. The sidebar reports it; whoever wants to line up with it
+ * number written down here would drift the first time the brand row
+ * changes. The sidebar reports it; whoever wants to line up with it
  * reads it.
  */
 export const useSidebarMetrics = create<{

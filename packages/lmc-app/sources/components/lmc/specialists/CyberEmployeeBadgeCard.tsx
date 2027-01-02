@@ -16,7 +16,7 @@ import { badgeCode, badgeLook, barcodePath, staffNumber } from '@/utils/lmc/cybe
 import { isWeb, print, useBriefingImage } from '../briefings/loungeTheme';
 import { MissionButton } from '../missionUi';
 import { YulorLogo } from '../YulorLogo';
-import { CyberBadgePoster, posterBadgeWidth } from './CyberBadgePoster';
+import { CyberBadgePoster, posterBadgeWidth, posterDockWidth } from './CyberBadgePoster';
 import type { BadgeTone, CyberBadge } from './cyberBadgeModel';
 
 const RADIUS = 22;
@@ -235,13 +235,14 @@ export const CyberEmployeeBadgeDialog = React.memo(function CyberEmployeeBadgeDi
     // A poster that cannot be shown leaves the classic print, never an empty card.
     if (badge.flipPortrait || poster.state === 'loading' || poster.state === 'ready') {
         const posterWidth = posterBadgeWidth(cardWidth, maxModalHeight);
+        const dockWidth = posterDockWidth(posterWidth, width);
         return (
             <View
                 testID="cyber-badge-dialog"
                 {...(isWeb ? { role: 'dialog', 'aria-label': t('lmc.staffBadge.title'), dataSet: { lmcDialog: 'true' } } : {})}
-                style={{ width: posterWidth, alignItems: 'center' }}
+                style={{ width: Math.max(posterWidth, dockWidth), alignItems: 'center' }}
             >
-                <CyberBadgePoster badge={badge} src={poster.src} fallback={badge.flipPortrait && poster.state !== 'loading' ? <DrawnPortrait id={badge.id} size={posterWidth} /> : undefined} width={posterWidth} palette={palette} action={action} onClose={onClose} />
+                <CyberBadgePoster badge={badge} src={poster.src} fallback={badge.flipPortrait && poster.state !== 'loading' ? <DrawnPortrait id={badge.id} size={posterWidth} /> : undefined} width={posterWidth} dockWidth={dockWidth} palette={palette} action={action} onClose={onClose} />
             </View>
         );
     }

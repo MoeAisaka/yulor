@@ -19,7 +19,7 @@ import { isBriefingsPath, isResourcesPath } from '@/utils/lmc/briefingsViewModel
 import { useBriefings } from './lmc/briefings/briefingsStore';
 import { openNotificationInbox } from './lmc/NotificationInboxDialog';
 import { SidebarNavRow } from './lmc/SidebarNavRow';
-import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_LOGO_TOP, DESKTOP_SIDEBAR_INSET, DESKTOP_SIDEBAR_RADIUS, desktopShellTop, useDesktopShell, useSidebarCollapse } from './lmc/desktopShell';
+import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_LOGO_TOP, DESKTOP_SIDEBAR_INSET, desktopShellTop, useDesktopShell, useSidebarCollapse } from './lmc/desktopShell';
 import { openReflectDialog } from './lmc/ReflectDialog';
 import { openWiki } from './lmc/wiki/WikiDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -32,7 +32,7 @@ import { useRealtimeStatus } from '@/sync/storage';
 import { DeviceEngineSessionList, SessionSearchRow } from './lmc/DeviceEngineSessionList';
 import { AccountSettingsRow } from './lmc/AccountSettingsRow';
 import { DingtalkLinkPrompt } from './lmc/dingtalk/DingtalkLinkPrompt';
-import { lmcElevation, lmcSurfaceBorder } from './lmc/elevation';
+import { SidebarCardFace } from './lmc/SidebarCardFace';
 import { useSidebarMetrics } from './lmc/sidebarMetrics';
 import { PinnedMiniAppsShelf } from './lmc/PinnedMiniAppsShelf';
 import { touchTarget, uiHeight, uiRadius, uiTones } from './ui/tokens';
@@ -40,7 +40,7 @@ import { touchTarget, uiHeight, uiRadius, uiTones } from './ui/tokens';
 const CONTAINER_PADDING = DESKTOP_SIDEBAR_INSET;
 const CARD_BORDER = 1;
 const CARD_PADDING_TOP = 6;
-const CARD_PADDING_BOTTOM = 8;
+const CARD_PADDING_BOTTOM = 6;
 const CARD_PADDING_LEFT = 8;
 const CARD_PADDING_RIGHT = 6;
 const BRAND_ROW_HEIGHT = 40;
@@ -65,14 +65,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         overflow: 'visible',
     },
     // The card's face is a layer of its own, so it can narrow into the rail while what is on it only fades.
-    surface: {
-        position: 'absolute',
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
-        borderRadius: DESKTOP_SIDEBAR_RADIUS,
-    },
     content: {
         flex: 1,
         minHeight: 0,
@@ -130,6 +122,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 6,
         paddingTop: 4,
     },
+    // The row brings 4px of its own below it.
+    actionZone: { paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4, overflow: 'visible' },
     accountZone: {
         borderTopWidth: StyleSheet.hairlineWidth,
         // The row's own 12px corner follows the card's: 20 - 1 - 7 = 12.
@@ -206,12 +200,7 @@ export const SidebarView = React.memo(() => {
     return (
         <View style={[styles.container, { paddingTop: topInset + DESKTOP_LOGO_TOP - (BRAND_ROW_HEIGHT - DESKTOP_LOGO_SIZE) / 2 - CARD_PADDING_TOP - CARD_BORDER }]}>
             <View style={styles.card} testID="sidebar-panel">
-            <View
-                pointerEvents="none"
-                testID="sidebar-surface"
-                {...(Platform.OS === 'web' ? { dataSet: { lmcSurface: 'panel', lmcSidebarSurface: 'true' } } : {})}
-                style={[styles.surface, { backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 2)]}
-            />
+            <SidebarCardFace />
             <View style={styles.content} {...(Platform.OS === 'web' ? { dataSet: { lmcSidebarContent: 'true' } } : {})}>
             <View style={styles.headerZone}>
                 {/* The chat's status card lines up with this part, whatever the rows below add. */}
@@ -281,7 +270,6 @@ export const SidebarView = React.memo(() => {
                             </Pressable>
                         </View>
                     </View>
-                    <SessionSearchRow query={query} onQueryChange={setQuery} focusRequest={searchRequests} />
                 </View>
                 {/* The account menu holds these two on the web; the native app has no such menu. */}
                 {Platform.OS !== 'web' ? (
@@ -302,6 +290,10 @@ export const SidebarView = React.memo(() => {
 
             <PinnedMiniAppsShelf />
             <DingtalkLinkPrompt inset={6} />
+            {/* New session and search stand right above the account, as in the phone's drawer. */}
+            <View testID="sidebar-action-zone" style={styles.actionZone}>
+                <SessionSearchRow query={query} onQueryChange={setQuery} focusRequest={searchRequests} />
+            </View>
             <View {...(Platform.OS === 'web' ? {dataSet: {lmcTourAnchor: 'account-settings'}} : {})} ref={accountZoneRef} testID="sidebar-account-zone" style={[styles.accountZone, { borderTopColor: theme.colors.divider }]}>
                 <AccountSettingsRow menuCardRef={accountZoneRef} />
             </View>

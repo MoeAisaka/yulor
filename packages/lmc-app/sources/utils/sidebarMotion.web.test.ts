@@ -31,13 +31,13 @@ beforeEach(() => {
         return animation as any;
     };
 });
-afterEach(() => { animations.length = 0; delete document.documentElement.dataset.lmcMotion; vi.unstubAllGlobals(); });
+afterEach(() => { window.dispatchEvent(new Event('resize')); animations.length = 0; delete document.documentElement.dataset.lmcMotion; vi.unstubAllGlobals(); });
 
 const collapse = () => { at = COLLAPSED; };
 const starts = () => Object.fromEntries(animations.map(({ id, frames }) => [id, parseFloat(frames[0].transform.slice('translate3d('.length))]));
 
 describe('the page beside the sidebar', () => {
-    it('glides from where it stood with translate3d alone: a title by its start, the chat as one by its middle', () => {
+    it('glides from exactly where it stood with translate3d alone: a title by its start, the chat as one by its middle', () => {
         runSidebarTransition(collapse);
         expect(animations).toEqual([]);
         playSidebarShift();
@@ -45,33 +45,179 @@ describe('the page beside the sidebar', () => {
         for (const { frames } of animations) expect(frames.flatMap(Object.keys)).toEqual(['transform', 'transform']);
     });
 
-    it('takes its place at once on either side of a split page, prompt navigation and all', () => {
-        document.getElementById('pane')!.insertAdjacentHTML('beforeend', '<div id="split"><div id="second"><div data-lmc-pane-anchor="dock" id="transcript2"></div><div data-lmc-pane-anchor="center" id="dock2"><div id="composer2"></div></div></div></div>');
-        // 1920px: the divider goes from 1140 to 992, and both composers have plenty of room beside them.
-        const split = (left: number, divider: number, right = 1920): typeof at => ({
-            pane: [left, right], ...Object.fromEntries(['chat', 'transcript', 'dock', 'wrap', 'gutter'].map((id) => [id, [left, divider]])), composer: [left + 90, divider - 90],
-            ...Object.fromEntries(['split', 'second', 'transcript2', 'dock2'].map((id) => [id, [divider, right]])), composer2: [divider + 90, right - 90],
-        });
-        at = split(360, 1140);
-        runSidebarTransition(() => { at = split(64, 992); });
+    it('starts where it was on the way back as well, though that is where the open sidebar will be', () => {
+        at = COLLAPSED;
+        runSidebarTransition(() => { at = OPEN; });
         playSidebarShift();
-        runSidebarTransition(() => { at = split(360, 1140); });
+        expect(starts()).toEqual({ title: -236, dock: -118, transcript: -118 });
+        // A column as wide as its pane, too: what reaches past the pane goes behind the sidebar or past the window's edge.
+        animations.length = 0;
+        at = { ...full(64, 1100), composer: [80, 1084] };
+        runSidebarTransition(() => { at = { ...full(300, 1100), composer: [316, 1084] }; });
         playSidebarShift();
-        expect(animations).toEqual([]);
-        // A window floating over the page is not a split.
-        document.getElementById('split')!.style.position = 'absolute';
-        at = { ...OPEN, split: [1440, 1900] };
-        runSidebarTransition(() => { at = { ...COLLAPSED, split: [1440, 1900] }; });
-        playSidebarShift();
-        expect(starts().dock).toBe(118);
+        expect(starts()).toEqual({ dock: -118, transcript: -118 });
     });
 
-    it('never starts a composer outside its own pane', () => {
-        // The composer fills its pane but for 16px.
-        at = { ...full(360, 900), composer: [376, 884] };
-        runSidebarTransition(() => { at = { ...full(64, 752), composer: [80, 736] }; });
+    it('brings an empty chat along with its composer', () => {
+        document.getElementById('transcript')!.insertAdjacentHTML('afterend', '<div id="placeholder" data-lmc-pane-anchor="dock"></div>');
+        at = { ...OPEN, placeholder: [300, 1440] };
+        runSidebarTransition(() => { at = { ...COLLAPSED, placeholder: [64, 1440] }; });
         playSidebarShift();
-        expect(starts()).toEqual({ dock: 16, transcript: 16 });
+        expect(starts()).toMatchObject({ dock: 118, placeholder: 118 });
+    });
+
+    it('sets off and lands together with the card: held first on a collapse, at once on the way back', () => {
+        const panel = document.querySelector('[data-lmc-sidebar-panel]')!;
+        runSidebarTransition(() => { collapse(); panel.setAttribute('data-lmc-sidebar-panel', 'collapsed'); });
+        playSidebarShift();
+        // The same numbers the style sheet gives the card: 15% and 85% of 220ms * 1.25.
+        for (const { options } of animations) expect(options).toEqual({ delay: 275 * .15, duration: 275 * .85, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' });
+        expect(document.getElementById('lmc-sidebar-motion')!.textContent).toMatch(/="collapsed"\] \[data-lmc-sidebar-surface\]\{[^}]*transition-duration:calc\(var\(--lmc-sidebar-duration,275ms\) \* 0\.85\);transition-delay:calc\(var\(--lmc-sidebar-duration,275ms\) \* 0\.15\)\}/);
+        animations.length = 0;
+        runSidebarTransition(() => { at = OPEN; panel.setAttribute('data-lmc-sidebar-panel', 'open'); });
+        playSidebarShift();
+        for (const { options } of animations) expect(options).toEqual({ delay: 0, duration: 275, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'none' });
+        // Turned round half-way the browser shortens the card's slide, and the page takes just as long.
+        const card = document.createElement('div');
+        card.setAttribute('data-lmc-sidebar-surface', 'true');
+        card.getAnimations = () => [{ transitionProperty: 'transform', effect: { getTiming: () => ({ delay: 40, duration: 120 }) } }] as any;
+        panel.append(card);
+        animations.length = 0;
+        runSidebarTransition(collapse);
+        playSidebarShift();
+        for (const { options } of animations) expect(options).toMatchObject({ delay: 40, duration: 120, fill: 'backwards' });
+    });
+
+    it('shows what comes from the left past the boxes that end where the open sidebar will, and only on the way', () => {
+        const pane = document.getElementById('pane')!;
+        pane.style.overflowX = 'hidden';
+        const shell = document.querySelector<HTMLElement>('[data-lmc-sidebar-shell]')!;
+        shell.style.overflowX = 'hidden';
+        pane.insertAdjacentHTML('beforeend', '<div data-lmc-chat-header-plate="true" style="background-color:rgb(255,255,255)"></div>');
+        const plate = pane.lastElementChild as HTMLElement;
+        plate.getBoundingClientRect = () => ({ left: 300, right: 1440, width: 1140, height: 40 }) as DOMRect;
+        runSidebarTransition(collapse);
+        playSidebarShift();
+        expect(pane.hasAttribute('data-lmc-pane-unclipped')).toBe(false);
+        expect(plate.style.left).toBe('');
+        runSidebarTransition(() => { at = OPEN; });
+        playSidebarShift();
+        expect(pane.hasAttribute('data-lmc-pane-unclipped')).toBe(true);
+        expect(shell.hasAttribute('data-lmc-pane-unclipped')).toBe(false);
+        expect(plate.style.left).toBe('-236px');
+        window.dispatchEvent(new Event('resize'));
+        expect(pane.hasAttribute('data-lmc-pane-unclipped')).toBe(false);
+        expect(plate.style.left).toBe('');
+    });
+
+    describe('split in two', () => {
+        // 1920px: the line between the panes goes from 1140 to 992.
+        const split = (left: number, divider: number, right = 1920): typeof at => ({
+            pane: [left, right], row: [left, right], header: [left, divider], title: [left + 16, left + 200], tools: [divider - 200, divider - 10],
+            ...Object.fromEntries(['first', 'chat', 'transcript', 'dock', 'wrap', 'gutter'].map((id) => [id, [left, divider]])), composer: [left + 90, divider - 90], navigation: [divider - 40, divider - 8],
+            ...Object.fromEntries(['second', 'ground2', 'header2', 'transcript2', 'dock2'].map((id) => [id, [divider, right]])), composer2: [divider + 90, right - 90], navigation2: [right - 40, right - 8], close: [right - 42, right - 12], title2: [divider + 30, right - 50], plate: [left, divider], scrim: [left, divider],
+        });
+        beforeEach(() => {
+            document.getElementById('pane')!.innerHTML = `<div id="row">
+                <div id="first"><div id="chat"><div id="transcript" data-lmc-pane-anchor="dock"><div id="navigation" data-lmc-pane-pinned="true"></div></div><div id="dock" data-lmc-pane-anchor="center"><div id="composer"></div></div></div>
+                    <div id="header" style="position:fixed"><div id="plate" data-lmc-chat-header-plate="true"></div><div id="scrim" data-lmc-chat-backdrop="true" style="left:0px"></div><div id="title" data-lmc-pane-anchor="start"></div><div id="tools" data-lmc-pane-anchor="end"></div></div></div>
+                <div id="second"><div id="ground2" style="position:absolute"></div><div id="header2"><div id="title2"></div><div id="close" data-lmc-pane-anchor="end"></div></div><div id="transcript2"><div id="navigation2" data-lmc-pane-pinned="true"></div></div><div id="dock2" data-lmc-pane-anchor="center"><div id="composer2"></div></div></div></div>`;
+            at = split(360, 1140);
+        });
+
+        it('glides as one piece that keeps to the line between the panes, both ways', () => {
+            runSidebarTransition(() => { at = split(64, 992); });
+            playSidebarShift();
+            // Nothing that holds the fixed header moves; what is pinned to the window's edge stays there.
+            expect(starts()).toEqual({ chat: 148, second: 148, title: 296, tools: 148, navigation2: -148, close: -148, plate: 148, scrim: 148 });
+            // The plate under the header goes with the line between the panes and still covers what it leaves on its left.
+            const plates = ['plate', 'scrim'].map((id) => document.getElementById(id)!.style);
+            expect(plates.map((style) => style.left)).toEqual(['-148px', '-148px']);
+            window.dispatchEvent(new Event('resize'));
+            expect(plates.map((style) => style.left)).toEqual(['', '0px']);
+            animations.length = 0;
+            at = split(64, 992);
+            runSidebarTransition(() => { at = split(360, 1140); });
+            playSidebarShift();
+            // The pane at the window's edge stays there, for the pointer as well: only what is in it glides.
+            expect(starts()).toEqual({ chat: -148, ground2: -148, header2: -148, transcript2: -148, dock2: -148, title: -296, tools: -148, navigation2: 148, close: 148 });
+        });
+
+        it('knows where the line between the panes is when it is turned round while only the contents glide', () => {
+            vi.stubGlobal('DOMMatrixReadOnly', class { m41 = -60; });
+            at = split(64, 992);
+            runSidebarTransition(() => { at = split(360, 1140); });
+            playSidebarShift();
+            animations.length = 0;
+            // The line stands at 1080 now, and the pane's own box says 1140.
+            runSidebarTransition(() => { at = split(64, 992); });
+            playSidebarShift();
+            expect(starts()).toMatchObject({ chat: 88, second: 88, plate: 88 });
+        });
+
+        it('starts each column with the edge beside the other pane where it was, however much room its own pane gained', () => {
+            const wide = (left: number, divider: number, room: number) => ({ ...split(left, divider), composer: [left + 90, divider - room], composer2: [divider + room, 1830] }) as typeof at;
+            at = wide(360, 1140, 20);
+            runSidebarTransition(() => { at = wide(64, 992, 60); });
+            playSidebarShift();
+            // Left: 1120, then 932 + 148 + 40. Right: 1160, then 1052 + 148 - 40.
+            expect(starts()).toMatchObject({ chat: 148, second: 148, dock: 40, transcript: 40, navigation: -40, dock2: -40, navigation2: -148, close: -148 });
+            animations.length = 0;
+            runSidebarTransition(() => { at = wide(360, 1140, 20); });
+            playSidebarShift();
+            expect(starts()).toMatchObject({ chat: -148, dock: -40, transcript2: -148, dock2: -108 });
+        });
+
+        it('is no split when a window only floats over the page', () => {
+            document.getElementById('second')!.style.position = 'absolute';
+            runSidebarTransition(() => { at = { ...split(64, 992), composer: [392, 1112] }; });
+            playSidebarShift();
+            expect(starts()).toHaveProperty('dock');
+            expect(starts()).not.toHaveProperty('second');
+        });
+    });
+
+    describe('with nothing marked in it', () => {
+        const page = (left: number): typeof at => ({ pane: [left, 1440], ground: [left, 1440], body: [left, 1440], voice: [1380, 1424], heading: [left + 12, left + 100], text: [left + 12, left + 300], field: [left + 12, 1400], add: [1360, 1420] });
+        beforeEach(() => {
+            document.getElementById('pane')!.innerHTML = '<div id="ground" style="background-color:rgb(255,255,255)"><div id="voice" style="position:fixed"></div><div id="body"><h1 id="heading">Settings</h1><p id="text">Words</p><div id="field"></div><button id="add">Add</button></div></div>';
+            at = page(360);
+        });
+
+        it('glides as a whole by as much as most of it moved, and leaves its ground and what is fixed alone', () => {
+            runSidebarTransition(() => { at = page(64); });
+            playSidebarShift();
+            expect(starts()).toEqual({ body: 296 });
+            animations.length = 0;
+            at = page(64);
+            runSidebarTransition(() => { at = page(360); });
+            playSidebarShift();
+            expect(starts()).toEqual({ body: -296 });
+        });
+
+        it('carries its own colour on past its sides for as long as it is on its way', () => {
+            const body = document.getElementById('body')!;
+            body.innerHTML = `<div id="tall" style="background-color:rgb(246,246,247);overflow-x:auto">${body.innerHTML}</div>`;
+            at = { ...page(64), tall: [64, 1440] };
+            runSidebarTransition(() => { at = { ...page(360), tall: [360, 1440] }; });
+            playSidebarShift();
+            expect(document.getElementById('tall')!.style.boxShadow).toBe('-296px 0 0 0 rgb(246, 246, 247), 296px 0 0 0 rgb(246, 246, 247)');
+            window.dispatchEvent(new Event('resize'));
+            expect(document.getElementById('tall')!.style.boxShadow).toBe('');
+        });
+
+        it('goes one level down where a layer inside is fixed to the window', () => {
+            document.getElementById('body')!.append(document.getElementById('voice')!);
+            runSidebarTransition(() => { at = page(64); });
+            playSidebarShift();
+            expect(starts()).toEqual({ heading: 296, text: 296, field: 296, add: 296 });
+        });
+
+        it('stays when nothing in it moved', () => {
+            runSidebarTransition(() => {});
+            playSidebarShift();
+            expect(animations).toEqual([]);
+        });
     });
 
     it('holds what is pinned to the edge of the pane still, by moving it exactly the other way', () => {
@@ -115,15 +261,21 @@ describe('the page beside the sidebar', () => {
         observed[0].callback();
         expect(calls(played)).toEqual([1, 1, 1]);
 
-        // A wider pane gets its prompt navigation a moment later, when the layer under it is already on its way.
+        // A wider pane gets its prompt navigation a moment later, when the layer under it is already on its way: it joins in.
         played = go();
+        (played[played.length - 1] as any).currentTime = 90;
         document.getElementById('transcript')!.append(document.createElement('p'));
         await Promise.resolve();
-        expect(calls(played)).toEqual([0, 0, 0]);
-        document.getElementById('transcript')!.insertAdjacentHTML('beforeend', '<div data-lmc-pane-pinned="true"></div>');
+        expect(animations).toHaveLength(3);
+        document.getElementById('transcript')!.insertAdjacentHTML('beforeend', '<div id="late" data-lmc-pane-pinned="true"></div>');
         await Promise.resolve();
-        expect(calls(played)).toEqual([1, 1, 1]);
+        expect(calls(played)).toEqual([0, 0, 0]);
+        expect(animations).toHaveLength(4);
+        expect(animations[3]).toMatchObject({ id: 'late', currentTime: 90, options: played[0].options });
+        expect(starts().late).toBe(-118);
         document.querySelector('[data-lmc-pane-pinned]')!.remove();
+        await Promise.resolve();
+        expect(calls(played)).toEqual([0, 0, 0]);
 
         played = go();
         document.documentElement.dataset.lmcMotion = 'off';
@@ -133,25 +285,7 @@ describe('the page beside the sidebar', () => {
         expect(calls(played)).toEqual([1, 1, 1]);
     });
 
-    it('measures what is seen of the column, not the clear boxes that hold it', () => {
-        // The chat keeps 6px for its scrollbar, which says nothing about how much room the composer has.
-        runSidebarTransition(() => { at = { ...COLLAPSED, gutter: [64, 1434] }; });
-        playSidebarShift();
-        expect(starts().dock).toBe(118);
-        animations.length = 0;
-        at = OPEN;
-        document.getElementById('gutter')!.style.backgroundColor = 'rgb(255, 0, 0)';
-        runSidebarTransition(() => { at = { ...COLLAPSED, gutter: [64, 1434] }; });
-        playSidebarShift();
-        expect(starts().dock).toBe(6);
-    });
-
-    it('stays put when it fills its pane, or carries a layer that is fixed to the window', () => {
-        runSidebarTransition(() => { at = { ...COLLAPSED, composer: [64, 1440] }; });
-        playSidebarShift();
-        expect(starts()).toEqual({ title: 236 });
-        animations.length = 0;
-        at = OPEN;
+    it('leaves a column where it is that carries a layer fixed to the window', () => {
         document.getElementById('composer')!.insertAdjacentHTML('beforebegin', '<div style="position:fixed"></div>');
         runSidebarTransition(collapse);
         playSidebarShift();
@@ -165,11 +299,27 @@ describe('the page beside the sidebar', () => {
         expect(starts().title).toBe(36);
     });
 
-    it('leaves a page that marks nothing where its layout puts it', () => {
-        document.querySelectorAll('[data-lmc-pane-anchor]').forEach((element) => element.removeAttribute('data-lmc-pane-anchor'));
-        runSidebarTransition(collapse);
-        playSidebarShift();
-        expect(animations).toEqual([]);
+    it('leaves nothing behind when someone else cancels it, and a cancelled glide does not touch the next one', () => {
+        const pane = document.getElementById('pane')!;
+        pane.style.overflowX = 'hidden';
+        pane.insertAdjacentHTML('beforeend', '<div id="plate" data-lmc-chat-header-plate="true"></div>');
+        const lent = () => [pane.hasAttribute('data-lmc-pane-unclipped'), document.getElementById('plate')!.style.left];
+        const back = () => {
+            at = { ...COLLAPSED, plate: [64, 1440] };
+            runSidebarTransition(() => { at = { ...OPEN, plate: [300, 1440] }; });
+            playSidebarShift();
+        };
+        back();
+        const first = [...animations] as any[];
+        expect(lent()).toEqual([true, '-236px']);
+        back();
+        // The browser tells of the cancelling only now, when the next glide is under way.
+        first.forEach((animation) => animation.oncancel());
+        expect(lent()).toEqual([true, '-236px']);
+        const second = (animations as any[]).slice(first.length);
+        second[0].oncancel();
+        expect(lent()).toEqual([false, '']);
+        expect(second.map(({ cancel }) => cancel.mock.calls.length)).toEqual(second.map(() => 1));
     });
 
     it('takes over from a glide that is still under way', () => {

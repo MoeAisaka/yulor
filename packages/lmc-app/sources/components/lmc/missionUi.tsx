@@ -12,7 +12,7 @@ import { lmcColors, touchTarget, uiFont, uiRadius, uiTones, type UiTone } from '
 
 export type MissionButtonKind = 'primary' | 'secondary' | 'danger' | 'cancel';
 
-export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph, disabled, busy, testID }: {
+export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph, disabled, busy, shrink, testID }: {
     label: string;
     onPress: () => void;
     kind?: MissionButtonKind;
@@ -21,6 +21,8 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph,
     glyph?: React.ReactNode;
     disabled?: boolean;
     busy?: boolean;
+    /** Gives way where its row is short of room: the label is cut with an ellipsis and stays whole for a screen reader. */
+    shrink?: boolean;
     testID?: string;
 }) {
     const { theme } = useUnistyles();
@@ -34,7 +36,7 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph,
             : kind === 'danger' ? danger.fg : theme.colors.text;
     const border = kind === 'secondary' ? colors.border : kind === 'danger' ? danger.border : fill;
     const blocked = Boolean(disabled || busy);
-    const text = <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: ink, ...Typography.default('semiBold') }}>{label}</Text>;
+    const text = <Text numberOfLines={1} style={{ ...uiFont.bodySm, color: ink, ...Typography.default('semiBold'), ...(shrink ? { flexShrink: 1, minWidth: 0 } : {}) }}>{label}</Text>;
     return (
         <Pressable
             testID={testID}
@@ -55,7 +57,8 @@ export function MissionButton({ label, onPress, kind = 'secondary', icon, glyph,
                 borderWidth: 1,
                 borderColor: border,
                 backgroundColor: fill,
-                flexShrink: 0,
+                flexShrink: shrink ? 1 : 0,
+                ...(shrink ? { minWidth: 0 } : {}),
                 opacity: blocked ? 0.45 : pressed ? 0.82 : 1,
             })}
         >
