@@ -134,6 +134,10 @@ export default function RootLayout() {
                 options={{ headerShown: false, headerTitle: '' }}
             />
             <Stack.Screen
+                name="memory"
+                options={{ headerShown: false, headerTitle: '' }}
+            />
+            <Stack.Screen
                 name="leaderboard"
                 options={{ headerShown: false, headerTitle: '' }}
             />

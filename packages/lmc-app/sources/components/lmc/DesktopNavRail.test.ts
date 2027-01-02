@@ -169,7 +169,7 @@ describe('DesktopNavRail', () => {
         expect(inert.at(-1)).toBe('desktop-nav-rail:inert:true');
     });
 
-    it.each(['/usage', '/marketplace', '/settings', '/leaderboard', '/community'])('marks the account button while %s is open, which its menu leads to', (path) => {
+    it.each(['/usage', '/marketplace', '/settings', '/leaderboard', '/community', '/memory'])('marks the account button while %s is open, which its menu leads to', (path) => {
         state.path = path;
         render();
         expect($('rail-account-button')!.getAttribute('aria-current')).toBe('page');

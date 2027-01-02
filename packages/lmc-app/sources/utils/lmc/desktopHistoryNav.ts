@@ -22,6 +22,7 @@ const MAIN_SINGLE_SEGMENT_PATHS = new Set([
     '/settings',
     '/leaderboard',
     '/community',
+    '/memory',
     '/inbox',
     '/changelog',
     '/server',

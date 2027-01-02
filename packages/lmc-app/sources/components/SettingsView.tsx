@@ -2,6 +2,8 @@ import { openUsage } from '@/components/lmc/UsageDialog';
 import * as React from 'react';
 import { NativeScrollEvent, NativeSyntheticEvent, Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { openMemory } from '@/components/lmc/memory/openMemory';
 import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
@@ -105,6 +107,15 @@ export const SettingsView = React.memo(({ topContentInset = 0, bottomContentInse
                         onPress={() => openLmcSettings(section.key)}
                     />
                 ))}
+                {currentAccount.accountId !== null ? (
+                    <Item
+                        title={t('lmc.memory.title')}
+                        subtitle={t('lmc.memory.subtitle')}
+                        subtitleLines={1}
+                        icon={<Ionicons name="albums-outline" size={20} color={theme.colors.textSecondary} />}
+                        onPress={() => openMemory()}
+                    />
+                ) : null}
             </ItemGroup>
 
             {currentAccount.role !== 'member' && (

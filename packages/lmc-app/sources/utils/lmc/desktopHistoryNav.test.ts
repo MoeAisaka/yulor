@@ -17,6 +17,7 @@ describe('desktopHistoryNav', () => {
             '/settings?section=appearance',
             '/leaderboard',
             '/community',
+            '/memory?tab=tokens',
             '/inbox',
         ]) {
             expect(isDesktopMainWorkspacePath(path), path).toBe(true);

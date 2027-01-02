@@ -1,0 +1,93 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { uiRadius, uiSpace } from '@/components/ui/tokens';
+import { updateWorkingMemory, type MemoryApiError, type MemorySnapshot, type MemorySpace } from '@/sync/apiMemory';
+import { t } from '@/text';
+import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
+import { parseHighlights } from './memoryModel';
+import { PrivacyNotice } from './PrivacyNotice';
+import { Card, ErrorNotice, Field, Input, MemoryButton, MText, useAction, useMemoryTheme } from './memoryUi';
+
+const SUMMARY_LIMIT = 8192;
+const HIGHLIGHTS_LIMIT = 16;
+const HIGHLIGHT_LIMIT = 512;
+
+/** What an agent reads first about a space: the summary in effect and its points. */
+export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ space, snapshot, onChanged, onOpenMemory }: {
+    space: MemorySpace;
+    snapshot: MemorySnapshot | undefined;
+    onChanged: (snapshot: MemorySnapshot) => void;
+    onOpenMemory: (id: string, spaceId: string) => void;
+}) {
+    const { theme } = useMemoryTheme();
+    const [open, setOpen] = React.useState(false);
+    const [draft, setDraft] = React.useState<{ summary: string; highlights: string } | null>(null);
+    const { busy, error, run, clearError } = useAction();
+    const highlights = React.useMemo(() => parseHighlights(snapshot?.highlightsJson ?? '[]'), [snapshot]);
+    const lines = draft ? draft.highlights.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+    const valid = Boolean(draft?.summary.trim()) && draft!.summary.trim().length <= SUMMARY_LIMIT && lines.length <= HIGHLIGHTS_LIMIT && lines.every((line) => line.length <= HIGHLIGHT_LIMIT);
+    const edit = () => {
+        clearError();
+        setOpen(true);
+        setDraft({ summary: snapshot?.summary ?? '', highlights: highlights.map(({ text }) => text).join('\n') });
+    };
+    const save = () => void run('save', () => updateWorkingMemory(space.id, { summary: draft!.summary.trim(), highlights: lines }), (next) => { setDraft(null); onChanged(next); });
+
+    return (
+        <Card testID="memory-working" style={{ padding: uiSpace.md, gap: uiSpace.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                <Pressable
+                    testID="memory-working-toggle"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('lmc.memory.workingTitle')}
+                    accessibilityState={{ expanded: open }}
+                    aria-expanded={open}
+                    onPress={() => setOpen((value) => !value)}
+                    style={{ flex: 1, minWidth: 0, minHeight: 32, borderRadius: uiRadius.control, flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}
+                >
+                    <Ionicons name={open ? 'chevron-down' : 'chevron-forward'} size={14} color={theme.colors.textSecondary} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                        <MText strong lines={1}>{t('lmc.memory.workingTitle')}</MText>
+                        <MText size="micro" tone="sub" lines={1}>
+                            {snapshot
+                                ? [t('lmc.memory.summaryUpdated', { time: formatRelativeShort(Date.parse(snapshot.compiledAt), Date.now()) }), t(snapshot.compiledBy === 'system' ? 'lmc.memory.compiledAuto' : 'lmc.memory.compiledManual')].join(' · ')
+                                : t('lmc.memory.summaryNone')}
+                        </MText>
+                    </View>
+                </Pressable>
+                {space.writable && !draft ? <MemoryButton compact testID="memory-working-edit" icon="create-outline" label={t('lmc.memory.workingEdit')} onPress={edit} /> : null}
+            </View>
+            {!open ? null : draft ? (
+                <View style={{ gap: uiSpace.md }}>
+                    <Field label={t('lmc.memory.workingSummary')} hint={t('lmc.memory.workingHint')}>
+                        <Input testID="memory-working-summary" label={t('lmc.memory.workingSummary')} rows={5} maxLength={SUMMARY_LIMIT} value={draft.summary} onChangeText={(summary) => setDraft({ ...draft, summary })} />
+                    </Field>
+                    <Field label={t('lmc.memory.workingHighlights')} hint={t('lmc.memory.workingHighlightsHint', { max: HIGHLIGHTS_LIMIT })}>
+                        <Input testID="memory-working-highlights" label={t('lmc.memory.workingHighlights')} rows={4} value={draft.highlights} invalid={lines.length > HIGHLIGHTS_LIMIT || lines.some((line) => line.length > HIGHLIGHT_LIMIT)} onChangeText={(text) => setDraft({ ...draft, highlights: text })} />
+                    </Field>
+                    {(error as MemoryApiError | null)?.code === 'memory_privacy_blocked' ? <PrivacyNotice reasons={(error as MemoryApiError).reasons} /> : <ErrorNotice error={error} />}
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: uiSpace.sm }}>
+                        <MemoryButton label={t('common.cancel')} onPress={() => setDraft(null)} disabled={busy !== null} />
+                        <MemoryButton testID="memory-working-save" kind="primary" label={t('common.save')} onPress={save} disabled={!valid} busy={busy !== null} />
+                    </View>
+                </View>
+            ) : snapshot ? (
+                <View style={{ gap: uiSpace.sm, paddingLeft: 22 }}>
+                    <MText style={{ flexShrink: 1 }}>{snapshot.summary}</MText>
+                    {highlights.length ? (
+                        <View style={{ gap: 2 }}>
+                            <MText size="micro" tone="sub" strong>{t('lmc.memory.workingHighlights')}</MText>
+                            {highlights.map(({ text, id }, index) => (id ? (
+                                <Pressable key={index} accessibilityRole="link" accessibilityLabel={text} onPress={() => onOpenMemory(id, space.id)} style={{ minHeight: 24, justifyContent: 'center', borderRadius: uiRadius.tag }}>
+                                    <MText size="caption" tone="accent" lines={1}>{text}</MText>
+                                </Pressable>
+                            ) : <MText key={index} size="caption">• {text}</MText>))}
+                        </View>
+                    ) : null}
+                </View>
+            ) : <MText size="caption" tone="sub" style={{ paddingLeft: 22 }}>{t('lmc.memory.workingEmpty')}</MText>}
+        </Card>
+    );
+});

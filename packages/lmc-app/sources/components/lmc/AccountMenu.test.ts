@@ -6,7 +6,7 @@ import React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openReflectDialog, openMarketplace, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount, mockOwnHonorFrame } = vi.hoisted(() => ({
+const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUsage, openLeaderboard, openReflectDialog, openMarketplace, openMemory, openFeedback, openChangelog, openMembers, openResourceSharingList, accountMe, feedbackSummaryRequest, mockCurrentAccount, mockOwnHonorFrame } = vi.hoisted(() => ({
     tierSession: { token: null as string | null },
     fetchPortableSshProfile: vi.fn(),
     modalShow: vi.fn(),
@@ -15,6 +15,7 @@ const { tierSession, fetchPortableSshProfile, modalShow, openLmcSettings, openUs
     openLeaderboard: vi.fn(),
     openReflectDialog: vi.fn(),
     openMarketplace: vi.fn(),
+    openMemory: vi.fn(),
     openFeedback: vi.fn(),
     openChangelog: vi.fn(),
     openMembers: vi.fn(),
@@ -125,6 +126,7 @@ vi.mock('@/sync/useMemberHonors', () => ({ useCommunityFeatures: () => community
 vi.mock('@/components/lmc/ReflectDialog', () => ({ openReflectDialog }));
 vi.mock('@/components/lmc/LeaderboardDialog', () => ({ openLeaderboard }));
 vi.mock('@/components/lmc/MarketplaceDialog', () => ({ openMarketplace }));
+vi.mock('@/components/lmc/memory/openMemory', () => ({ openMemory }));
 vi.mock('@/components/lmc/FeedbackDialog', () => ({ openFeedback }));
 vi.mock('@/components/lmc/ChangelogDialog', () => ({ openChangelog }));
 vi.mock('./elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -149,6 +151,7 @@ vi.mock('@/text', () => ({
         'lmc.leaderboard.tab': '天梯榜',
         'lmc.feedback.menuTitle': '产品反馈',
         'lmc.menu.settings': '设置',
+        'lmc.memory.title': '记忆中枢',
         'lmc.menu.devices': '设备与 Agent 升级',
         'lmc.menu.profile': '个人资料',
         'lmc.menu.changelog': '更新日志',
@@ -234,7 +237,10 @@ describe('AccountMenu and Settings consolidation', () => {
         expect(memberLabels.indexOf('Yulor Wiki')).toBe(memberLabels.indexOf('天梯榜') + 1);
         expect(memberLabels).not.toContain('工作复盘');
         expect(memberLabels.indexOf('产品反馈')).toBe(memberLabels.indexOf('Yulor Wiki') + 1);
-        expect(memberLabels).toContain('能力市场');
+        expect(memberLabels.indexOf('记忆中枢')).toBe(memberLabels.indexOf('能力市场') + 1);
+        const memoryEntry = memberMenuTree.root.findAllByType('Pressable').find((b: any) => b.findAllByType('Text').some((n: any) => n.children.join('') === '记忆中枢'));
+        await act(async () => memoryEntry.props.onPress());
+        expect(openMemory).toHaveBeenCalledTimes(1);
         expect(memberLabels).toContain('设置');
         openLeaderboard.mockClear();
         const lbBtn = memberMenuTree.root.findAllByType('Pressable').find((b: any) =>

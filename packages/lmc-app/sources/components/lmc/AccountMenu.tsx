@@ -5,6 +5,7 @@ import { openLeaderboard } from '@/components/lmc/LeaderboardDialog';
 import { openMarketplace } from '@/components/lmc/MarketplaceDialog';
 import { openFeedback } from '@/components/lmc/FeedbackDialog';
 import { useCommunityFeatures, useOwnHonorFrame } from '@/sync/useMemberHonors';
+import { openMemory } from '@/components/lmc/memory/openMemory';
 import { openWiki } from '@/components/lmc/wiki/WikiDialog';
 import { formatFeedbackBadgeCount, useOpenFeedbackCount } from '@/sync/apiFeedback';
 import * as React from 'react';
@@ -305,6 +306,10 @@ export function AccountMenu({
                     <AccountMenuItem icon="chatbubbles-outline" label={t('lmc.feedback.menuTitle')} onPress={go(() => openFeedback())} badgeCount={canManageFeedback ? openFeedbackCount : 0} page="/community" />
                 )}
                 <AccountMenuItem icon="storefront-outline" label={t('lmc.settings.marketplace')} onPress={go(() => openMarketplace())} page="/marketplace" />
+                {/* A single-account server has no memory of its own. */}
+                {currentAccount.accountId !== null && (
+                    <AccountMenuItem icon="albums-outline" label={t('lmc.memory.title')} onPress={go(() => openMemory())} page="/memory" />
+                )}
                 <AccountMenuItem icon="settings-outline" label={t('lmc.menu.settings')} onPress={open('general')} tourAnchor="account-menu-settings" page="/settings" />
                 <View style={styles.divider} />
                 <AccountMenuItem icon="log-out-outline" label={t('lmc.menu.signOut')} onPress={logout} destructive />

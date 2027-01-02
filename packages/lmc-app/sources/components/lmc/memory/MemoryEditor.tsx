@@ -1,0 +1,138 @@
+import * as React from 'react';
+import { Platform, ScrollView, View } from 'react-native';
+import { uiSpace } from '@/components/ui/tokens';
+import { addMemory, evolveMemory, updateMemory, type MemoryApiError, type MemoryItem, type MemoryRelation, type MemorySpace } from '@/sync/apiMemory';
+import { t } from '@/text';
+import { checkDraft, draftFields, draftOf, draftPatch, emptyDraft, spaceLabel, UNIT_TYPES, unitTypeLabel, type DraftProblem, type MemoryDraft } from './memoryModel';
+import { PrivacyNotice } from './PrivacyNotice';
+import { Chip, ErrorNotice, Field, Input, MemoryButton, MText, Notice, useAction, useMemoryTheme } from './memoryUi';
+
+export type EditorTarget =
+    | { mode: 'create'; spaceId: string }
+    | { mode: 'edit'; item: MemoryItem }
+    | { mode: 'evolve'; item: MemoryItem };
+
+const RELATIONS: readonly MemoryRelation[] = ['replaces', 'enriches', 'confirms'];
+const SHARED_KINDS = ['dept', 'company'];
+
+/** From 0 to 1 in tenths. */
+const ImportanceSlider = React.memo(function ImportanceSlider({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+    const { colors } = useMemoryTheme();
+    const label = t('lmc.memory.importance');
+    if (Platform.OS === 'web') {
+        return (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.md, minHeight: 36 }}>
+                <input
+                    type="range" min={0} max={1} step={0.1} value={value} aria-label={label} data-testid="memory-importance"
+                    onChange={(event) => onChange(Math.round(Number(event.target.value) * 10) / 10)}
+                    style={{ flex: 1, minWidth: 0, margin: 0, accentColor: colors.brandInk }}
+                />
+                <MText mono style={{ width: 32, textAlign: 'right' }}>{value.toFixed(1)}</MText>
+            </View>
+        );
+    }
+    return (
+        <View accessibilityRole="radiogroup" accessibilityLabel={label} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {[0.1, 0.3, 0.5, 0.7, 0.9].map((step) => <Chip key={step} label={step.toFixed(1)} selected={Math.abs(step - value) < 0.1} onPress={() => onChange(step)} />)}
+        </View>
+    );
+});
+
+const problemText = (problem: DraftProblem) => t(`lmc.memory.problem_${problem}` as const);
+
+/** Writes a new memory, changes one, or follows one with a successor. */
+export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, onSaved, onCancel, onDirty }: {
+    target: EditorTarget;
+    spaces: readonly MemorySpace[];
+    onSaved: (item: MemoryItem) => void;
+    onCancel: () => void;
+    onDirty: (dirty: boolean) => void;
+}) {
+    const initial = React.useMemo<MemoryDraft>(() => (target.mode === 'create' ? emptyDraft()
+        : target.mode === 'edit' ? draftOf(target.item)
+        : { ...draftOf(target.item), eventStart: '', eventEnd: '' }), [target]);
+    const [draft, setDraft] = React.useState(initial);
+    const [spaceId, setSpaceId] = React.useState(target.mode === 'create' ? target.spaceId : target.item.spaceId);
+    const [relation, setRelation] = React.useState<MemoryRelation>('replaces');
+    const [checked, setChecked] = React.useState(false);
+    const { busy, error, run, clearError } = useAction();
+    const writable = spaces.filter((space) => space.writable);
+    const space = spaces.find(({ id }) => id === spaceId);
+    const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
+    React.useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
+    React.useEffect(() => () => onDirty(false), [onDirty]);
+
+    const problem = checkDraft(draft);
+    const shown = checked ? problem : null;
+    const change = (patch: Partial<MemoryDraft>) => { clearError(); setDraft((current) => ({ ...current, ...patch })); };
+    const submit = () => {
+        setChecked(true);
+        if (problem) return;
+        if (target.mode === 'edit') {
+            const patch = draftPatch(target.item, draft);
+            if (!patch) { onCancel(); return; }
+            void run('save', () => updateMemory({ id: target.item.id, spaceId, patch }), onSaved);
+        } else if (target.mode === 'evolve') void run('save', () => evolveMemory({ id: target.item.id, spaceId, relation, memory: draftFields(draft) }), onSaved);
+        else void run('save', () => addMemory({ ...draftFields(draft), spaceId }), onSaved);
+    };
+    // A type the server or another tool wrote stays as it is until another is picked.
+    const types = (UNIT_TYPES as readonly string[]).includes(draft.unitType) ? [...UNIT_TYPES] : [...UNIT_TYPES, draft.unitType];
+    const blocked = (error as MemoryApiError | null)?.code === 'memory_privacy_blocked';
+
+    return (
+        <View testID="memory-editor" style={{ flex: 1, minHeight: 0 }}>
+            <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: uiSpace.lg, gap: uiSpace.lg }}>
+                {target.mode === 'create' && writable.length > 1 ? (
+                    <Field label={t('lmc.memory.space')}>
+                        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => { clearError(); setSpaceId(option.id); }} />)}
+                        </View>
+                    </Field>
+                ) : null}
+                {target.mode === 'evolve' ? (
+                    <Field label={t('lmc.memory.relation')} hint={t(`lmc.memory.relationHint_${relation}` as const)}>
+                        <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {RELATIONS.map((option) => <Chip key={option} testID={`memory-relation-${option}`} label={t(`lmc.memory.relation_${option}` as const)} selected={option === relation} onPress={() => { clearError(); setRelation(option); }} />)}
+                        </View>
+                    </Field>
+                ) : null}
+                {space && SHARED_KINDS.includes(space.kind) ? <Notice icon="shield-checkmark-outline" body={t('lmc.memory.sharedWriteHint')} /> : null}
+                <Field label={t('lmc.memory.fieldTitle')} error={shown === 'title' || shown === 'titleLong' ? problemText(shown) : null}>
+                    <Input testID="memory-field-title" label={t('lmc.memory.fieldTitle')} value={draft.title} maxLength={240} invalid={shown === 'title'} autoFocus={Platform.OS === 'web' && target.mode === 'create'} onChangeText={(title) => change({ title })} />
+                </Field>
+                <Field label={t('lmc.memory.fieldContent')} hint={t('lmc.memory.fieldContentHint')} error={shown === 'content' || shown === 'contentLong' ? problemText(shown) : null}>
+                    <Input testID="memory-field-content" label={t('lmc.memory.fieldContent')} rows={9} value={draft.content} invalid={shown === 'content'} onChangeText={(content) => change({ content })} />
+                </Field>
+                <Field label={t('lmc.memory.fieldType')}>
+                    <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {types.map((type) => <Chip key={type} label={unitTypeLabel(type)} selected={type === draft.unitType} onPress={() => change({ unitType: type })} />)}
+                    </View>
+                </Field>
+                <Field label={t('lmc.memory.fieldLabels')} hint={t('lmc.memory.fieldLabelsHint')} error={shown === 'labels' ? problemText(shown) : null}>
+                    <Input testID="memory-field-labels" label={t('lmc.memory.fieldLabels')} value={draft.labels} invalid={shown === 'labels'} onChangeText={(labels) => change({ labels })} />
+                </Field>
+                <Field label={t('lmc.memory.importance')} hint={t('lmc.memory.importanceHint')}>
+                    <ImportanceSlider value={draft.importance} onChange={(importance) => change({ importance })} />
+                </Field>
+                <View style={{ gap: 5 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.md }}>
+                        <Field label={t('lmc.memory.eventStart')} style={{ flex: 1, minWidth: 130 }}>
+                            <Input testID="memory-field-start" label={t('lmc.memory.eventStart')} placeholder="2027-01-31" maxLength={32} value={draft.eventStart} invalid={shown === 'date' || shown === 'dateOrder'} onChangeText={(eventStart) => change({ eventStart })} />
+                        </Field>
+                        <Field label={t('lmc.memory.eventEnd')} style={{ flex: 1, minWidth: 130 }}>
+                            <Input testID="memory-field-end" label={t('lmc.memory.eventEnd')} placeholder="2027-01-31" maxLength={32} value={draft.eventEnd} invalid={shown === 'date' || shown === 'dateOrder'} onChangeText={(eventEnd) => change({ eventEnd })} />
+                        </Field>
+                    </View>
+                    {shown === 'date' || shown === 'dateOrder' ? <MText size="caption" tone="danger">{problemText(shown)}</MText> : null}
+                </View>
+            </ScrollView>
+            <View style={{ padding: uiSpace.lg, paddingTop: uiSpace.sm, gap: uiSpace.sm }}>
+                {blocked ? <PrivacyNotice reasons={(error as MemoryApiError).reasons} /> : <ErrorNotice error={error} testID="memory-editor-error" />}
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: uiSpace.sm }}>
+                    <MemoryButton label={t('common.cancel')} onPress={onCancel} disabled={busy !== null} />
+                    <MemoryButton testID="memory-editor-save" kind="primary" label={t(target.mode === 'create' ? 'common.create' : 'common.save')} onPress={submit} busy={busy !== null} />
+                </View>
+            </View>
+        </View>
+    );
+});

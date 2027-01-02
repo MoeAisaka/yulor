@@ -53,7 +53,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('standalone paths', () => {
-    it('are the five modules, the reading room and the resource center', () => {
+    it('are the six modules, the reading room and the resource center', () => {
         for (const path of [...STANDALONE_PAGES, '/settings/', '/briefings', '/briefings/a', '/resources', '/resources/a']) expect(isStandalonePath(path), path).toBe(true);
         for (const path of ['/', '/new', '/session/a', '/settings/agents', '/usagex', '/community/a', null, undefined]) expect(isStandalonePath(path), String(path)).toBe(false);
         expect(standalonePageOf('/briefings')).toBeNull();

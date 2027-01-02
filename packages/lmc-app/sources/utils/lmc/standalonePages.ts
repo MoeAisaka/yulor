@@ -1,7 +1,7 @@
 import { isBriefingsPath, isResourcesPath } from './briefingsViewModel';
 
 /** The heavy modules that have a page of their own. */
-export const STANDALONE_PAGES = ['/usage', '/marketplace', '/settings', '/leaderboard', '/community'] as const;
+export const STANDALONE_PAGES = ['/usage', '/marketplace', '/settings', '/leaderboard', '/community', '/memory'] as const;
 export type StandalonePage = (typeof STANDALONE_PAGES)[number];
 
 /** Exactly the page: what lies below `/settings` are ordinary screens with a header of their own. */

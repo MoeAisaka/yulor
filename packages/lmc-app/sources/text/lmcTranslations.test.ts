@@ -37,6 +37,12 @@ function flattenLeaves(obj: Record<string, any>, prefix = ''): Map<string, strin
 
 const SAMPLE_ARGS: Record<string, unknown> = {
     duty: 'Checks the build',
+    inserted: 3,
+    updated: 2,
+    kept: 1,
+    unchanged: 8,
+    archived: 1,
+    blocked: 1,
     scheme: 'Dark',
     ink: 'Main text',
     ground: 'Sidebar',
