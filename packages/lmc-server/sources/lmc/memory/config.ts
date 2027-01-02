@@ -36,8 +36,18 @@ async function load() {
     return stored.parse(raw ? JSON.parse(raw) : { memoryBackend: initial });
 }
 
+let warnedInvalidBackend = false;
 export async function memoryBackend(): Promise<Backend> {
-    return backend.parse(process.env.LMC_MEMORY_BACKEND || (await load()).memoryBackend);
+    const override = process.env.LMC_MEMORY_BACKEND?.trim();
+    if (override) {
+        const parsed = backend.safeParse(override);
+        if (parsed.success) return parsed.data;
+        if (!warnedInvalidBackend) {
+            warnedInvalidBackend = true;
+            console.warn('Invalid LMC_MEMORY_BACKEND. Expected native, external-nmem or dual-shadow. Using stored or default backend.');
+        }
+    }
+    return (await load()).memoryBackend;
 }
 
 export async function embeddingConfig(): Promise<EmbeddingConfig> {

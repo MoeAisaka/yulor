@@ -558,6 +558,8 @@ function sanitizeStoredSpecialist(raw: unknown): DigitalSpecialist | null {
         businessLine,
         ...(samplePrompt ? { samplePrompt } : {}),
         memoryScope,
+        ...(typeof obj.memoryGeneration === 'string' && /^[a-f0-9-]{36}$/.test(obj.memoryGeneration)
+            ? { memoryGeneration: obj.memoryGeneration } : {}),
         boundContextSessionIds: dedupIds(obj.boundContextSessionIds, SAFE_ACCOUNT_ID_RE, 5),
         ...(publishReview ? { publishReview } : {}),
         icon,
@@ -1559,6 +1561,10 @@ export const specialistStore = {
             businessLine: nextBusinessLine,
             ...(nextSamplePrompt ? { samplePrompt: nextSamplePrompt } : { samplePrompt: undefined }),
             memoryScope: nextMemoryScope,
+            // Commit isolation with the owner change, even while the native backend is offline.
+            ...((cur.memoryScope === 'personal_only' && (nextOwner !== cur.ownerAccountId || nextMemoryScope !== 'personal_only'))
+                || (nextMemoryScope === 'personal_only' && nextOwner !== cur.ownerAccountId)
+                ? { memoryGeneration: randomUUID() } : {}),
             publishReview: nextPublishReview?.status === 'pending'
                 ? { ...nextPublishReview, requestedAt: nowMs }
                 : nextPublishReview,
@@ -1652,6 +1658,8 @@ export const specialistStore = {
             ...cur,
             audience: nextAudience,
             memoryScope: nextMemoryScope,
+            ...(cur.memoryScope === 'personal_only' && nextMemoryScope !== 'personal_only'
+                ? { memoryGeneration: randomUUID() } : {}),
             publishReview: nextReview,
             updatedAt: nowMs,
         };

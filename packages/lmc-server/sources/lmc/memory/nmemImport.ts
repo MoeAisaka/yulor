@@ -6,6 +6,7 @@ import { changed } from './embeddings';
 import { guardCopy, lockSpace, unitData } from './store';
 import { writable, type Access } from './spaces';
 import { denied, fields, labels, lifecycle, MemoryError, relation, spaceId } from './types';
+import { parseRecords, recordId } from './sanitizer';
 import { isAdmin } from './rbac';
 
 const sourceSpace = z.string().regex(/^[\w.:-]{1,128}$/).refine(s => s !== 'all');
@@ -13,8 +14,8 @@ const sourceId = z.string().regex(/^[\w.:-]{1,250}$/);
 const stamp = z.iso.datetime({ offset: true }).transform(s => new Date(s));
 const record = z.strictObject({
     id: sourceId, space_id: sourceSpace.optional(), title: fields.shape.title, content: fields.shape.content,
-    labels: labels.optional(), label_ids: labels.optional(), unit_type: fields.shape.unitType,
-    importance: fields.shape.importance, claim_status: fields.shape.claimStatus,
+    labels: labels.optional(), label_ids: labels.optional(), unit_type: fields.shape.unitType.removeDefault().optional(),
+    importance: fields.shape.importance.removeDefault().optional(), claim_status: fields.shape.claimStatus.removeDefault().optional(),
     lifecycle_state: lifecycle.optional(), event_start: fields.shape.eventStart, event_end: fields.shape.eventEnd,
     created_at: stamp.optional(), updated_at: stamp.optional(), time: stamp.optional(),
     evolves_from: sourceId.nullable().optional(), evolves_relation: relation.nullable().optional(),
@@ -35,9 +36,11 @@ async function fetchRecords(remote: NonNullable<Input['remote']>, source: string
     // The list API also carries optional unit attributes under metadata. Whitelist
     // known keys, giving explicit top-level values priority, then validate the record.
     const upstream = z.preprocess((value) => {
-        const raw = z.record(z.string(), z.unknown()).parse(value);
-        const metadata = z.record(z.string(), z.unknown()).nullish().parse(raw.metadata);
-        const fields = { ...metadata, ...raw };
+        const raw = z.record(z.string(), z.unknown()).safeParse(value);
+        if (!raw.success) return value;
+        const metadata = z.record(z.string(), z.unknown()).nullish().safeParse(raw.data.metadata);
+        if (!metadata.success) return value;
+        const fields = { ...metadata.data, ...raw.data };
         return Object.fromEntries(Object.keys(record.shape).filter(k => Object.hasOwn(fields, k)).map(k => [k, fields[k]]));
     }, record);
     const schema = z.object({
@@ -46,7 +49,7 @@ async function fetchRecords(remote: NonNullable<Input['remote']>, source: string
     });
     for (;;) {
         const params = new URLSearchParams({ space_id: source, limit: '100', offset: String(results.length) });
-        const page = schema.parse(await requestJson(endpoint, { ...remote, timeoutMs: 10000 }, undefined, params));
+        const page = parseRecords(schema, await requestJson(endpoint, { ...remote, timeoutMs: 10000 }, undefined, params));
         remainingBytes -= Buffer.byteLength(JSON.stringify(page.memories));
         if (remainingBytes < 0) throw new MemoryError(413, 'import_too_large');
         results.push(...page.memories);
@@ -57,20 +60,23 @@ async function fetchRecords(remote: NonNullable<Input['remote']>, source: string
     }
 }
 
-function invalid(): never { throw new MemoryError(422, 'invalid_import_lineage'); }
+function invalid(id: string): never { throw new MemoryError(422, 'invalid_import_lineage', undefined, recordId(id)); }
 
 export function lineage(items: RecordInput[]) {
-    const byId = new Map(items.map(item => [item.id, item]));
-    if (byId.size !== items.length) invalid();
+    const byId = new Map<string, RecordInput>();
+    for (const item of items) {
+        if (byId.has(item.id)) invalid(item.id);
+        byId.set(item.id, item);
+    }
     const done = new Set<string>();
     const replaced = new Set<string>();
     for (const item of items) {
-        if (item.evolves_relation && !item.evolves_from) invalid();
+        if (item.evolves_relation && !item.evolves_from) invalid(item.id);
         if (item.evolves_from && (!item.evolves_relation || item.evolves_relation === 'replaces')) replaced.add(item.evolves_from);
         const path = new Set<string>();
         let current: RecordInput | undefined = item;
         while (current && !done.has(current.id)) {
-            if (path.has(current.id)) invalid();
+            if (path.has(current.id)) invalid(current.id);
             path.add(current.id);
             current = current.evolves_from ? byId.get(current.evolves_from) : undefined;
         }
@@ -89,44 +95,66 @@ export async function importNmem(access: Access, input: Input) {
     if (space.kind === 'dept' && source !== space.id && source !== 'dept-' + space.deptId) denied();
     const items = input.memories ?? await fetchRecords(input.remote!, source);
     const replaced = lineage(items);
-    const data = items.map(item => {
-        if (item.space_id && item.space_id !== source) denied();
-        const createdAt = item.created_at ?? item.time ?? new Date();
-        const fields = unitData(space.id, {
-            title: item.title, content: item.content, labels: item.labels ?? item.label_ids ?? [],
-            importance: item.importance, unitType: item.unit_type, claimStatus: item.claim_status,
-            sourceRef: 'nmem:' + item.id, eventStart: item.event_start, eventEnd: item.event_end,
-        });
-        return { ...fields, id: randomUUID() as string, sourceKind: 'nmem_import',
-            createdAt, updatedAt: item.updated_at ?? createdAt,
-            lifecycleState: item.lifecycle_state ?? (replaced.has(item.id) ? 'superseded' : 'active') };
-    });
-    const inserted = await db.$transaction(async tx => {
+    const { fresh, edits } = await db.$transaction(async tx => {
         await lockSpace(tx, space);
         const refs = new Set(items.flatMap(item => [item.id, ...(item.evolves_from ? [item.evolves_from] : [])]));
         const previous = await tx.lmcMemoryUnit.findMany({ where: {
             spaceId: space.id, sourceKind: 'nmem_import', sourceRef: { in: [...refs].map(id => 'nmem:' + id) },
         },
-            select: { id: true, sourceRef: true, contentHash: true, evolvesFromId: true, evolvesRelation: true } });
+            select: { id: true, sourceRef: true, evolvesFromId: true, evolvesRelation: true,
+                title: true, content: true, labelsJson: true, importance: true, claimStatus: true, unitType: true,
+                eventStart: true, eventEnd: true, lifecycleState: true, updatedAt: true } });
         const ids = new Map(previous.map(r => [r.sourceRef!.slice(5), r.id]));
         const existing = new Map(previous.map(r => [r.id, r]));
+        const data = items.map((item, index) => {
+            const ref = recordId(item.id, index);
+            if (item.space_id && item.space_id !== source) throw new MemoryError(403, 'memory_forbidden', undefined, ref);
+            const id = ids.get(item.id) ?? randomUUID();
+            ids.set(item.id, id);
+            const prior = existing.get(id);
+            const createdAt = item.created_at ?? item.time ?? new Date();
+            const values = unitData(space.id, {
+                title: item.title, content: item.content,
+                labels: item.labels ?? item.label_ids ?? (prior ? labels.parse(JSON.parse(prior.labelsJson)) : []),
+                importance: item.importance ?? prior?.importance ?? 0.5,
+                unitType: item.unit_type ?? prior?.unitType ?? 'fact',
+                claimStatus: item.claim_status ?? prior?.claimStatus ?? 'asserted',
+                sourceRef: 'nmem:' + item.id,
+                eventStart: item.event_start === undefined ? prior?.eventStart ?? null : item.event_start,
+                eventEnd: item.event_end === undefined ? prior?.eventEnd ?? null : item.event_end,
+            }, ref);
+            return { ...values, id, sourceKind: 'nmem_import', createdAt, updatedAt: item.updated_at ?? createdAt,
+                lifecycleState: item.lifecycle_state ?? (replaced.has(item.id) ? 'superseded' : prior?.lifecycleState ?? 'active') };
+        });
         for (const [i, row] of data.entries()) {
-            const id = ids.get(items[i].id);
-            if (id) row.id = id;
-            else ids.set(items[i].id, row.id);
-            await guardCopy(tx, space.id, row.content);
+            await guardCopy(tx, space.id, row.content, recordId(items[i].id, i));
         }
         const fresh = data.filter(row => !existing.has(row.id));
+        const edits: typeof data = [];
         const links = items.map((item, i) => {
-            const prior = existing.get(data[i].id);
-            const parent = item.evolves_from ? ids.get(item.evolves_from) ?? invalid() : null;
-            if (prior && (prior.contentHash !== data[i].contentHash || prior.evolvesFromId !== parent ||
+            const row = data[i];
+            const prior = existing.get(row.id);
+            const parent = item.evolves_from ? ids.get(item.evolves_from) ?? invalid(item.id) : null;
+            if (!prior) return parent;
+            // A delta can omit lineage. Never silently reparent an existing unit.
+            if (item.evolves_from !== undefined && (prior.evolvesFromId !== parent ||
                 prior.evolvesRelation !== (parent ? item.evolves_relation ?? 'replaces' : null))) {
-                throw new MemoryError(409, 'import_source_conflict');
+                throw new MemoryError(409, 'import_source_conflict', undefined, recordId(item.id, i));
+            }
+            if (prior.title !== row.title || prior.content !== row.content || prior.labelsJson !== row.labelsJson
+                || prior.importance !== row.importance || prior.claimStatus !== row.claimStatus || prior.unitType !== row.unitType
+                || prior.eventStart !== row.eventStart || prior.eventEnd !== row.eventEnd || prior.lifecycleState !== row.lifecycleState
+                || (item.updated_at && prior.updatedAt.getTime() !== item.updated_at.getTime())) {
+                row.updatedAt = item.updated_at ?? new Date();
+                edits.push(row);
             }
             return parent;
         });
-        if (input.dryRun || !fresh.length) return fresh;
+        if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits };
+        for (const { id, createdAt, ...fields } of edits) {
+            await tx.lmcMemoryUnit.update({ where: { id, spaceId: space.id }, data: fields });
+            await tx.lmcMemoryEmbedding.deleteMany({ where: { memoryId: id, spaceId: space.id } });
+        }
         for (let i = 0; i < fresh.length; i += 250) {
             await tx.lmcMemoryUnit.createMany({ data: fresh.slice(i, i + 250) });
         }
@@ -142,9 +170,9 @@ export async function importNmem(access: Access, input: Input) {
             }
         }
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });
-        return fresh;
+        return { fresh, edits };
     }, { timeout: 60000 });
-    if (!input.dryRun) for (const row of inserted) changed(space.id, row.id);
-    return { dryRun: input.dryRun, inserted: input.dryRun ? 0 : inserted.length,
-        wouldInsert: inserted.length, skipped: data.length - inserted.length };
+    if (!input.dryRun) for (const row of [...fresh, ...edits]) changed(space.id, row.id);
+    return { dryRun: input.dryRun, inserted: input.dryRun ? 0 : fresh.length, updated: input.dryRun ? 0 : edits.length,
+        wouldInsert: fresh.length, wouldUpdate: edits.length, skipped: items.length - fresh.length - edits.length };
 }

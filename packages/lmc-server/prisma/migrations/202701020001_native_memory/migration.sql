@@ -110,4 +110,6 @@ ALTER TABLE `LmcMemoryEmbedding` ADD CONSTRAINT `LmcMemoryEmbedding_memoryId_fke
 ALTER TABLE `LmcMemoryWorkingSnapshot` ADD CONSTRAINT `LmcMemoryWorkingSnapshot_spaceId_fkey` FOREIGN KEY (`spaceId`) REFERENCES `LmcMemorySpace`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- Keep protocol IDs binary and the indexed prose case-insensitive.
+-- Use the schema owner session only. The index retains this setting for later connections.
+SET SESSION innodb_ft_enable_stopword = OFF;
 CREATE FULLTEXT INDEX idx_lmc_memory_unit_ft ON LmcMemoryUnit (title, content, labelsText) WITH PARSER ngram;

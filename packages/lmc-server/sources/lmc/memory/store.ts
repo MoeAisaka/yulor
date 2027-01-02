@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma, LmcMemoryUnit } from '@/generated/client';
 import { db } from '@/storage/db';
 import { changed } from './embeddings';
-import { checkSharedWrite } from './sanitizer';
+import { checkSharedRecord, recordId } from './sanitizer';
 import { readable, writable, type Access } from './spaces';
 import { MemoryError, type Add, type Edit, type Evolve, type Locator } from './types';
 import type { Grant } from './rbac';
@@ -19,9 +19,9 @@ export function present({ labelsJson, labelsText, contentHash, authorAccountId, 
     return { ...rest, labels: JSON.parse(labelsJson) as string[] };
 }
 
-export function unitData(spaceId: string, data: Add) {
+export function unitData(spaceId: string, data: Add, id = recordId(data.sourceRef)) {
     const { title, content, unitType, labels, importance, claimStatus, eventStart, eventEnd, sourceRef } = data;
-    checkSharedWrite(spaceId, title, content, unitType, labels, claimStatus, sourceRef);
+    checkSharedRecord(spaceId, id, title, content, unitType, labels, claimStatus, sourceRef);
     return { spaceId, title, content, unitType, labelsJson: JSON.stringify(labels),
         labelsText: labels.map(s => s.trim().toLowerCase()).join(' '), importance, claimStatus,
         contentHash: contentHash(title, content), eventStart, eventEnd, sourceRef };
@@ -34,12 +34,12 @@ export async function lockSpace(tx: Tx, space: Grant) {
     if (!rows.length) throw new MemoryError(403, 'memory_forbidden');
 }
 
-export async function guardCopy(tx: Tx, space: string, content: string) {
+export async function guardCopy(tx: Tx, space: string, content: string, id?: string) {
     if (space !== 'shared-all' && !space.startsWith('dept:')) return;
     const duplicate = await tx.lmcMemoryUnit.findFirst({
         where: { spaceId: 'exec-conf', content }, select: { id: true },
     });
-    if (duplicate) throw new MemoryError(422, 'memory_privacy_blocked', ['confidential']);
+    if (duplicate) throw new MemoryError(422, 'memory_privacy_blocked', ['confidential'], id);
 }
 
 function missing(): never { throw new MemoryError(404, 'memory_not_found'); }
@@ -54,16 +54,17 @@ export async function getMemoryById(access: Access, input: Locator) {
 
 async function insert(access: Access, input: Add, evolution?: Evolve) {
     const space = writable(access, input.spaceId);
-    const data = unitData(space.id, input);
+    const id = recordId(evolution?.id ?? input.sourceRef);
+    const data = unitData(space.id, input, id);
     const row = await db.$transaction(async tx => {
         await lockSpace(tx, space);
-        await guardCopy(tx, space.id, input.content);
-        const prior = await tx.lmcMemoryUnit.findFirst({ where: {
-            spaceId: space.id, OR: [
-                { contentHash: data.contentHash },
-                ...(data.sourceRef ? [{ sourceKind: 'manual', sourceRef: data.sourceRef }] : []),
-            ],
-        } });
+        await guardCopy(tx, space.id, input.content, id);
+        const byRef = data.sourceRef && await tx.lmcMemoryUnit.findFirst({
+            where: { spaceId: space.id, sourceKind: 'manual', sourceRef: data.sourceRef },
+        });
+        const prior = byRef || await tx.lmcMemoryUnit.findFirst({
+            where: { spaceId: space.id, contentHash: data.contentHash, lifecycleState: 'active' },
+        });
         if (prior) {
             if (prior.contentHash !== data.contentHash || (evolution && (prior.evolvesFromId !== evolution.id ||
                 prior.evolvesRelation !== evolution.relation))) conflict();
@@ -98,14 +99,18 @@ export async function updateMemory(access: Access, input: Locator, patch: Edit) 
         await lockSpace(tx, space);
         const before = await tx.lmcMemoryUnit.findFirst({ where }) ?? missing();
         if (before.lifecycleState === 'superseded' && patch.lifecycleState) conflict();
-        const data = unitData(space.id, { ...present(before), sourceRef: before.sourceRef ?? undefined, ...patch });
-        await guardCopy(tx, space.id, data.content);
-        if (before.contentHash !== data.contentHash && await tx.lmcMemoryUnit.findFirst({
-            where: { spaceId: space.id, contentHash: data.contentHash }, select: { id: true },
-        })) conflict();
+        const data = unitData(space.id, { ...present(before), sourceRef: before.sourceRef ?? undefined, ...patch }, recordId(input.id));
+        await guardCopy(tx, space.id, data.content, recordId(input.id));
+        if ((patch.lifecycleState ?? before.lifecycleState) === 'active'
+            && (before.contentHash !== data.contentHash || before.lifecycleState !== 'active')
+            && await tx.lmcMemoryUnit.findFirst({
+                where: { spaceId: space.id, contentHash: data.contentHash, lifecycleState: 'active' }, select: { id: true },
+            })) conflict();
+        // The indexer takes the Unit lock before touching Embedding. Keep this order on every edit.
+        const updated = await tx.lmcMemoryUnit.update({ where, data: { ...data, lifecycleState: patch.lifecycleState } });
         await tx.lmcMemoryEmbedding.deleteMany({ where: { memoryId: input.id, spaceId: space.id } });
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });
-        return tx.lmcMemoryUnit.update({ where, data: { ...data, lifecycleState: patch.lifecycleState } });
+        return updated;
     });
     changed(space.id, row.id);
     return present(row);

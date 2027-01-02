@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { parseBearerAuthorization } from '../access/pendingApproval';
 import { readSessionCookie } from '../sessionCookies';
+import { parseRecords } from './sanitizer';
 import { backup, exportMemory, restoreMemory } from './backup';
 import { configInput, memoryBackend, publicConfig, setConfig } from './config';
 import { reindex } from './embeddings';
@@ -25,20 +26,20 @@ type Deps = { origin: string; verifyToken: (value: string) => Promise<Verified |
 export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
     app.register(async api => {
         api.setErrorHandler((err, _req, reply) => {
-            if (err instanceof MemoryError) return reply.code(err.status).send({ error: err.message, reasons: err.reasons });
+            if (err instanceof MemoryError) return reply.code(err.status).send({ error: err.message, reasons: err.reasons, recordId: err.recordId });
             if (err instanceof z.ZodError || err instanceof SyntaxError) return reply.code(400).send({ error: 'invalid_memory_input' });
             if ((err as { statusCode?: number }).statusCode === 413) return reply.code(413).send({ error: 'memory_payload_too_large' });
             return reply.code(500).send({ error: 'memory_unavailable' });
         });
 
-        async function auth(req: FastifyRequest) {
+        async function auth(req: FastifyRequest, configOnly: boolean) {
             if (req.headers.origin && req.headers.origin !== deps.origin) denied();
             const bearer = parseBearerAuthorization(req.headers.authorization);
             const raw = req.headers.authorization ? bearer.token : readSessionCookie(req.headers.cookie);
             const verified = raw && await deps.verifyToken(raw);
             if (!verified) throw new MemoryError(401, 'unauthorized');
             if (!bearer.token && (verified.kind !== 'web' || (req.method !== 'GET' && req.headers.origin !== deps.origin))) denied();
-            return { actor: await resolveActor(verified), session: verified.kind === 'session' };
+            return { actor: await resolveActor(verified, configOnly), session: verified.kind === 'session' };
         }
 
         function route<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', name: string, schema: z.ZodType<T>,
@@ -48,14 +49,14 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
                 ...(['import', 'restore'].includes(name) ? { bodyLimit: LARGE_JSON_BODY_LIMIT } : {}),
                 async handler(req, reply) {
                     reply.header('Cache-Control', 'no-store');
-                    const { actor, session } = await auth(req);
+                    const { actor, session } = await auth(req, name === 'config');
                     if (admin && !isAdmin(actor)) denied();
                     if (session && !allowsMemoryRuntime(method, path, !!actor.group)) denied();
                     if (name !== 'config' && await memoryBackend() === 'external-nmem') {
                         throw new MemoryError(409, 'native_memory_disabled');
                     }
                     if (method !== 'GET') empty.parse(req.query);
-                    return action(actor, schema.parse(method === 'GET' ? req.query : req.body));
+                    return action(actor, parseRecords(schema, method === 'GET' ? req.query : req.body));
                 },
             });
         }

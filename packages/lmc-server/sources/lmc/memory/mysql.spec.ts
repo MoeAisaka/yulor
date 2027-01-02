@@ -4,6 +4,12 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
 import { relayMemory } from './operations';
 import { registerMarketplaceRoutes } from '../marketplace/routes';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { SpecialistCreateInputSchema } from '../specialists/types';
+import { marketplaceStore } from '../marketplace/store';
+import { memoryRuntime, memoryRevision } from './runtime';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
 import { specialistStore } from '../specialists/store';
@@ -12,7 +18,7 @@ import { clearBotTurnAttributionForTest, setActiveBotTurnAttribution, setActiveB
 import * as config from './config';
 import * as probe from '../marketplace/probe';
 import * as voice from '../voice/store';
-import { changed } from './embeddings';
+import { changed, indexMemory } from './embeddings';
 import { addMemory, getMemoryById } from './store';
 import { provision, type Access } from './spaces';
 import { add } from './types';
@@ -26,12 +32,17 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
     const machine = { machineId: 'node', sessionId: 'group' };
     let access: Access;
     let initialized = false;
+    let dataDir: string;
     beforeAll(async () => {
         if (!new URL(process.env.DATABASE_URL!).pathname.startsWith('/memory_p1')
             || await db.lmcMemorySpace.count() || await db.account.count() || await db.simpleCache.count()) {
             throw new Error('A fresh memory_p1 test schema is required');
         }
         initialized = true;
+        dataDir = mkdtempSync(join(tmpdir(), 'memory-fixture-'));
+        vi.stubEnv('DATA_DIR', dataDir);
+        vi.stubEnv('LMC_SPECIALISTS_PATH', join(dataDir, 'roles.json'));
+        vi.stubEnv('LMC_MASTER_KEY', randomBytes(32).toString('hex'));
         vi.stubEnv('LMC_MEMORY_BACKEND', 'native');
         vi.stubEnv('LMC_MEMORY_EMBEDDING_URL', '');
         vi.stubEnv('LMC_MEMORY_EMBEDDING_MODEL', '');
@@ -64,6 +75,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             await db.simpleCache.deleteMany({ where: { key: 'memory.config.v1' } });
         }
         await db.$disconnect();
+        if (dataDir) rmSync(dataDir, { recursive: true, force: true });
     });
 
     const request = (route: string, payload?: object, token = actor.id, method: 'POST' | 'GET' | 'PATCH' | 'DELETE' | 'PUT' = payload ? 'POST' : 'GET') =>
@@ -149,6 +161,14 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
                 memoryOwnerId: spec.ownerAccountId, permissionMode: 'default' } };
         const getSpec = vi.spyOn(specialistStore, 'getSpecialist').mockImplementation(() => ({ ...spec }) as never);
         const getRun = vi.spyOn(specialistStore, 'getRun').mockImplementation(() => ({ ...run }) as never);
+        const runtime = Fastify();
+        registerMarketplaceRoutes(runtime, {
+            origin: '', verifyToken: async () => ({ userId: actor.id, kind: 'session', extras: scope }),
+            loadAccountRole: id => db.account.findUnique({ where: { id }, select: { id: true, role: true, enabled: true } }),
+            memoryRuntime, memoryRevision,
+        });
+        const bundle = async (path = 'runtime') => (await runtime.inject({ method: 'GET',
+            url: '/v1/lmc/marketplace/' + path, headers: { authorization: 'Bearer role' } })).json();
         const call = (name: string, args: object = {}) => relayMemory({ kind: 'session', userId: actor.id, extras: scope },
             { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
         try {
@@ -156,14 +176,123 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             expect(spaces).toMatchObject([{ id: 'specialist:' + spec.id, writable: true }, { id: 'personal:member1', writable: false }]);
             await expect(call('memory_add', { ...note, spaceId: 'personal:member1' })).rejects.toMatchObject({ status: 403 });
             await expect(call('memory_add', note)).resolves.toHaveProperty('result');
+            const enabled = await bundle();
+            expect(enabled).toMatchObject({ memoryBackend: 'native', memoryEnabled: true });
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: false });
+            const disabled = await bundle();
+            expect(disabled.memoryEnabled).toBe(false);
+            expect(disabled.mcpRevision).not.toBe(enabled.mcpRevision);
+            expect((await bundle('revisions')).mcpRevision).toBe(disabled.mcpRevision);
+            await expect(call('memory_list_spaces')).rejects.toMatchObject({ status: 403 });
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: true });
             run.executionSnapshot.permissionMode = 'read-only';
             await expect(call('memory_add', note)).rejects.toMatchObject({ status: 403 });
             run.status = 'cancelled';
             await expect(call('memory_list_spaces')).rejects.toMatchObject({ status: 403 });
         } finally {
+            await runtime.close();
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: true });
             getSpec.mockRestore();
             getRun.mockRestore();
         }
+    });
+
+    it('indexes short terms on a fresh connection with global and session stopwords still enabled', async () => {
+        const flags = await db.$queryRaw<Array<{ globalFlag: number; sessionFlag: number }>>
+            `SELECT @@global.innodb_ft_enable_stopword AS globalFlag, @@session.innodb_ft_enable_stopword AS sessionFlag`;
+        expect([Number(flags[0].globalFlag), Number(flags[0].sessionFlag)]).toEqual([1, 1]);
+        const spaceId = personal + ':terms';
+        await request('spaces', { subspace: 'terms' });
+        for (const query of ['API', 'AI', 'CI', 'main']) {
+            const row = await request('memories', { spaceId, title: query, content: 'reference' });
+            expect(row.statusCode, row.body).toBe(200);
+            const response = await request('search', { query, spaceId });
+            expect(response.json().items, query).toContainEqual(expect.objectContaining({ id: row.json().id }));
+        }
+    });
+
+    it('enforces personalization and admin policy on bundles, live relay and direct HTTP', async () => {
+        const bundle = (groupSafeOnly = false) => memoryRuntime(marketplaceStore.resolveRuntimeBundle(
+            'member1', 'member', null, { groupSafeOnly }));
+        const relay = () => relayMemory({ kind: 'session', userId: 'member1', extras: machine },
+            { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_list_spaces', arguments: {} } });
+        const before = await bundle();
+        expect(before.memoryEnabled).toBe(true);
+        try {
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: false });
+            expect((await bundle()).memoryEnabled).toBe(false);
+            expect((await bundle()).mcpRevision).not.toBe(before.mcpRevision);
+            expect((await bundle(true)).memoryEnabled).toBe(true);
+            expect((await request('spaces', undefined, 'member1')).json()).toMatchObject({ error: 'memory_disabled' });
+            await expect(relay()).rejects.toMatchObject({ status: 403 });
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: true });
+            await expect(relay()).resolves.toHaveProperty('result');
+            marketplaceStore.setAdminItemPolicy('nowledge-mem', 'disabled');
+            expect((await bundle()).memoryEnabled).toBe(false);
+            expect((await bundle(true)).memoryEnabled).toBe(false);
+            expect((await request('memories', note, 'member1')).statusCode).toBe(403);
+            expect((await request('spaces', undefined, 'group')).statusCode).toBe(403);
+            await expect(relay()).rejects.toMatchObject({ status: 403 });
+            expect((await request('config')).statusCode).toBe(200);
+        } finally {
+            marketplaceStore.setAdminItemPolicy('nowledge-mem', 'default_on');
+            marketplaceStore.updatePersonalization('member1', 'member', { memoryEnabled: true });
+        }
+    });
+
+    it.each(['personal_only', 'department_readonly', 'public_shared_only'] as const)(
+        'hands off a %s specialist using the persisted owner and isolated SQL space', async scope => {
+            const { specialist: original } = specialistStore.createSpecialist(SpecialistCreateInputSchema.parse({
+                name: scope, duty: 'support', role: 'support', memoryScope: scope,
+                execution: { machineId: 'node', directory: 'workspace' },
+            }), 'member1');
+            const context = (spec: typeof original) => ({ ...actor, specialist: {
+                id: spec.id, owner: { ...actor, id: spec.ownerAccountId }, scope, readOnly: false, generation: spec.memoryGeneration,
+            } });
+            const old = await provision(context(original));
+            const saved = await addMemory(old, add.parse(note));
+            specialistStore.updateSpecialist(original.id, { ownerAccountId: actor.id });
+            const next = specialistStore.getSpecialist(original.id)!;
+            const current = await provision(context(next));
+            const oldSpace = await db.lmcMemorySpace.findUniqueOrThrow({ where: { id: old.defaultId } });
+            if (scope === 'personal_only') {
+                expect(oldSpace.archivedAt).toBeInstanceOf(Date);
+                expect(oldSpace.ownerAccountId).toBe('member1');
+                expect(current.defaultId).not.toEqual(old.defaultId);
+                await expect(getMemoryById(current, { id: saved.id })).rejects.toMatchObject({ status: 404 });
+                await expect(getMemoryById(current, { id: saved.id, spaceId: old.defaultId })).rejects.toMatchObject({ status: 403 });
+            } else {
+                expect(oldSpace.ownerAccountId).toBe(actor.id);
+                expect(current.defaultId).toBe(old.defaultId);
+                expect((await getMemoryById(current, { id: saved.id })).content).toBe(note.content);
+            }
+            await expect(addMemory(old, add.parse(note))).rejects.toMatchObject({ status: 403 });
+            await expect(provision(context(original))).rejects.toMatchObject({ status: 403 });
+            await expect(addMemory(current, add.parse({ ...note, title: 'next' }))).resolves.toHaveProperty('id');
+        });
+
+    it('permits replacement back to earlier prose, re-adds hidden content and keeps active dedup', async () => {
+        const spaceId = personal + ':history';
+        await request('spaces', { subspace: 'history' });
+        const first = (await request('memories', { ...note, spaceId })).json();
+        const replace = async (id: string, title: string) => (await request('evolve', {
+            spaceId, id, relation: 'replaces', memory: { ...note, title },
+        })).json();
+        const second = await replace(first.id, 'second');
+        const third = await replace(second.id, note.title);
+        expect(third).toMatchObject({ lifecycleState: 'active', evolvesFromId: second.id });
+        expect((await request('search', { spaceId, query: note.title })).json().items).toMatchObject([{ id: third.id }]);
+        const again = (await request('memories', { ...note, title: 'second', spaceId })).json();
+        expect(again.lifecycleState).toBe('active');
+        expect(again.id).not.toBe(second.id);
+        const patch = (id: string, patch: object) => request('memories', { id, spaceId, patch }, actor.id, 'PATCH');
+        await patch(again.id, { lifecycleState: 'archived' });
+        const restored = (await request('memories', { ...note, title: 'second', spaceId })).json();
+        expect(restored.lifecycleState).toBe('active');
+        expect(restored.id).not.toBe(again.id);
+        expect((await patch(again.id, { lifecycleState: 'active' })).statusCode).toBe(409);
+        await patch(restored.id, { lifecycleState: 'archived' });
+        expect((await patch(third.id, { title: 'second' })).statusCode).toBe(200);
     });
 
     it('uses real ngram, short LIKE and exact predicates with isolated lineage', async () => {
@@ -247,6 +376,59 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         } finally { upstream.mockRestore(); }
     });
 
+    it('imports UUIDs and dates, updates upstream edits in place and reports only the rejected identifier', async () => {
+        const batch = { spaceId: 'shared-all', sourceSpaceId: 'shared-all' };
+        const records = Array.from({ length: 128 }, () => ({
+            id: randomUUID(), title: 'batch', labels: ['initial'], importance: 0.6,
+            content: '2026-01-01 12:30 / 2026-01-01 - 2026-01-31 / 1767225600000',
+        }));
+        const initial = await request('import', { ...batch, memories: records });
+        expect(initial.json(), initial.body).toMatchObject({ inserted: 128, updated: 0 });
+        const where = { spaceId: batch.spaceId, sourceRef: 'nmem:' + records[0].id };
+        const previous = await db.lmcMemoryUnit.findFirstOrThrow({ where });
+        const edit = { ...records[0], title: 'revised', content: 'changed', labels: ['revised'], importance: 0.9 };
+        const delta = { ...batch, memories: [edit, records[1]] };
+        expect((await request('import', { ...delta, dryRun: true })).json()).toMatchObject({ wouldUpdate: 1, updated: 0 });
+        expect((await request('import', delta)).json()).toMatchObject({ inserted: 0, updated: 1, skipped: 1 });
+        expect((await request('import', delta)).json()).toMatchObject({ updated: 0, skipped: 2 });
+        expect(await db.lmcMemoryUnit.findFirstOrThrow({ where })).toMatchObject({
+            id: previous.id, createdAt: previous.createdAt, content: edit.content, title: edit.title,
+            labelsJson: JSON.stringify(edit.labels), importance: edit.importance,
+        });
+        const metadata = { ...edit, labels: ['metadata'], importance: 0.8 };
+        expect((await request('import', { ...batch, memories: [metadata] })).json()).toMatchObject({ updated: 1 });
+        const sensitive = 'sk-' + 'rejected-value';
+        for (const [patch, status] of [[{ content: sensitive }, 422], [{ title: '', content: sensitive }, 400],
+            [{ content: 'restricted record' }, 422], [{ evolves_from: 'missing' }, 422]] as const) {
+            const bad = await request('import', { ...batch, memories: [records[0], { ...records[1], ...patch }] });
+            expect(bad.statusCode, bad.body).toBe(status);
+            expect(bad.json()).toMatchObject({ recordId: records[1].id });
+            expect(bad.body).not.toContain(sensitive);
+            expect(bad.body).not.toContain('restricted record');
+        }
+        const direct = await request('memories', { ...note, spaceId: batch.spaceId, content: sensitive, sourceRef: 'safe-ref' });
+        expect(direct.json()).toMatchObject({ recordId: 'safe-ref', error: 'memory_privacy_blocked' });
+        expect(direct.body).not.toContain(sensitive);
+        expect((await db.lmcMemoryUnit.findFirstOrThrow({ where })).importance).toBe(metadata.importance);
+        const dump = (await request('export?spaceId=shared-all')).json();
+        expect(dump.units.filter((u: { sourceKind: string }) => u.sourceKind === 'nmem_import')).toHaveLength(128);
+        await db.lmcMemoryUnit.deleteMany({ where: { spaceId: batch.spaceId } });
+        expect((await request('restore', dump)).json()).toEqual({ restored: dump.units.length });
+    });
+
+    it('refuses oversized exports including JSON escaping before returning an unrestorable payload', async () => {
+        const spaceId = personal + ':large';
+        await request('spaces', { subspace: 'large' });
+        await db.lmcMemoryWorkingSnapshot.create({ data: { spaceId, summary: '\u0001'.repeat(5600000) } });
+        try {
+            const response = await request('export?spaceId=' + spaceId);
+            expect(response.statusCode).toBe(413);
+            expect(response.json()).toMatchObject({ error: 'memory_backup_too_large' });
+        } finally {
+            await db.lmcMemoryWorkingSnapshot.delete({ where: { spaceId } });
+        }
+    }, 15000);
+
     it('fuses indexed vectors and degrades on provider 5xx and timeout', async () => {
         const unit = await db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId: personal } });
         const address = [203, 0, 113, 1].join('.');
@@ -271,6 +453,15 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             const response = await request('search', { query, spaceId: personal });
             expect(response.json()).toMatchObject({ searchMode: 'lexical_fallback', items: [{ id: unit.id }] });
         }
+        send.mockResolvedValue({ status: 200, headers: {}, body: JSON.stringify({ data: [{ embedding: [0.2, 0.8] }] }) });
+        for (let i = 0; i < 12; i++) {
+            const [, response] = await Promise.all([indexMemory(unit.id),
+                request('memories', { id: unit.id, patch: { title: 'edit' + i } }, actor.id, 'PATCH')]);
+            expect(response.statusCode, response.body).toBe(200);
+        }
+        await indexMemory(unit.id);
+        const current = await db.lmcMemoryUnit.findUniqueOrThrow({ where: { id: unit.id } });
+        expect((await db.lmcMemoryEmbedding.findUniqueOrThrow({ where: { memoryId: unit.id } })).contentHash).toBe(current.contentHash);
         endpoint.mockRestore();
         send.mockRestore();
         embedding.mockRestore();
@@ -288,6 +479,17 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect(stored.value).not.toContain(apiKey);
         expect((await config.embeddingConfig()).apiKey).toBe(apiKey);
         expect((await request('config', { embedding: { apiKey: null } }, actor.id, 'PUT')).json().embedding.apiKeyConfigured).toBe(false);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            vi.stubEnv('LMC_MEMORY_BACKEND', 'invalid-override');
+            expect((await memoryRuntime(marketplaceStore.resolveRuntimeBundle(actor.id, actor.role))).memoryBackend).toBe('dual-shadow');
+            expect(await config.memoryBackend()).toBe('dual-shadow');
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('LMC_MEMORY_BACKEND'));
+            expect(warn.mock.calls.flat().join(' ')).not.toContain('invalid-override');
+        } finally {
+            warn.mockRestore();
+            vi.stubEnv('LMC_MEMORY_BACKEND', '');
+        }
     });
 
     it('hides native routes immediately on external rollback, without deleting data', async () => {

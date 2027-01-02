@@ -43,7 +43,8 @@ export async function relayMemory(token: Verified, raw: unknown) {
         return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } };
     } catch (err) {
         if (err instanceof z.ZodError) throw new AccessError(400, 'invalid_memory_call', 'Invalid memory call');
-        if (err instanceof MemoryError) throw new AccessError(err.status, err.message, err.message);
+        if (err instanceof MemoryError) throw new AccessError(err.status, err.message, err.message,
+            { reasons: err.reasons, recordId: err.recordId });
         throw err;
     }
 }

@@ -21,7 +21,7 @@ The first release covers T-01 through T-04. Later phases add the Web module and 
 
 ## T-01 · Storage
 
-Apply `202701020001_native_memory` with Prisma Migrate. Use the SQL migration to retain the MySQL `ngram` parser. Identifiers use binary comparison. The full-text columns share a case-insensitive collation. Do not append the primary key to secondary indexes.
+Apply `202701020001_native_memory` with Prisma Migrate. The migration sets session-level `innodb_ft_enable_stopword = OFF` immediately before creating the `ngram` index. On MySQL 8.4.11 the schema owner can run the migration with grants limited to that database. Global stopwords stay enabled. The index retains short terms such as `API`, `AI`, `CI` and `main` across connections. Identifiers use binary comparison. The full-text columns share a case-insensitive collation. Do not append the primary key to secondary indexes.
 
 | Table | Identity | Stored data |
 | --- | --- | --- |
@@ -48,9 +48,11 @@ The server checks authenticated account status, pinned runtime username, organiz
 
 Personal IDs use `personal:<slug>`. An optional `personal:<slug>:<subspace>` must be selected explicitly. Default search and context never merge isolated subspaces or confidential memories. A specialist's `personal_only` grant permits its exclusive owner's main space read-only. `department_readonly` adds `dept:<topDeptId>` and `shared-all` to its own `specialist:<id>` space. `public_shared_only` adds only `shared-all`. A group reply always takes the restricted group path. Quick Ask and specialist child sessions have no native grant.
 
-Shared writes check title, body, labels and provenance for credentials, privileged commands, local paths, personal identifiers, private-space markers and confidential text. Rejection returns reason codes without echoing the matched text. Cross-space lineage is forbidden. Confidential records are excluded from embedding, distillation and automatic copying. The deterministic gate can detect matching text and markers. It cannot establish the provenance of arbitrary paraphrases.
+On a private specialist handover, the specialist store assigns a fresh space generation atomically with the owner change. The first native access archives the previous generation under its original owner and provisions a clean space for the new writer. A change from private to shared also starts a clean generation. Department and public specialists keep their existing space and transfer its ownership on first native access. This also covers a handover during external operation.
 
-Lexical retrieval uses `MATCH(title, content, labelsText) AGAINST (... IN NATURAL LANGUAGE MODE)`. Single-character tokens also use escaped `LIKE`. Exact filters cover space, type, labels, lifecycle and event overlap. The default selects active rows. Lexical score adds `0.15 × importance` and a decaying recency component up to `0.05`. Sorting IDs first avoids sorting large text fields.
+Shared writes check title, body, labels and provenance for credentials, privileged commands, local paths, personal identifiers, private-space markers and confidential text. Rejection returns reason codes and a safe `recordId` when available. Unsafe import identifiers use a one-based row number prefixed with `#`. Complete UUIDs are exempt only from numeric identity detection. No error includes the rejected text. Cross-space lineage is forbidden. Confidential records are excluded from embedding, distillation and automatic copying. The deterministic gate can detect matching text and markers. It cannot establish the provenance of arbitrary paraphrases.
+
+Lexical retrieval uses `MATCH(title, content, labelsText) AGAINST (... IN NATURAL LANGUAGE MODE)`. Single-character tokens also use escaped `LIKE`. Exact filters cover space, type, labels, lifecycle and event overlap. The default selects active rows. Content deduplication also considers only active rows, so historical prose can become active again. Source references retain their separate idempotency constraint. Lexical score adds `0.15 × importance` and a decaying recency component up to `0.05`. Sorting IDs first avoids sorting large text fields.
 
 The optional second tier quantizes each vector symmetrically using its maximum absolute component as scale. The reconstructed component is `int8 × scale / 127`. Cosine uses the quantized norm. The process caches 256 query vectors and lazily loads space vectors into a 128 MiB LRU with monotonic invalidation. Only eligible IDs with matching hashes enter the top 50 vector results. Reciprocal rank fusion uses one-based ranks and a zero contribution for absent hits.
 
@@ -58,7 +60,7 @@ The optional second tier quantizes each vector symmetrically using its maximum a
 score = 1 / (60 + lexical_rank) + 1.2 / (60 + vector_rank) + 0.002 × importance
 ```
 
-Missing configuration, empty vectors, timeouts and upstream errors return `lexical_fallback`. Indexing runs after commit with two workers, a bounded queue and backoff. Reindex in pages using `nextCursor` after interruptions, provider changes or queue saturation.
+Missing configuration, empty vectors, timeouts and upstream errors return `lexical_fallback`. Edits and indexing both lock the unit before its embedding. Indexing runs after commit with two workers, a bounded queue and backoff. Reindex in pages using `nextCursor` after interruptions, provider changes or queue saturation.
 
 ### Authenticated endpoints
 
@@ -84,7 +86,9 @@ Paths below are relative to `/v1/lmc/memory/`. Use same-origin Web credentials o
 - `dual-shadow` keeps both providers available for comparison. Writes go to the selected tool. There is no implicit dual write.
 - `external-nmem` hides native tools, rejects native data operations and retains stored native data. Existing external marketplace and host policies apply.
 
-Refresh session configuration at a safe turn boundary after switching. The MCP revision changes with the mode. Agents without a backend capability omit the native tools. Keep legacy settings and backups for rollback. The separate legacy registration hook still follows `LMC_NMEM_API_URL`. Leave that variable unset on a native-only deployment to avoid external provisioning.
+Refresh session configuration at a safe turn boundary after switching. The MCP revision changes with the mode. Agents without a backend capability omit the native tools. Keep legacy settings and backups for rollback. Native mode skips external registration and approval hooks even with the legacy URL configured. An invalid backend override emits a warning without the supplied value and uses the stored or default mode.
+
+The runtime bundle carries an explicit `memoryEnabled` from Personalization and administrator policy. Disabled accounts receive no native memory tools, see a disabled notice and receive HTTP 403 on data operations. The administrative configuration endpoint remains available. A group session follows the shared policy independently of its host's personal switch.
 
 The three engines share `memory_search`, `memory_get`, `memory_context_bundle`, `memory_list_spaces`, `memory_browse`, `memory_add`, `memory_update` and `memory_evolve`. A group gets only the first four. Shared runtimes call the built-in `lmc` target on the authenticated Marketplace MCP relay. The server accepts only `tools/call` for these operations and applies the same validation and grants as the Web API.
 
@@ -94,9 +98,9 @@ Embedding options are `enabled`, `baseUrl`, `apiKey`, `model`, `dims`, `timeoutM
 
 Map one `sourceSpaceId` to an authorized `spaceId` per request. Supply `memories` or `remote` with a base URL. `dryRun` validates records, privacy and links without inserting memories. Wildcard sources are forbidden. The paginated remote reader consumes `GET /memories` with `space_id`, `limit` and `offset`. For complete history supply a JSON export that includes all predecessor records and edges. The reader cannot infer omitted history.
 
-Preserve IDs as `sourceKind=nmem_import` and `sourceRef=nmem:<id>`. Records include `title`, `content`, `labels` or `label_ids`, `unit_type`, `importance`, `created_at`, `updated_at`, `event_start`, `event_end`, `evolves_from` and `evolves_relation`. Resolve links in a second pass inside the transaction. Reject cycles and unresolved parents. Identical replays insert zero rows. Split large sources at 10,000 records or the request size limit, with predecessors in the same or an earlier batch.
+Preserve IDs as `sourceKind=nmem_import` and `sourceRef=nmem:<id>`. Records include `title`, `content`, `labels` or `label_ids`, `unit_type`, `importance`, `created_at`, `updated_at`, `event_start`, `event_end`, `evolves_from` and `evolves_relation`. Resolve links in a second pass inside the transaction. Reject cycles and unresolved parents. Identical replays insert and update zero rows. Edited source records update in place after privacy validation. Existing lineage cannot be silently redirected. Dry runs report `wouldInsert` and `wouldUpdate`. Split large sources at 10,000 records or the request size limit, with predecessors in the same or an earlier batch.
 
-`GET export?spaceId=...` returns a `yulor-memory-v1` object with space metadata, units, vectors, working snapshot and space-targeted run history. Restore into an empty authorized space with the same ID. Permissions come from the destination. The payload excludes server settings and credentials. Treat backups as sensitive data.
+`GET export?spaceId=...` returns a `yulor-memory-v1` object with space metadata, units, vectors, working snapshot and space-targeted run history. Restore into an empty authorized space with the same ID. Permissions come from the destination. The payload excludes server settings and credentials. Treat backups as sensitive data. Export and restore share a 32 MiB limit per space, measured in UTF-8 bytes of compact JSON including escaped strings and base64 vectors. Export reads bounded pages in one consistent snapshot and returns HTTP 413 with `memory_backup_too_large` before emitting an oversized backup. Preserve the compact representation when restoring.
 
 ## Acceptance gates
 

@@ -1186,6 +1186,7 @@ export interface MarketplaceActiveSpecialistDigestItem {
 }
 
 export interface MarketplaceRuntimeBundle {
+    memoryEnabled?: boolean;
     revision: number;
     hotRevision: string;
     mcpRevision: string;

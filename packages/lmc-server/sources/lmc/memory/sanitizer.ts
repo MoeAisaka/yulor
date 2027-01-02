@@ -3,23 +3,46 @@ import { MemoryError } from './types';
 
 const rules: Record<string, RegExp> = {
     secret: /(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{4,}|BEGIN (?:[A-Z]+ )*PRIVATE KEY|\bBearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i,
-    local_path: /(?:\/(?:Users|home|Volumes|root|private|tmp)\/|(?<![a-z0-9])[a-z]:[\\/]|~\/|\.ssh[\\/])/i,
+    local_path: /(?:\/(?:Users|home|Volumes|root|private|tmp|etc|opt|var|srv|mnt|data|usr|Library)\/|(?<![a-z0-9])[a-z]:[\\/]|~\/|\.ssh[\\/])/i,
     privileged_command: /\b(?:ssh|scp|sudo|sshpass)\b/i,
     email: /[\w.+-]{1,128}@[\w.-]{1,255}\.[a-z]{2,63}\b/i,
-    phone: /(?:^|[^\d])(?:\+?\d[\s()-]*){10,15}(?!\d)/,
-    personal_id: /(?:^|\D)\d{17}[\dxX](?!\d)|\b\d{3}-\d{2}-\d{4}\b/,
+    phone: /(?<![a-z0-9])(?:(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}|(?:\+?1[ -]?)?(?:\(\d{3}\)|\d{3})[ -]?\d{3}[ -]?\d{4}|\+[1-9](?:[ ()-]{0,3}\d){8,14})(?![a-z0-9])/i,
+    personal_id: /(?<![a-z0-9])(?:\d{17}[\dx]|\d{3}-\d{2}-\d{4})(?![a-z0-9])/i,
     confidential: /exec[-_ ]?conf\b|高管机密|机密信息|\bconfidential\b|personal:[\w-]+:|family[-_ ]only|家庭私密/i,
 };
 
 export function sanitizeMemory(input: string) {
-    const value = input.normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u200b-\u200f\ufeff]/g, '');
-    const reasons = Object.keys(rules).filter(key => rules[key].test(value));
+    const value = input.normalize('NFKC').replace(/\r\n?/g, '\n').replace(/[\u200b-\u200f\u2060\ufeff]/g, '');
+    // Only the numeric detectors ignore complete UUIDs. Secrets still see the entire input.
+    const numeric = value.replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, '#');
+    const reasons = Object.keys(rules).filter(key => rules[key].test(key === 'phone' || key === 'personal_id' ? numeric : value));
     if (!reasons.includes('secret') && scrubSecretPatterns(value, value.length) !== value) reasons.push('secret');
     return { blocked: reasons.length > 0, reasons };
 }
 
+// Echo only validated identifiers. An untrusted source reference can itself contain a secret.
+export function recordId(raw: unknown, index?: number) {
+    if (typeof raw === 'string' && /^[\w.:-]{1,255}$/.test(raw) && !sanitizeMemory(raw).blocked) return raw;
+    return index === undefined ? undefined : '#' + (index + 1);
+}
+
+export function parseRecords<T>(schema: import('zod').z.ZodType<T>, value: unknown): T {
+    const result = schema.safeParse(value);
+    if (result.success) return result.data;
+    const [field, index] = result.error.issues[0]?.path ?? [];
+    if (typeof field === 'string' && typeof index === 'number') {
+        const row = (value as Record<string, { id?: unknown; memoryId?: unknown }[]>)[field]?.[index];
+        throw new MemoryError(400, 'invalid_memory_input', undefined, recordId(row?.id ?? row?.memoryId, index));
+    }
+    throw result.error;
+}
+
 export function checkSharedWrite(space: string, ...values: unknown[]) {
+    checkSharedRecord(space, undefined, ...values);
+}
+
+export function checkSharedRecord(space: string, id: string | undefined, ...values: unknown[]) {
     if (space !== 'shared-all' && !space.startsWith('dept:')) return;
     const result = sanitizeMemory(values.flat().join('\n'));
-    if (result.blocked) throw new MemoryError(422, 'memory_privacy_blocked', result.reasons);
+    if (result.blocked) throw new MemoryError(422, 'memory_privacy_blocked', result.reasons, id);
 }

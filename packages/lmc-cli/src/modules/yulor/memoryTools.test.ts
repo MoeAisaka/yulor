@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { computeMarketplaceCatalogFingerprint, renderMarketplaceCatalogPromptBlock, applySpecialistCapabilityAllowlist, type MarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 import { hubCodexMcpTools } from '@/modules/orchestration/hubGuard';
 import { isGroupSafeMcpPermissionRequest, isSpecialistAuthorizedPermissionRequest } from '@/agy/AgyAcpSession';
 import { GROUP_MEMORY_TOOLS, MEMORY_READS, MEMORY_TOOLS, MEMORY_WRITES, bridgeMemoryTools, memoryTools, runMemoryTool } from './memoryTools';
@@ -51,11 +52,27 @@ describe('native memory bridge', () => {
                 .toBe(MEMORY_READS.some(t => t === tool));
         }
     });
-    it.each(['native', 'dual-shadow', 'external-nmem'] as const)('registers the same %s tools over Claude HTTP and both stdio entry points', async memoryBackend => {
+    it.each(['native', 'dual-shadow'] as const)('honors disabled %s memory in prompts', memoryBackend => {
+        const bundle = { memoryBackend, memoryEnabled: false, builtinRequiredMcps: ['lmc'],
+            catalogDigest: [{ id: 'lmc', name: 'core', description: 'core', kind: 'mcp' as const, enabled: true, category: 'core', requiresConfig: false }] };
+        const prompt = renderMarketplaceCatalogPromptBlock(bundle);
+        expect(prompt).toContain('Personal Memory Disabled');
+        const enabled = { ...bundle, memoryEnabled: true };
+        expect(computeMarketplaceCatalogFingerprint(enabled)).not.toBe(computeMarketplaceCatalogFingerprint(bundle));
+        const spec = { ...enabled, specialistServiceOnly: true, mcpServers: [], skills: [], workflows: [],
+            managedEnv: {}, summary: { activeMcps: [], activeSkills: [], activeWorkflows: [] } } as unknown as MarketplaceRuntimeBundle;
+        expect(applySpecialistCapabilityAllowlist(spec, 'lmc').memoryEnabled).toBe(false);
+        expect(applySpecialistCapabilityAllowlist(spec, 'nowledge-mem').memoryEnabled).toBe(true);
+        expect(prompt).not.toMatch(/memory_(add|list_spaces|search)/);
+        expect(renderMarketplaceCatalogPromptBlock({ ...bundle, memoryEnabled: true })).toContain('memory_search');
+    });
+
+    it.each([['native', true], ['dual-shadow', true], ['external-nmem', true], ['native', false], ['dual-shadow', false]] as const)(
+        'registers the same %s tools (enabled=%s) over Claude HTTP and both stdio entry points', async (memoryBackend, memoryEnabled) => {
         const group = memoryBackend === 'dual-shadow';
         const server = await startHappyServer({ sessionId: 'test' } as Parameters<typeof startHappyServer>[0], null, null,
-            { machineId: 'node', cwd: process.cwd(), memoryBackend, isGroupBot: group });
-        const expected = [...memoryTools(memoryBackend, group)].sort();
+            { machineId: 'node', cwd: process.cwd(), memoryBackend, memoryEnabled, isGroupBot: group });
+        const expected = memoryEnabled ? [...memoryTools(memoryBackend, group)].sort() : [];
         const names = server.toolNames.filter(s => s.startsWith('memory_')).sort();
         try {
             expect(names).toEqual(expected);

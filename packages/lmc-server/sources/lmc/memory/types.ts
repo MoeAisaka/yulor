@@ -45,6 +45,6 @@ export type Evolve = z.output<typeof evolve>;
 export type Locator = z.output<typeof locator>;
 
 export class MemoryError extends Error {
-    constructor(readonly status: number, code: string, readonly reasons?: string[]) { super(code); }
+    constructor(readonly status: number, code: string, readonly reasons?: string[], readonly recordId?: string) { super(code); }
 }
 export function denied(): never { throw new MemoryError(403, 'memory_forbidden'); }

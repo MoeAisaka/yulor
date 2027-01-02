@@ -2831,7 +2831,22 @@ function normalizeActiveSpecialistsDigest(
     return out.slice(0, MAX_ACTIVE_SPECIALISTS_DIGEST);
 }
 
+function memoryAccess(state: StoredMarketplaceFile, entries: UnifiedCatalogEntry[], accountId: string,
+    role: AccountRole, sharedOnly: boolean, audience?: AccountAudienceContext | null) {
+    const entry = entries.find(e => e.id === MEMORY_BUILTIN_ITEM_ID && e.scope === 'builtin');
+    if (!entry || entry.policy === 'disabled') return false;
+    if (sharedOnly) return true;
+    const account = state.accounts[accountId];
+    return buildResolvedItemView(entry, account?.subscriptions[entry.id], account?.managedItemOverrides[entry.id],
+        role, accountId, audience).enabled;
+}
+
 export const marketplaceStore = {
+    memoryEnabled(accountId: string, role: AccountRole, sharedOnly: boolean, audience?: AccountAudienceContext | null) {
+        const state = readState();
+        return memoryAccess(state, collectCatalogEntriesForAccount(state, accountId, false), accountId, role, sharedOnly, audience);
+    },
+
     reportLocalInventory(accountId: string, role: AccountRole, report: LocalInventoryReport) {
         const state = readStateForMutation();
         const acct = ensureAccount(state, accountId);
@@ -5884,6 +5899,7 @@ export const marketplaceStore = {
             confidentialOnly?: boolean;
             specialistServiceOnly?: boolean;
             specialistAllowedItemIds?: readonly string[];
+            specialistMemoryEnabled?: boolean;
             specialistMemory?: import('../specialists/memoryPolicy').SpecialistMemoryGrant;
             skipCommunityUsage?: boolean;
             audienceContext?: AccountAudienceContext | null;
@@ -6396,10 +6412,14 @@ export const marketplaceStore = {
         // Ensure role param keeps single-user parity & future policy hooks.
         void role;
 
+        const memoryEnabled = groupSafeOnly ? sharedMemoryAllowedByAdmin
+            : specialistServiceOnly ? !!specialistSharedMemorySpace && options?.specialistMemoryEnabled !== false
+            : !quickAskOnly && memoryAccess(state, entries, accountId, role, false, resolvedAudienceCtx);
         const sortedBuiltins = [...builtinRequiredMcps].sort();
         const sortedMcps = [...mcpFingerprintSpecs].sort((a, b) => a.serverName.localeCompare(b.serverName));
         const sortedFailedPreflight = [...new Set(failedPreflightMcpIds)].sort();
         const mcpFingerprintInput = {
+            memoryEnabled,
             builtinRequiredMcps: sortedBuiltins,
             // Only on a group-safe / quick-ask / confidential / specialist bundle, so every other bundle keeps the revision it had;
             // a change of the memory policy moves the revision and the runner remounts.
@@ -6466,6 +6486,7 @@ export const marketplaceStore = {
             revision: state.revision,
             hotRevision,
             mcpRevision,
+            memoryEnabled,
             accountId: groupSafeOnly ? '' : accountId,
             builtinRequiredMcps,
             mcpServers,

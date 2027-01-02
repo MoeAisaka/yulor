@@ -2040,6 +2040,7 @@ export async function runCodex(opts: {
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        memoryEnabled: marketplaceBundle?.memoryEnabled,
         memoryBackend: marketplaceBundle?.memoryBackend,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         isQuickAsk: isQuickAskSession,
@@ -2109,7 +2110,9 @@ export async function runCodex(opts: {
                 : hubCodexMcpTools(session.getMetadata(),
                     sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth
                         : specialistBirth?.memberRun && marketplaceBundle?.specialistMemberRun
-                            ? { ...specialistBirth, allowChildWorkers: undefined } : null, happyServer.toolNames),
+                            ? { ...specialistBirth, allowChildWorkers: undefined }
+                            : specialistBirth ? { ...specialistBirth, allowChildWorkers: undefined, memberRun: undefined } : null,
+                    happyServer.toolNames),
         },
     });
     let threadToolsKey = JSON.stringify(mcpServersForRole().happy.tools);

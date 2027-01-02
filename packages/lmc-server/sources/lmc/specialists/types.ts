@@ -212,6 +212,8 @@ export interface DigitalSpecialist {
     samplePrompt?: string;
     /** Declared memory & context isolation scope (`personal_only` | `department_readonly` | `public_shared_only`). */
     memoryScope?: SpecialistMemoryScope;
+    /** Server-issued namespace for private handovers. Never accepted from update input. */
+    memoryGeneration?: string;
     /** Pending/resolved review state when a non-admin member applies to open a specialist to all members. */
     publishReview?: SpecialistPublishReviewRecord | null;
     icon: SpecialistIcon;

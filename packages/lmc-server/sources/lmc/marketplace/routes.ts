@@ -555,6 +555,15 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             if (!specScope) return { identity };
             const { specialistId, specialistRunId } = specScope;
             const specialistAllowedItemIds = deps.resolveSpecialistAllowedItemIds?.(specialistId, specialistRunId) ?? [];
+            // Service accounts have no personal switch. For an exclusive role the
+            // native grant follows its owner's setting, including automated runs.
+            const spec = specScope.specialistId ? specialistStore.getSpecialist(specScope.specialistId) : null;
+            let specialistMemoryEnabled = !specialistAllowedItemIds.length || specialistAllowedItemIds.includes('nowledge-mem');
+            if (specialistMemoryEnabled && spec?.memoryScope === 'personal_only' && !isGroupRun(specScope)) {
+                const owner = await deps.loadAccountRole(spec.ownerAccountId);
+                specialistMemoryEnabled = !!owner?.enabled && marketplaceStore.memoryEnabled(owner.id, owner.role, false,
+                    await loadAudienceCtx(owner.id));
+            }
             const callerId = eligibleCaller(actorId, specScope, identity);
             const audienceContext = callerId ? await loadAudienceCtx(callerId) : null;
             if (callerId && identity && refresh && eligibleCaller(actorId, specScope, identity)) {
@@ -581,7 +590,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             }
             const allowed = current && memberMemory && specialistAllowedItemIds.length
                 ? [...new Set([...specialistAllowedItemIds, 'nowledge-mem'])] : specialistAllowedItemIds;
-            return { identity: stillDelegated ? identity : null, specialistAllowedItemIds: allowed,
+            return { identity: stillDelegated ? identity : null, specialistAllowedItemIds: allowed, specialistMemoryEnabled,
                 specialistMemory: callerId && (!current || !memberMemory) ? {} : specialistMemory, member: current,
                 source: current ? source : null, project: current ? project : null };
         };
@@ -603,7 +612,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const confidentialOnly = !groupSafeOnly && isConfidentialSession(actor);
             const specScope = (!groupSafeOnly && !quickAskOnly) ? specialistServiceScope(actor) : null;
             const specialistServiceOnly = Boolean(specScope);
-            const { identity, specialistAllowedItemIds, specialistMemory, member, source } =
+            const { identity, specialistAllowedItemIds, specialistMemory, specialistMemoryEnabled, member, source } =
                 await loadBundleAccess(actor.id, specScope, groupSafeOnly, false);
             const business = groupServers(actor, specScope);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
@@ -617,7 +626,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(groupSafeOnly ? { groupSafeOnly: true, groupSafeTopDeptId: groupTopDept(actor), groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
-                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory, specialistMemoryEnabled } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
@@ -1892,7 +1901,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             // Never load or mint a signed host/admin `${yulor:identityToken}` for a public group-bot session.
             // Quick Ask sessions carry the member's own identity; active Digital Specialist service runs
             // delegate strictly to the dispatching member's identity (or specialist owner on schedule/webhook).
-            const { identity, specialistAllowedItemIds, specialistMemory, member, source, project } =
+            const { identity, specialistAllowedItemIds, specialistMemory, specialistMemoryEnabled, member, source, project } =
                 await loadBundleAccess(actor.id, specScope, groupSafeOnly, true);
             const business = groupServers(actor, specScope);
             const audienceCtx = (groupSafeOnly || specialistServiceOnly) ? null : await loadAudienceCtx(actor.id);
@@ -1925,7 +1934,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(groupSafeOnly ? { groupSafeOnly: true, groupSafeTopDeptId: groupTopDept(actor), groupActiveSpecialists: groupSpecialists() } : {}),
                 ...(quickAskOnly ? { quickAskOnly: true } : {}),
                 ...(confidentialOnly ? { confidentialOnly: true } : {}),
-                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory } : {}),
+                ...(specialistServiceOnly ? { specialistServiceOnly: true, specialistAllowedItemIds, specialistMemory, specialistMemoryEnabled } : {}),
                 ...(audienceCtx ? { audienceContext: audienceCtx } : {}),
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),

@@ -1829,7 +1829,7 @@ export function prepareAgySharedAccountIsolation(
             userRoot: opts.userRoot ?? profileRoot,
             spaceId: agyMemoryEnabled ? opts.spaceId : undefined,
             sharedReadOnlySpaceId: agyMemoryEnabled || restrictedMemoryOffered ? opts.sharedReadOnlySpaceId : undefined,
-            memoryEnabled: agyMemoryEnabled,
+            memoryEnabled: agyMemoryEnabled || (bundle?.memoryBackend === 'native' && bundle.memoryEnabled === true),
             devices: opts.lanDevices,
             sshConfigPath: opts.sshConfigPath,
             portRange: opts.portRange,

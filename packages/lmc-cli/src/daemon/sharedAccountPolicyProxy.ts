@@ -2550,6 +2550,10 @@ export async function startSharedAccountPolicyRuntime(
     const isPersonalMemoryOff = (bundle: MarketplaceRuntimeBundle | null | undefined): boolean =>
         quickAskOnly || confidentialOnly || specialistServiceOnly || Boolean(bundle && (bundle.groupSafeOnly === true || bundle.quickAskOnly === true || bundle.confidentialOnly === true || bundle.specialistServiceOnly === true || !bundle.builtinRequiredMcps.includes('nowledge-mem')));
     const nmemDisabledByMarketplace = isPersonalMemoryOff(opts.marketplaceBundle);
+    // Native tools need no host memory proxy or space. Avoid a contradictory disabled notice in managed files.
+    const nativeRules = (bundle: MarketplaceRuntimeBundle | null | undefined) =>
+        bundle?.memoryBackend === 'native' && bundle.memoryEnabled === true;
+
     const defaultPolicy = loadSharedAccountDefaultPolicy(lmcHomeDir);
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
     // Double lock: the center's bundle and this host's policy must name exactly the same shared Space.
@@ -2783,7 +2787,7 @@ export async function startSharedAccountPolicyRuntime(
                 userRoot: effectiveUserRoot,
                 spaceId: resolvedSpaceId,
                 sharedReadOnlySpaceId,
-                memoryEnabled: !nmemDisabledByMarketplace,
+                memoryEnabled: !nmemDisabledByMarketplace || nativeRules(opts.marketplaceBundle),
                 devices: lanDevices,
                 sshConfigPath: userSshConfigPath,
                 portRange,
@@ -2813,7 +2817,7 @@ export async function startSharedAccountPolicyRuntime(
                 userRoot: effectiveUserRoot,
                 spaceId: resolvedSpaceId,
                 sharedReadOnlySpaceId,
-                memoryEnabled: !nmemDisabledByMarketplace,
+                memoryEnabled: !nmemDisabledByMarketplace || nativeRules(opts.marketplaceBundle),
                 lanDevices,
                 sshConfigPath: userSshConfigPath,
                 portRange,
@@ -2873,7 +2877,7 @@ export async function startSharedAccountPolicyRuntime(
                     userRoot: effectiveUserRoot,
                     spaceId: resolvedSpaceId,
                     sharedReadOnlySpaceId,
-                    memoryEnabled: !nmemDisabledByMarketplace,
+                    memoryEnabled: !nmemDisabledByMarketplace || nativeRules(opts.marketplaceBundle),
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
                     portRange,
@@ -2940,7 +2944,7 @@ export async function startSharedAccountPolicyRuntime(
                     userRoot: effectiveUserRoot,
                     spaceId: nextMemoryEnabled ? rawSpaceId : undefined,
                     sharedReadOnlySpaceId: nextMemoryEnabled || restrictedMemoryOffered ? sharedReadOnlySpaceId : undefined,
-                    memoryEnabled: nextMemoryEnabled,
+                    memoryEnabled: nextMemoryEnabled || nativeRules(nextBundle),
                     devices: lanDevices,
                     sshConfigPath: userSshConfigPath,
                     portRange,

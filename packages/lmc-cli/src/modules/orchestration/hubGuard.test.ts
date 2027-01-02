@@ -39,6 +39,18 @@ describe('Codex hub guard', () => {
 });
 
 
+it('pre-approves only offered specialist memory writes for writable parent sessions', () => {
+    const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'default' as const };
+    const offered = ['memory_search', 'memory_add', 'memory_update', 'memory_evolve'];
+    for (const context of [birth, { ...birth, allowChildWorkers: true }, { ...birth, memberRun: true }] as const) {
+        expect(Object.keys(hubCodexMcpTools(null, context, offered)!)).toEqual(offered);
+        expect(Object.keys(hubCodexMcpTools(null, { ...context, permissionMode: 'read-only' }, offered)!)).toEqual(['memory_search']);
+        expect(Object.keys(hubCodexMcpTools(null, context, ['memory_search'])!)).toEqual(['memory_search']);
+    }
+    expect(hubCodexMcpTools(null, { ...birth, specialistChildWorker: true }, offered)).toEqual({});
+    expect(Object.keys(hubCodexMcpTools(null, null, offered)!)).toEqual(['memory_search']);
+});
+
 it('uses specialist birth and the offered bridge surface even without a hub role', () => {
     const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'yolo' as const };
     const offered = ['team_specialist', 'publish_file', 'spawn_worker', 'assign_task', 'report_task', 'admin_manage_members', 'exec_command'];

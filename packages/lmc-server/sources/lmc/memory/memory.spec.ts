@@ -71,6 +71,21 @@ describe('shared privacy gate', () => {
         for (const id of ['shared-all', 'dept:42']) expect(() => checkSharedWrite(id, 'ok', [value])).toThrow();
         expect(() => checkSharedWrite('personal:member1', value)).not.toThrow();
     });
+    it('rejects local roots, split keys and international phones without treating dates as phones', () => {
+        for (const root of ['etc', 'opt', 'var', 'srv', 'mnt', 'data']) {
+            expect(sanitizeMemory('/' + root + '/file').reasons).toContain('local_path');
+        }
+        for (const joiner of ['\u2060', '\u200c', '\u200b', '\ufeff']) {
+            expect(sanitizeMemory('s' + joiner + 'k-' + 'sample').reasons).toContain('secret');
+        }
+        for (const raw of ['138' + '0000'.repeat(2), '+86 139 0000 0000', '+1 (202) 555-0100', '+44 20 7946 0000']) {
+            expect(sanitizeMemory('联系 ' + raw).reasons).toContain('phone');
+        }
+        for (const raw of ['2026-01-01 12:30', '2026-01-01 - 2026-01-31', '1767225600000',
+            'nmem:12345678-1234-4234-8234-138000000000', 'ref17300000000abc']) {
+            expect(sanitizeMemory(raw).blocked).toBe(false);
+        }
+    });
     it('accepts ordinary prose and does not inject defaults into a patch', () => {
         expect(sanitizeMemory('发布流程\r\n分两次执行')).toEqual({ blocked: false, reasons: [] });
         expect(sanitizeMemory('https://' + 'reference' + '/guide').blocked).toBe(false);

@@ -1,4 +1,5 @@
 import { db } from '@/storage/db';
+import { specialistStore } from '../specialists/store';
 import { grants, type Actor, type Grant } from './rbac';
 import { denied, subspace } from './types';
 
@@ -11,6 +12,33 @@ export function definition(g: Grant) {
         readPolicy: policy, writePolicy: g.kind === 'company' || g.kind === 'dept' ? 'admin_or_distill' : policy,
         isolationMode: 'strict',
     };
+}
+
+// Reconcile the durable specialist store on first native use, including handovers
+// made in external mode. A stale request cannot take back a transferred space.
+async function provisionSpecialist(spec: NonNullable<Actor['specialist']>, root: Grant) {
+    await db.$transaction(async tx => {
+        const rows = await tx.$queryRaw<Array<{ id: string; ownerAccountId: string }>>`SELECT id, ownerAccountId
+            FROM LmcMemorySpace WHERE specialistId = ${spec.id} AND kind = 'specialist' AND archivedAt IS NULL FOR UPDATE`;
+        const current = () => {
+            const live = specialistStore.getSpecialist(spec.id);
+            if (!live?.enabled || live.ownerAccountId !== spec.owner.id || live.memoryScope !== spec.scope
+                || live.memoryGeneration !== spec.generation) denied();
+        };
+        current();
+        for (const row of rows) {
+            if (row.id !== root.id) {
+                await tx.lmcMemorySpace.update({ where: { id: row.id }, data: { archivedAt: new Date() } });
+            } else if (row.ownerAccountId !== spec.owner.id) {
+                if (spec.scope === 'personal_only') denied();
+                await tx.lmcMemorySpace.update({ where: { id: row.id }, data: { ownerAccountId: spec.owner.id } });
+            }
+        }
+        if (root.writable && !rows.some(row => row.id === root.id)) {
+            await tx.lmcMemorySpace.createMany({ skipDuplicates: true, data: [{ ...definition(root), name: root.id, distillEnabled: false }] });
+        }
+        current();
+    }, { isolationLevel: 'ReadCommitted' });
 }
 
 export async function provision(actor: Actor, suffix?: string): Promise<Access> {
@@ -27,8 +55,12 @@ export async function provision(actor: Actor, suffix?: string): Promise<Access> 
         ] }, select: { id: true },
     });
     let present = new Set((await lookup()).map(s => s.id));
+    if (actor.specialist && !present.has(root.id)) {
+        await provisionSpecialist(actor.specialist, root);
+        present = new Set((await lookup()).map(s => s.id));
+    }
     // Public sessions must not even lazily insert a space. Never upsert ownership on a slug collision.
-    const create = list.filter(g => !present.has(g.id) && !actor.group && (!actor.specialist || (g.kind === 'specialist' && g.writable)));
+    const create = list.filter(g => !present.has(g.id) && !actor.group && !actor.specialist);
     if (create.length) {
         await db.lmcMemorySpace.createMany({ skipDuplicates: true, data: create.map(g => ({
             ...definition(g), name: g.id, distillEnabled: g.kind === 'personal' && !g.explicit,

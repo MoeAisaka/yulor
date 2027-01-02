@@ -1084,6 +1084,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        memoryEnabled: marketplaceBundle?.memoryEnabled,
         memoryBackend: marketplaceBundle?.memoryBackend,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         isQuickAsk: isQuickAskSession,

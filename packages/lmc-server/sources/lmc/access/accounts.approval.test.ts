@@ -45,6 +45,7 @@ vi.mock('@/storage/files', () => ({ getPublicUrl: (path: string) => `https://fil
 vi.mock('./sessionNotifications', () => ({ notifyAccountAccessChanged: (ids: string[]) => { state.notified.push(ids); } }));
 vi.mock('./nmemProvision', () => ({ provisionMemberNmemSpaceBestEffort: vi.fn(async () => ({ provisioned: false })) }));
 
+import { provisionMemberNmemSpaceBestEffort } from './nmemProvision';
 import { accountsService } from './accounts';
 import { memberPolicyStore } from './memberPolicies';
 import { onboardingStore } from './onboarding';
@@ -100,6 +101,19 @@ async function app() {
 }
 
 describe('POST /v1/lmc/accounts/:id/approve', () => {
+    it.each(['native', 'external-nmem', 'dual-shadow'])('provisions the external space only for compatible %s modes', async mode => {
+        vi.stubEnv('LMC_NMEM_API_URL', 'https://upstream');
+        vi.stubEnv('LMC_MEMORY_BACKEND', mode);
+        vi.mocked(provisionMemberNmemSpaceBestEffort).mockClear();
+        try {
+            const post = await app();
+            const response = await post('/v1/lmc/accounts/pending/approve', 'admin', {});
+            expect(response.statusCode, response.body).toBe(200);
+            expect(provisionMemberNmemSpaceBestEffort).toHaveBeenCalledTimes(mode === 'native' ? 0 : 1);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
     it('refuses anonymous (401), non-admins (403) and unknown fields (400) without lifting the gate', async () => {
         const post = await app();
         expect((await post('/v1/lmc/accounts/pending/approve', null, {})).statusCode).toBe(401);

@@ -116,7 +116,7 @@ export async function vectorRank(ids: string[], query: string, eligible: () => P
     return ranked.sort((a, b) => b.similarity - a.similarity).slice(0, 50).map(r => r.id);
 }
 
-async function index(id: string) {
+export async function indexMemory(id: string) {
     if (await memoryBackend() === 'external-nmem') return;
     const config = await configured();
     if (!config) return;
@@ -139,7 +139,7 @@ async function index(id: string) {
 export class IndexQueue {
     private running = 0;
     private waiting = new Set<string>();
-    constructor(private run = index) {}
+    constructor(private run = indexMemory) {}
 
     enqueue(id: string) {
         if (this.waiting.size >= 512) return false;

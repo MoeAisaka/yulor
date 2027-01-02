@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { db } from '@/storage/db';
 import { invalidate } from './embeddings';
 import { definition, writable, type Access } from './spaces';
 import { contentHash, guardCopy, lockSpace } from './store';
-import { checkSharedWrite } from './sanitizer';
+import { checkSharedRecord, checkSharedWrite, recordId } from './sanitizer';
 import { denied, fields, labels, lifecycle, MemoryError, memoryId, relation, spaceId } from './types';
 import { isAdmin } from './rbac';
 
@@ -43,16 +44,40 @@ export const backup = z.strictObject({
 export async function exportMemory(access: Access, id: string) {
     if (!isAdmin(access.actor)) denied();
     const grant = writable(access, id);
-    const [space, units, embeddings, snapshot, runs] = await db.$transaction([
-        db.lmcMemorySpace.findFirstOrThrow({ where: { ...definition(grant), archivedAt: null },
-            select: { id: true, name: true, description: true, distillEnabled: true, createdAt: true, updatedAt: true } }),
-        db.lmcMemoryUnit.findMany({ where: { spaceId: id } }),
-        db.lmcMemoryEmbedding.findMany({ where: { spaceId: id } }),
-        db.lmcMemoryWorkingSnapshot.findUnique({ where: { spaceId: id } }),
-        db.lmcMemoryDistillRun.findMany({ where: { targetSpaceId: id } }),
-    ]);
-    return { format: 'yulor-memory-v1', space, units, snapshot, runs,
-        embeddings: embeddings.map(e => ({ ...e, vectorInt8: Buffer.from(e.vectorInt8).toString('base64') })) };
+    return db.$transaction(async tx => {
+        const space = await tx.lmcMemorySpace.findFirstOrThrow({ where: { ...definition(grant), archivedAt: null },
+            select: { id: true, name: true, description: true, distillEnabled: true, createdAt: true, updatedAt: true } });
+        const snapshot = await tx.lmcMemoryWorkingSnapshot.findUnique({ where: { spaceId: id } });
+        const header = { format: 'yulor-memory-v1', space, snapshot };
+        // Count the compact JSON wire bytes, including delimiters and base64 expansion.
+        let remaining = LARGE_JSON_BODY_LIMIT;
+        function charge(value: unknown, comma = false) {
+            remaining -= Buffer.byteLength(JSON.stringify(value)) + Number(comma);
+            if (remaining < 0) throw new MemoryError(413, 'memory_backup_too_large');
+        }
+        charge({ ...header, units: [], embeddings: [], runs: [] });
+        async function collect<T>(page: (after: string) => Promise<T[]>, key: (row: T) => string) {
+            const result: T[] = [];
+            for (;;) {
+                const rows = await page(result.length ? key(result[result.length - 1]) : '');
+                if (!rows.length) return result;
+                for (const row of rows) {
+                    charge(row, result.length > 0);
+                    result.push(row);
+                }
+            }
+        }
+        const units = await collect(after => tx.lmcMemoryUnit.findMany({
+            where: { spaceId: id, id: { gt: after } }, orderBy: { id: 'asc' }, take: 16,
+        }), row => row.id);
+        const embeddings = await collect(async after => (await tx.lmcMemoryEmbedding.findMany({
+            where: { spaceId: id, memoryId: { gt: after } }, orderBy: { memoryId: 'asc' }, take: 128,
+        })).map(e => ({ ...e, vectorInt8: Buffer.from(e.vectorInt8).toString('base64') })), row => row.memoryId);
+        const runs = await collect(after => tx.lmcMemoryDistillRun.findMany({
+            where: { targetSpaceId: id, id: { gt: after } }, orderBy: { id: 'asc' }, take: 1,
+        }), row => row.id);
+        return { ...header, units, embeddings, runs };
+    }, { isolationLevel: 'RepeatableRead', timeout: 60000 });
 }
 
 function invalid(): never { throw new MemoryError(422, 'invalid_backup'); }
@@ -69,7 +94,8 @@ export async function restoreMemory(access: Access, data: z.output<typeof backup
         if (row.spaceId !== space.id || row.contentHash !== contentHash(row.title, row.content)
             || !!row.evolvesFromId !== !!row.evolvesRelation) invalid();
         const tags = labels.parse(JSON.parse(row.labelsJson));
-        checkSharedWrite(space.id, row.title, row.content, row.unitType, row.claimStatus, tags, row.labelsText, row.sourceRef);
+        checkSharedRecord(space.id, recordId(row.id), row.title, row.content, row.unitType, row.claimStatus,
+            tags, row.labelsText, row.sourceRef);
         const path = new Set<string>();
         let current: typeof row | undefined = row;
         while (current && !checked.has(current.id)) {
@@ -88,7 +114,7 @@ export async function restoreMemory(access: Access, data: z.output<typeof backup
     }
     for (const run of runs) {
         if (run.targetSpaceId !== space.id) invalid();
-        checkSharedWrite(space.id, run.jobKind, run.status, run.statsJson, run.watermarkJson, run.errorMessage);
+        checkSharedRecord(space.id, recordId(run.id), run.jobKind, run.status, run.statsJson, run.watermarkJson, run.errorMessage);
     }
     await db.$transaction(async tx => {
         await lockSpace(tx, grant);
@@ -100,7 +126,7 @@ export async function restoreMemory(access: Access, data: z.output<typeof backup
         const { id, ...metadata } = space;
         await tx.lmcMemorySpace.update({ where: { id }, data: metadata });
         for (const u of units) {
-            await guardCopy(tx, space.id, u.content);
+            await guardCopy(tx, space.id, u.content, recordId(u.id));
             await tx.lmcMemoryUnit.create({ data: { ...u, evolvesFromId: null } });
         }
         for (const u of units) {

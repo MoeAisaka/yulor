@@ -7,7 +7,9 @@ import { memberPolicyStore } from '../access/memberPolicies';
 import { isPendingApprovalBlocked } from '../access/pendingApproval';
 import { resolveSpecialistMemoryGrant } from '../specialists/memoryPolicy';
 import { specialistStore } from '../specialists/store';
-import { denied } from './types';
+import { marketplaceStore } from '../marketplace/store';
+import { loadAccountAudienceContext } from '../marketplace/audienceContext';
+import { MemoryError, denied } from './types';
 
 type Member = { id: string; role: LmcAccountRole; username?: string; topDeptId?: string };
 export type Actor = Member & {
@@ -18,6 +20,7 @@ export type Actor = Member & {
         id: string;
         scope: 'personal_only' | 'department_readonly' | 'public_shared_only';
         owner: Member;
+        generation?: string;
         readOnly: boolean;
     };
 };
@@ -50,13 +53,21 @@ async function member(id: string): Promise<Member> {
     return { id, role: row.role, username: memberPolicyStore.resolveRuntimeUsername(id, row.username), topDeptId };
 }
 
-export async function resolveActor(token: Verified): Promise<Actor> {
+async function checkMemory(member: Member, sharedOnly = false) {
+    const audience = sharedOnly ? null : await loadAccountAudienceContext(member.id);
+    if (!marketplaceStore.memoryEnabled(member.id, member.role, sharedOnly, audience)) {
+        throw new MemoryError(403, 'memory_disabled');
+    }
+}
+
+export async function resolveActor(token: Verified, configOnly = false): Promise<Actor> {
     if (!['web', 'device', 'session'].includes(token.kind)) denied();
     const scope = parseRuntimeScope(token.extras);
     if ((token.kind === 'session') !== !!scope || scope?.quickAsk || scope?.specialistChildWorker) denied();
     const actor = await member(token.userId);
     if (scope?.botMode === 'group') {
         if (scope.confidential || scope.specialistService || !hasLiveGroupSpeaker(scope.sessionId)) denied();
+        await checkMemory(actor, true);
         return { ...actor, group: true };
     }
     if (scope?.specialistService) {
@@ -72,11 +83,15 @@ export async function resolveActor(token: Verified): Promise<Actor> {
             || spec.serviceAccountId !== actor.id || run.specialistId !== spec.id || run.sessionId !== scope.sessionId
             || snap.machineId !== scope.machineId || snap.memoryOwnerId !== owner.id || snap.memoryScope !== spec.memoryScope
             || !['running', 'queued'].includes(run.status)) denied();
+        const allowed = snap.allowedMarketplaceItemIds ?? spec.execution?.allowedMarketplaceItemIds;
+        if (allowed?.length && !allowed.includes('nowledge-mem')) denied();
+        await checkMemory(owner, !!run.dingtalkGroupReplyTarget || spec.memoryScope !== 'personal_only');
         if (run.dingtalkGroupReplyTarget) return { ...actor, group: true };
         if (spec.memoryScope === 'personal_only' && !grant.specialistOwnerReadOnlySpaceId) denied();
         if (spec.memoryScope === 'department_readonly' && (!owner.topDeptId || grant.specialistDeptMemorySpace !== 'dept-' + owner.topDeptId)) denied();
-        return { ...actor, specialist: { id: spec.id, scope: spec.memoryScope, owner, readOnly: snap.permissionMode === 'read-only' } };
+        return { ...actor, specialist: { id: spec.id, scope: spec.memoryScope, owner, generation: spec.memoryGeneration, readOnly: snap.permissionMode === 'read-only' } };
     }
+    if (!configOnly) await checkMemory(actor);
     return { ...actor, web: token.kind === 'web', confidential: scope?.confidential };
 }
 
@@ -93,7 +108,8 @@ export function grants(actor: Actor): Grant[] {
     if (actor.group) return [shared];
     const spec = actor.specialist;
     if (spec) {
-        const list: Grant[] = [{ id: 'specialist:' + spec.id, kind: 'specialist', specialistId: spec.id,
+        const id = 'specialist:' + spec.id + (spec.generation ? '_' + spec.generation : '');
+        const list: Grant[] = [{ id, kind: 'specialist', specialistId: spec.id,
             ownerAccountId: spec.owner.id, writable: !spec.readOnly }];
         if (spec.scope === 'personal_only') list.push(personal(spec.owner, false));
         else {

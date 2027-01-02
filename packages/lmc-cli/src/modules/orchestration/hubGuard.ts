@@ -1,4 +1,4 @@
-import { isMemoryRead } from '@/modules/yulor/memoryTools';
+import { isMemoryRead, isMemoryWrite } from '@/modules/yulor/memoryTools';
 import { HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
 import { specialistToolAllowed, specialistWorkerTool, type SpecialistBirthContext } from '@/modules/yulor/specialistRuntime';
 import type { Metadata } from '@/api/types';
@@ -43,16 +43,18 @@ export function hubCodexMcpTools(
     offered: readonly string[] = HAPPY_MCP_TOOL_NAMES,
 ): Record<string, { approval_mode: 'approve' }> | undefined {
     // Specialist delegation comes from the launch envelope, never mutable orchestration metadata.
+    const memoryApproved = (name: string) => !birth?.specialistChildWorker && (isMemoryRead(name)
+        || ((birth?.permissionMode === 'default' || birth?.permissionMode === 'yolo') && isMemoryWrite(name)));
     if (birth?.allowChildWorkers || birth?.specialistChildWorker || birth?.memberRun) {
         const delivery = ['team_specialist', 'collab_room', 'publish_file', 'resource_hub_sync', 'change_title'];
         if (birth.memberRun && !birth.specialistChildWorker) {
             delivery.push('list_marketplace', 'list_machines', 'get_quota_status', 'read_session_transcript', 'read_member_workspace');
         }
         const names = offered.filter(name => specialistToolAllowed(name, birth)
-            && (specialistWorkerTool(name, birth) || delivery.includes(name) || isMemoryRead(name)));
+            && (specialistWorkerTool(name, birth) || delivery.includes(name) || memoryApproved(name)));
         return Object.fromEntries(names.map(name => [name, { approval_mode: 'approve' as const }]));
     }
-    const reads = offered.filter(name => isMemoryRead(name));
+    const reads = offered.filter(memoryApproved);
     if (metadata?.orchestration?.role === 'worker') reads.push('report_task');
     if (!isHub(metadata) && !reads.length) return undefined;
     const approved = isHub(metadata) ? [...HAPPY_MCP_TOOL_NAMES, ...reads] : reads;

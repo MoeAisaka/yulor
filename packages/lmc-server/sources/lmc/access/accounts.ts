@@ -25,6 +25,7 @@ import {
     onboardingStore,
     type OnboardingPreset,
 } from './onboarding';
+import { memoryBackend } from '../memory/config';
 import { provisionMemberNmemSpaceBestEffort } from './nmemProvision';
 import { assertUsernameAvailableForAccount } from './usernameAvailability';
 import {
@@ -74,6 +75,14 @@ async function validateOnboardingPreset(
         }
     }
     return preset;
+}
+
+// This hook runs after the account commit. A settings read failure must neither
+// contact an external service nor turn a successful registration into an error.
+async function provisionExternalMemory(input: { accountId: string; username: string }) {
+    if (!process.env.LMC_NMEM_API_URL?.trim()) return;
+    const mode = await memoryBackend().catch(() => null);
+    if (mode === 'external-nmem' || mode === 'dual-shadow') await provisionMemberNmemSpaceBestEffort(input);
 }
 
 export async function loadActor(id: string, tx: Pick<Prisma.TransactionClient, 'account'> = db): Promise<Actor> {
@@ -739,7 +748,7 @@ export const accountsService = {
         });
         memberPolicyStore.setApprovalPending(target.id, false, actorId);
         const runtimeUsername = memberPolicyStore.resolveRuntimeUsername(target.id, target.username) ?? target.id;
-        await provisionMemberNmemSpaceBestEffort({ accountId: target.id, username: runtimeUsername });
+        await provisionExternalMemory({ accountId: target.id, username: runtimeUsername });
         sharingChanges.emit('change', { kind: 'account', resourceId: target.id, accountIds: [actorId, target.id] });
         notifyAccountAccessChanged([actorId, target.id]);
         return {
@@ -1092,7 +1101,7 @@ export const accountsService = {
                 }
             }
             onboardingStore.deleteInvitationPreset(committed.invitationId);
-            await provisionMemberNmemSpaceBestEffort({ accountId: committed.id, username });
+            await provisionExternalMemory({ accountId: committed.id, username });
             return { id: committed.id };
         } catch (error) {
             if ((error as { code?: string }).code === 'P2002') throw new AccessError(409, 'username_taken', '此用户名不可用');
