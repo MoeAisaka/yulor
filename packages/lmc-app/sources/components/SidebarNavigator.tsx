@@ -21,7 +21,7 @@ import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { DesktopNavRail, RAIL_LOGO_OFFSET } from './lmc/DesktopNavRail';
 import { DesktopBrandLogo } from './lmc/DesktopBrandLogo';
-import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_INSET, desktopShellTop, isMacTauriShell, railCardScale, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './lmc/desktopShell';
+import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_RAIL_CARD_WIDTH, DESKTOP_SIDEBAR_INSET, desktopShellTop, isMacTauriShell, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -37,7 +37,7 @@ const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
 /**
  * The open sidebar. It lies over the page at its full width and never changes size: collapsing fades
- * what is on the card and narrows the card's face into the rail's (`sidebarMotion.web.ts`), then hides
+ * what is on the card and slides the card itself into the rail's (`sidebarMotion.web.ts`), then hides
  * it all, so Tab goes to the rail and not through an invisible list.
  */
 const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
@@ -48,7 +48,7 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     return (
         <View
             ref={ref}
-            style={[{ flex: 1, width }, Platform.OS === 'web' ? ({ '--lmc-rail-card-scale': railCardScale(width).toFixed(4) } as object) : null]}
+            style={[{ flex: 1, width }, Platform.OS === 'web' ? ({ '--lmc-rail-card-width': `${DESKTOP_RAIL_CARD_WIDTH}px` } as object) : null]}
             aria-hidden={collapsed}
             pointerEvents={collapsed ? 'none' : 'auto'}
             {...(Platform.OS === 'web'

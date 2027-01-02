@@ -148,11 +148,11 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, card
         >
             {/* On the web the rail stands on the drawer (SidebarNavigator); native needs its own ground. Either is the page's, with no line beside it. */}
             {Platform.OS === 'web' ? null : <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: canvas }} />}
-            {/* The open sidebar's card at the rail's width: same corner, border, shadow and skin. */}
+            {/* The open sidebar's card at the rail's width: same corner, border, shadow and skin. On the web that card slides into exactly this one, which only then shows. */}
             <View
                 pointerEvents="none"
                 testID="rail-surface"
-                {...data({ lmcSurface: 'panel', lmcRailFade: 'true' })}
+                {...data({ lmcSurface: 'panel', lmcRailCard: 'true' })}
                 style={[
                     { position: 'absolute', top: cardTop, bottom: bottomInset + DESKTOP_SIDEBAR_INSET, left: DESKTOP_SIDEBAR_INSET, right: DESKTOP_SIDEBAR_INSET, borderRadius: DESKTOP_SIDEBAR_RADIUS, backgroundColor: theme.colors.surface },
                     lmcSurfaceBorder(theme),

@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.250 — One-piece sidebar and smoother motion",
+  "latestTitle": "Yulor 2.10.251 — Round sidebar corners and bottom actions",
   "entries": [
+    {
+      "title": "Yulor 2.10.251 — Round sidebar corners and bottom actions",
+      "summary": "2027-01-02 · The desktop sidebar keeps its round corners while it collapses and expands. New session and Search move to the bottom.",
+      "markdown": "- **Sidebar motion** The card now slides instead of being squeezed sideways, so its corners and border keep their shape all the way and no longer flash square. The shadow moves with the card.\n- **Bottom actions** On desktop, New session and Search now sit above the account row, as in the mobile drawer. The top keeps only the brand row and its shortcuts. Search on the collapsed rail opens the sidebar and focuses the field at the bottom.\n- **Search field** On the web the field now slides and fades in, so its round ends keep their shape.\n- **Version** Web only. Agent remains at 1.2.386."
+    },
     {
       "title": "Yulor 2.10.250 — One-piece sidebar and smoother motion",
       "summary": "2027-01-02 · The desktop sidebar is now a single rounded card, and collapsing it no longer reflows the chat on every frame.",

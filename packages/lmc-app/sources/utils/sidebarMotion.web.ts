@@ -6,8 +6,13 @@ import { motionIsOff, watchMotionOff } from './lmc/sessionListMotion';
  *
  * - what is on the sidebar's card fades where it stands; of it and the rail's icons, the one that leaves
  *   goes first, so icons and words are never read through each other;
- * - the card's face narrows once it is empty, and fills only once it is wide again, so no word is ever
- *   seen outside it; it ends as the rail's card, and the two trade places at that width;
+ * - the card narrows once it is empty, and fills only once it is wide again, so no word is ever seen
+ *   outside it. Nothing is scaled, which would squash its round corners: the card slides to the left behind
+ *   its own left edge, which stays (SidebarCardFace). It ends as the rail's card, and the two trade places
+ *   there, one exactly over the other. Where it ends is measured from its own width, so a window resized on
+ *   the way changes nothing about the slide and never pulls the card in behind that edge;
+ * - with gentle motion nothing slides: the cards trade places between the words and the icons, in one step,
+ *   so there is one whole card on every frame, and only what is on them fades;
  * - what stands in the page glides over from where it was, as far as its own pane has room for that
  *   (`playSidebarShift`).
  *
@@ -24,12 +29,14 @@ html:not([data-lmc-motion="off"]) [data-lmc-sidebar-toggle="true"]{animation:lmc
 [data-lmc-sidebar-ground]{transition:background-color ${D} ease}
 [data-lmc-sidebar-panel]{transition:visibility 0s}
 [data-lmc-sidebar-panel="collapsed"]{visibility:hidden;transition-delay:${D}}
-[data-lmc-sidebar-surface]{transform-origin:left center;transition:transform ${D} ${EASE},opacity calc(${D} * .2) ease}
-[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-surface]{opacity:0;transform:scaleX(var(--lmc-rail-card-scale,.2));transition-duration:calc(${D} * .85),calc(${D} * .4);transition-delay:calc(${D} * .15),calc(${D} * .6)}
+[data-lmc-sidebar-surface]{transition:transform ${D} ${EASE}}
+[data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-surface]{transform:translate3d(calc(var(--lmc-rail-card-width,100%) - 100%),0,0);transition-duration:calc(${D} * .85);transition-delay:calc(${D} * .15)}
 [data-lmc-sidebar-content]{transition:opacity calc(${D} * .6) ease calc(${D} * .4)}
 [data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-content]{opacity:0;transition-duration:calc(${D} * .2);transition-delay:0s}
 [data-lmc-nav-rail]{transition:visibility 0s}
 [data-lmc-nav-rail="closed"]{visibility:hidden;transition-delay:${D}}
+[data-lmc-rail-card]{transition:visibility 0s linear ${D}}
+[data-lmc-nav-rail="closed"] [data-lmc-rail-card]{visibility:hidden;transition-delay:0s}
 [data-lmc-rail-fade]{transition:opacity calc(${D} * .7) ease calc(${D} * .3)}
 [data-lmc-nav-rail="closed"] [data-lmc-rail-fade]{opacity:0;transition-duration:calc(${D} * .3);transition-delay:0s}
 [data-lmc-desktop-logo]{transition:opacity calc(${D} * .65) ease,transform calc(${D} * .65) ${EASE}}
@@ -38,7 +45,8 @@ html:not([data-lmc-motion="off"]) [data-lmc-sidebar-toggle="true"]{animation:lmc
 [data-lmc-nav-rail="open"]:has([data-lmc-rail-toggle] :focus-visible) ${LOGO_GIVES_WAY}
 [data-lmc-nav-rail="open"] [data-lmc-rail-toggle]:has(:focus-visible) [data-lmc-rail-toggle-icon]{opacity:1;transform:none}
 html[data-lmc-motion="gentle"] [data-lmc-sidebar-surface]{transform:none!important}
-html[data-lmc-motion="gentle"] [data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-surface]{transition-delay:0s}
+html[data-lmc-motion="gentle"] :is([data-lmc-sidebar-face],[data-lmc-rail-card]){transition:visibility 0s linear calc(${D} * .3)}
+html[data-lmc-motion="gentle"] [data-lmc-sidebar-panel="collapsed"] [data-lmc-sidebar-face]{visibility:hidden}
 [data-lmc-resource-window]{transition:opacity var(--lmc-motion-duration,180ms) ease,transform ${D} ${EASE},visibility 0s var(--lmc-motion-duration,180ms)}
 [data-lmc-resource-window="open"]{transition-delay:0s}
 @media(prefers-reduced-motion:reduce){[data-lmc-sidebar-shell="true"],[data-lmc-sidebar-shell="true"] *{transition-duration:0ms!important}[data-lmc-sidebar-panel],[data-lmc-sidebar-panel] *,[data-lmc-nav-rail],[data-lmc-nav-rail] *{transition-delay:0s!important}[data-lmc-resource-window]{transition:none!important}[data-lmc-sidebar-toggle="true"]{animation:none!important}}

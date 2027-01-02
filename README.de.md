@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.250` · `Agent 1.2.386`** — Die Desktop-Seitenleiste bildet jetzt eine Karte. Beim Einklappen wird der Chat nicht mehr ständig neu umbrochen. Lange Dateinamen werden gekürzt, damit die Schaltfläche zum Schließen sichtbar bleibt.
+> **`v2.10.251` · `Agent 1.2.386`** — Die Seitenleiste behält beim Ein- und Ausklappen am Desktop ihre abgerundeten Ecken. Neue Sitzung und Suche stehen jetzt unten direkt über dem Konto.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -7,7 +7,7 @@ vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions:
 vi.mock('@/sync/storage', () => ({ useSettingMutable: () => [false, vi.fn()] }));
 vi.mock('@/utils/responsive', () => ({ useIsTablet: () => true }));
 
-import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_LOGO_TOP, DESKTOP_SIDEBAR_RADIUS, desktopShellTop, railCardScale, resolveDesktopLeftInset, resolveDesktopShellCanvas, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
+import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_LOGO_TOP, DESKTOP_RAIL_CARD_WIDTH, DESKTOP_SIDEBAR_INSET, DESKTOP_SIDEBAR_RADIUS, desktopShellTop, resolveDesktopLeftInset, resolveDesktopShellCanvas, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
 
 describe('desktop shell', () => {
     beforeEach(() => useDesktopShell.setState({ standaloneExpanded: false, searchRequests: 0 }));
@@ -58,8 +58,9 @@ describe('desktop shell', () => {
 
 describe('the sidebar card', () => {
     it('narrows into exactly the rail\'s card', () => {
-        // 300px open: a 284px card that ends as the rail's 48px one.
-        expect(railCardScale(300)).toBeCloseTo(48 / 284);
+        expect([DESKTOP_RAIL_CARD_WIDTH, DESKTOP_NAV_RAIL_WIDTH - DESKTOP_SIDEBAR_INSET * 2]).toEqual([48, 48]);
+        // Even there the corners on the left and on the right have room beside each other.
+        expect(DESKTOP_RAIL_CARD_WIDTH).toBeGreaterThan(DESKTOP_SIDEBAR_RADIUS * 2);
         expect(DESKTOP_SIDEBAR_RADIUS).toBeGreaterThanOrEqual(20);
         // The logo stands in the middle of it.
         expect(DESKTOP_LOGO_LEFT + DESKTOP_LOGO_SIZE / 2).toBe(DESKTOP_NAV_RAIL_WIDTH / 2);

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.250` · `Agent 1.2.386`** — La barra lateral de escritorio se reúne en una sola tarjeta. Al contraerla, el chat deja de reajustarse en cada fotograma. Los nombres largos se acortan para que el botón de cerrar siga visible.
+> **`v2.10.251` · `Agent 1.2.386`** — La barra lateral de escritorio conserva las esquinas redondeadas al abrirse y cerrarse. Nueva sesión y Buscar están ahora abajo, justo encima de la cuenta.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

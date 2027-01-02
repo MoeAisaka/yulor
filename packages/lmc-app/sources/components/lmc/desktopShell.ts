@@ -24,6 +24,8 @@ export const DESKTOP_LOGO_TOP = 22;
 /** The open sidebar and the rail are the same floating card: one inset from the window, one corner, two widths. */
 export const DESKTOP_SIDEBAR_INSET = 8;
 export const DESKTOP_SIDEBAR_RADIUS = 20;
+/** How wide the rail's card is: what is left to see of the open card once it has slid all the way. */
+export const DESKTOP_RAIL_CARD_WIDTH = DESKTOP_NAV_RAIL_WIDTH - DESKTOP_SIDEBAR_INSET * 2;
 /** How much lower both cards start in the Mac shell, whose window buttons lie over the page's top-left corner. */
 export const MAC_WINDOW_BUTTONS_DROP = 31;
 const NATIVE_SIDEBAR_WIDTH = 360;
@@ -63,11 +65,6 @@ export const macWindowButtonsDrop = () => (isMacTauriShell() ? MAC_WINDOW_BUTTON
 /** The line the open sidebar, the rail and the logo over them are all measured from, so none of them moves when one gives way to the other. */
 export function desktopShellTop(safeAreaTop: number): number {
     return (Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeAreaTop) : safeAreaTop) + macWindowButtonsDrop();
-}
-
-/** How wide the rail's card is beside the open one, for the card that narrows into it. */
-export function railCardScale(sidebarWidth: number): number {
-    return (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_SIDEBAR_INSET * 2) / (sidebarWidth - DESKTOP_SIDEBAR_INSET * 2);
 }
 
 /** Takes everything inside out of the Tab order and away from screen readers; a faded-out panel needs more than opacity. */

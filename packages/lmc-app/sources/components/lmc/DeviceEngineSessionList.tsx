@@ -270,7 +270,7 @@ export interface SessionSearchRowProps {
 
 const SearchLayer = (Platform.OS === 'web' ? View : Animated.View) as typeof Animated.View;
 
-/** Search field plus the new-session button, right under the brand row in the sidebar. */
+/** Search field plus the new-session button, right above the account in the sidebar and the phone's drawer. */
 export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, focusRequest = 0 }: SessionSearchRowProps) => {
     const theme = useShellTheme('sidebar');
     const colors = shellListColors(lmcColors(theme), useMainShellSkin());
@@ -310,12 +310,12 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
     }));
     const contentStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, (progress.value - 0.45) / 0.55) }));
     const composeStyle = useAnimatedStyle(() => ({ opacity: 1 - progress.value }));
-    // On the web the field has its full width from the start and only settles out of the toggle's side,
-    // so opening it lays nothing out.
+    // On the web the field has its full width from the start and only slides in from the toggle's side:
+    // opening it lays nothing out, and its round ends are never squashed.
     const webTiming = `${presence.durationMs}ms cubic-bezier(.22,1,.36,1)`;
     const webPanelStyle = {
-        width: '100%', opacity: presence.shown ? 1 : 0, transformOrigin: 'right center',
-        transform: presence.shown || motion !== 'full' ? 'none' : 'scaleX(.86)', transition: `opacity ${webTiming}, transform ${webTiming}`,
+        width: '100%', opacity: presence.shown ? 1 : 0,
+        transform: presence.shown || motion !== 'full' ? 'none' : 'translate3d(16px, 0, 0)', transition: `opacity ${webTiming}, transform ${webTiming}`,
     } as object;
     const webComposeStyle = { opacity: open ? 0 : 1, transition: `opacity ${webTiming}` } as object;
 

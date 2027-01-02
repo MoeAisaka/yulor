@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.250` · `Agent 1.2.386`** — Sur ordinateur, la barre latérale tient dans une seule carte et se replie sans réorganiser le chat à chaque image. Les noms de fichiers longs sont abrégés pour garder le bouton de fermeture visible.
+> **`v2.10.251` · `Agent 1.2.386`** — Sur ordinateur, la barre latérale garde ses coins arrondis quand elle se déplie ou se replie. Nouvelle session et Recherche se trouvent désormais en bas, juste au-dessus du compte.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>
