@@ -32,9 +32,9 @@ type RecordInput = z.output<typeof record>;
 // Unlike the search hash, this baseline covers exact prose and editable metadata.
 // Only a successful import advances it. Local edits leave it intact.
 function importHash(row: Pick<ReturnType<typeof unitData>, 'title' | 'content' | 'labelsJson' | 'importance'
-    | 'claimStatus' | 'unitType' | 'eventStart' | 'eventEnd'>) {
+    | 'claimStatus' | 'unitType' | 'eventStart' | 'eventEnd'> & { lifecycleState: string }, dated: boolean) {
     return createHash('sha256').update(JSON.stringify([row.title, row.content, row.labelsJson, row.importance,
-        row.claimStatus, row.unitType, row.eventStart, row.eventEnd])).digest('hex');
+        row.claimStatus, row.unitType, row.eventStart, row.eventEnd, row.lifecycleState, dated])).digest('hex');
 }
 
 async function fetchRecords(remote: NonNullable<Input['remote']>, source: string) {
@@ -131,8 +131,9 @@ export async function importNmem(access: Access, input: Input) {
                 eventStart: item.event_start === undefined ? prior?.eventStart ?? null : item.event_start,
                 eventEnd: item.event_end === undefined ? prior?.eventEnd ?? null : item.event_end,
             }, ref);
-            return { ...values, lastImportHash: importHash(values), id, sourceKind: 'nmem_import', createdAt, updatedAt: item.updated_at ?? createdAt,
-                lifecycleState: item.lifecycle_state ?? (replaced.has(item.id) ? 'superseded' : prior?.lifecycleState ?? 'active') };
+            const lifecycleState = item.lifecycle_state ?? (replaced.has(item.id) ? 'superseded' : prior?.lifecycleState ?? 'active');
+            return { ...values, lifecycleState, lastImportHash: importHash({ ...values, lifecycleState }, !!item.updated_at),
+                id, sourceKind: 'nmem_import', createdAt, updatedAt: item.updated_at ?? createdAt };
         });
         for (const [i, row] of data.entries()) {
             await guardCopy(tx, space.id, row.content, recordId(items[i].id, i));
@@ -140,11 +141,15 @@ export async function importNmem(access: Access, input: Input) {
         const blocked = new Map<string, string>();
         const conflict = (prior: typeof previous[number], incoming?: Date) => {
             if (input.overwriteLocal) return;
-            if (prior.lifecycleState === 'archived') return 'local_archived';
-            if (prior.lifecycleState === 'superseded') return 'local_superseded';
-            if (incoming && prior.updatedAt > incoming) return 'local_newer';
             if (!prior.lastImportHash) return 'missing_baseline';
-            if (prior.lastImportHash !== importHash(prior)) return 'local_modified';
+            // An undated import uses a local write time, never an upstream version clock.
+            if (prior.lastImportHash === importHash(prior, false)) return;
+            if (prior.lastImportHash !== importHash(prior, true)) {
+                if (prior.lifecycleState === 'archived') return 'local_archived';
+                if (prior.lifecycleState === 'superseded') return 'local_superseded';
+                return 'local_modified';
+            }
+            if (incoming && prior.updatedAt > incoming) return 'local_newer';
         };
         const edits: typeof data = [];
         const links = items.map((item, i) => {
@@ -157,7 +162,7 @@ export async function importNmem(access: Access, input: Input) {
                 prior.evolvesRelation !== (parent ? item.evolves_relation ?? 'replaces' : null))) {
                 throw new MemoryError(409, 'import_source_conflict', undefined, recordId(item.id, i));
             }
-            if (importHash(prior) !== row.lastImportHash || prior.lifecycleState !== row.lifecycleState
+            if (importHash(prior, !!item.updated_at) !== row.lastImportHash
                 || (item.updated_at && prior.updatedAt.getTime() !== item.updated_at.getTime())) {
                 const reason = conflict(prior, item.updated_at);
                 if (reason) blocked.set(row.id, reason);
@@ -191,6 +196,7 @@ export async function importNmem(access: Access, input: Input) {
         });
         const fresh = data.filter(row => !existing.has(row.id) && !blocked.has(row.id));
         if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits, conflicts };
+        const editsById = new Map(edits.map(row => [row.id, row]));
         for (const { id, createdAt, ...fields } of edits) {
             await tx.lmcMemoryUnit.update({ where: { id, spaceId: space.id }, data: fields });
             await tx.lmcMemoryEmbedding.deleteMany({ where: { memoryId: id, spaceId: space.id } });
@@ -205,8 +211,14 @@ export async function importNmem(access: Access, input: Input) {
             await tx.lmcMemoryUnit.update({ where: { id: row.id, spaceId: space.id },
                 data: { evolvesFromId: parent, evolvesRelation, updatedAt: row.updatedAt } });
             if (evolvesRelation === 'replaces' && existing.has(parent)) {
-                await tx.$executeRaw`UPDATE LmcMemoryUnit SET lifecycleState = 'superseded'
-                    WHERE id = ${parent} AND spaceId = ${space.id} AND lifecycleState = 'active'`;
+                const before = editsById.get(parent) ?? existing.get(parent)!;
+                if (before.lifecycleState !== 'active') continue;
+                const dated = before.lastImportHash === importHash(before, true);
+                await tx.lmcMemoryUnit.updateMany({
+                    where: { id: parent, spaceId: space.id, lifecycleState: 'active' },
+                    data: { lifecycleState: 'superseded', updatedAt: before.updatedAt,
+                        lastImportHash: importHash({ ...before, lifecycleState: 'superseded' }, dated) },
+                });
             }
         }
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });

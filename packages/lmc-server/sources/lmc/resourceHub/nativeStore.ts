@@ -803,6 +803,28 @@ function readState(): PersistedNativeResourceHubState {
     return state;
 }
 
+const indexListeners = new Set<() => void>();
+export function onPublicIndexChange(listener: () => void) {
+    indexListeners.add(listener);
+    return () => { indexListeners.delete(listener); };
+}
+
+/** A single consistent read of the public catalog, including inherited permissions. */
+export function publicIndexSource() {
+    const state = readState();
+    const topicIds = buildTopicIdsByResource(state.topics);
+    const names = new Map(state.topics.map(topic => [topic.id, topic.name]));
+    return {
+        totalResources: state.resources.length,
+        resources: state.resources.filter(record => isPublicGroupResource(state, record)).map(record => ({
+            id: record.id, name: record.name, description: record.description, conclusion: record.conclusion,
+            project: record.project, type: record.type,
+            topics: (topicIds.get(record.id) ?? []).map(id => names.get(id)!),
+            authorNames: [record.ownerName, record.createdByName].filter(Boolean),
+        })),
+    };
+}
+
 /**
  * Copy-on-write transactional mutation: mutates a detached clone of current state,
  * persists atomically via temp+rename (cleaning up temp file on error), and swaps the
@@ -829,6 +851,10 @@ function commitState<T>(
     cache = { filePath, exists: true, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, state: draft };
     if (options?.broadcast !== false) {
         notifyResourceHubChanged();
+        // Only after durable publication. Favorites, views and likes skip broadcasts.
+        for (const listener of indexListeners) {
+            try { listener(); } catch { /* The optional index cannot fail a catalog write. */ }
+        }
     }
     return { result, state: draft };
 }

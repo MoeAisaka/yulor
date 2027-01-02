@@ -1799,7 +1799,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Mutating/exec workspace tools are never pre-approved: bypass/yolo still auto-approves
         // them through the SDK and permission handler, other modes ask the user first.
         allowedTools: happyServer.toolNames
-            .filter(toolName => !isWorkspaceMutatingTool(toolName) && !isMemoryWrite(toolName))
+            .filter(toolName => !isWorkspaceMutatingTool(toolName) && !isMemoryWrite(toolName) && toolName !== 'memory_distill')
             .map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             currentRunMode = newMode;

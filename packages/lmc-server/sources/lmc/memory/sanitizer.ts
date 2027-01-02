@@ -9,7 +9,7 @@ const rules: Record<string, RegExp> = {
     privileged_command: /\b(?:ssh|scp|sudo|sshpass)\b/i,
     email: /[\w.+-]{1,128}@[\w.-]{1,255}\.[a-z]{2,63}\b/i,
     // A ten-digit sequence requires formatting or a country code. Bare epochs are common.
-    phone: /(?<!\d)(?:(?:\+?86[ -]?)?1[3-9]\d(?:[ -]?\d{4}[ -]?\d{4}|\d{2}[ -]\d{6})|(?:\(0\d{2,3}\)[ -]?|0\d{2,3}[ -])\d{3,4}[ -]?\d{4}|(?:\+?1[ -]?\d{3}[ -]?|\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]?\d{4}|\+[1-9](?:[ ()-]{0,3}\d){8,14})(?![a-z0-9])/i,
+    phone: /(?<!\d)(?!0\d{9}(?!\d))(?:(?:\+?86[ -]?)?1[3-9]\d(?:[ -]?\d{4}[ -]?\d{4}|[ -]\d{3}[ -]\d{5}|\d{2}[ -]\d{6})|(?:\(0\d{2,3}\)|0\d{2,3})[ \t]*-?[ \t]*\d{3,4}[ -]?\d{4}|(?:\+?1[ -]?\d{3}[ -]?|\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]?\d{4}|\+[1-9](?:[ ()-]{0,3}\d){8,14})(?!\d)/i,
     personal_id: /(?<!\d)(?:\d{17}[\dx]|\d{3}-\d{2}-\d{4})(?![a-z0-9])/i,
     confidential: /exec[-_ ]?conf\b|高管机密|机密信息|\bconfidential\b|personal:[\w-]+:|family[-_ ]only|家庭私密/i,
 };

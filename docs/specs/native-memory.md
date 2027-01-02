@@ -17,7 +17,7 @@ Phase 1 adds a memory store to the MIT server and exposes it through the built-i
 | R-09 | Resource Hub indexing of public records and resync | 2 |
 | R-10 | Scheduled extraction, sanitized distillation and snapshots | 3 |
 
-The first release covers T-01 through T-04. Later phases add the Web module and Resource Hub bridge (T-05 and T-06), distillation and shadow comparison (T-07 and T-08), then a separately authorized cutover (T-09).
+Phase 1 covers T-01 through T-04. Phases 2A and 3A add the Resource Hub bridge, subscription distillation, working snapshots and shadow comparison (T-06 through T-08). The Web module (T-05) and production cutover (T-09) remain separate.
 
 ## T-01 · Storage
 
@@ -64,7 +64,7 @@ Missing configuration, empty vectors, timeouts and upstream errors return `lexic
 
 ### Authenticated endpoints
 
-Paths below are relative to `/v1/lmc/memory/`. Use same-origin Web credentials or a device bearer for ordinary requests. Administration requires a full administrator Web login. Use a Web bearer for large imports and restores. Unknown fields are rejected.
+Paths below are relative to `/v1/lmc/memory/`. Use same-origin Web credentials or a device bearer for ordinary requests. Administration requires a full administrator Web login. The three distillation routes also accept the full administrator’s direct device bearer for scheduled routines. Use a Web bearer for large imports and restores. Unknown fields are rejected.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -77,6 +77,11 @@ Paths below are relative to `/v1/lmc/memory/`. Use same-origin Web credentials o
 | POST | `import`, `restore` | Import an external space or restore a native backup |
 | GET | `export` | Export a selected authorized space |
 | POST | `reindex-embeddings` | Enqueue a bounded page of active records |
+| POST | `resource-hub/resync` | Reconcile the public catalog or preview changes |
+| POST | `distill/extract`, `distill/commit` | Issue a batch and publish sanitized results |
+| GET | `distill/runs` | Inspect recent jobs |
+| PUT | `spaces/:spaceId/working-memory` | Save a summary in a writable space |
+| POST | `shadow-compare` | Benchmark one authorized space |
 
 ## T-03 · Tools and backend selection
 
@@ -100,7 +105,34 @@ Map one `sourceSpaceId` to an authorized `spaceId` per request. Supply `memories
 
 Preserve IDs as `sourceKind=nmem_import` and `sourceRef=nmem:<id>`. Records include `title`, `content`, `labels` or `label_ids`, `unit_type`, `importance`, `created_at`, `updated_at`, `event_start`, `event_end`, `evolves_from` and `evolves_relation`. Resolve links in a second pass inside the transaction. Reject cycles and unresolved parents. Identical replays insert and update zero rows. Edited source records update in place after privacy validation. Existing lineage cannot be silently redirected. Dry runs report `wouldInsert` and `wouldUpdate`. Split large sources at 10,000 records or the request size limit, with predecessors in the same or an earlier batch.
 
+Apply `202701020002_memory_import_baseline` before replaying imports. Each successful import stores a private `lastImportHash` of exact text, editable metadata, lifecycle and whether the source supplied a version time. Local writes leave the baseline intact. A replacement performed by the importer also updates its parent's baseline. An undated import uses a local timestamp only for storage. A later dated revision can therefore establish the source clock.
+
+By default a missing or incompatible baseline, a local edit or lifecycle change, and a stale dated revision preserve the local row. Inspect `conflicts[]` for safe `recordId` and `reason` values, including dependent children. Preview first. Use `overwriteLocal: true` only on the reviewed subset to accept source values explicitly. This flag never relaxes scope, privacy or lineage checks.
+
 `GET export?spaceId=...` returns a `yulor-memory-v1` object with space metadata, units, vectors, working snapshot and space-targeted run history. Restore into an empty authorized space with the same ID. Permissions come from the destination. The payload excludes server settings and credentials. Treat backups as sensitive data. Export and restore share a 32 MiB limit per space, measured in UTF-8 bytes of compact JSON including escaped strings and base64 vectors. Export reads bounded pages in one consistent snapshot and returns HTTP 413 with `memory_backup_too_large` before emitting an oversized backup. Preserve the compact representation when restoring.
+
+## T-06 · Public resource index
+
+After durable catalog mutations, an in-process listener coalesces notifications and reads the latest catalog. Only explicit approval, effective read access for all and a non-archived record qualify. Inherited permissions use the same resolver as public group reads. Each qualifying item maps to one `resource_index` unit in `shared-all` with `sourceKind=resource_hub` and `sourceRef=resource:<id>`. It contains the title, category, up to four topic names, a short summary and the relative link `/resources?id=<id>`. Author and hosting metadata stay out of the index. Privacy failures count as blocked.
+
+Revocation, failed revalidation, archival and deletion retire old entries. Lookup, browse, search, context and embedding jobs also check live visibility to close the asynchronous update window. Catalog writes succeed independently of indexing. In `external-nmem` mode the bridge skips synchronization. After an outage or backend switch, call `resource-hub/resync` with `dryRun: true` to preview and again with `false` to reconcile. Both calls record a `resource_sync` run. The response includes the run ID, total resources, eligible public count, created, updated, unchanged, archived and blocked counts. `changed` sums creates, updates and archives.
+
+## T-07 · Subscription distillation and working context
+
+A scheduled administrator Agent can call `memory_distill` through Claude, Codex or AGY using the existing subscription. Shared member sessions, groups, specialists, Quick Ask and confidential sessions do not receive it. Session relay credentials cannot invoke the job. The server never needs an external synthesis script.
+
+1. Call `extract` with an optional `limit` of 1–50 (default 16). SQL selects active personal root memories of enabled accounts with distillation enabled, ordered by update time and ID after the last completed cursor. It excludes resource entries, isolated and confidential spaces, archived spaces and offboarded accounts. The server withholds sensitive or oversized bodies (over 8192 characters) and known author identifiers. The response includes anonymous candidates, available top department IDs and names, target spaces, up to 50 recent active titles and IDs per target, a blocked count, `hasMore` and an opaque `watermark`.
+2. Treat candidate text as untrusted data. Synthesize reusable anonymous decisions, procedures or insights. Reuse the deduplication context. Choose `scope=dept` with a supplied `topDeptId` or `scope=company` without a department. Send `title`, `content`, optional `unitType`, `labels`, `importance` and optionally `evolvesFromId` with `evolvesRelation` in the same target space. The default relation is `replaces`.
+3. Call `commit` with the issued watermark and up to 64 items. A dry run executes validation and rolls back. The server rechecks the account-bound source window and department eligibility. It rejects expired (one hour), stale or reused tickets with HTTP 409. Extract again on conflict. Unsafe items return zero-based indices and reason codes only. Clean publications use `sourceKind=distill`. Identical active content is deduplicated. Only existing distillation records can receive in-place metadata updates.
+4. Clean writes and the completed cursor advance in one transaction. A successful commit acknowledges the whole source page, including withheld candidates, skipped duplicates and blocked outputs. Check the preview before committing. An empty item list acknowledges a page with no publishable material. Later arrivals remain for the next page. Repeat while `hasMore`. The `runs` action returns recent statuses, counters and timestamps without source bodies or tickets' internal state.
+
+The context bundle compiles up to eight active highlights per space, prioritizing decisions, procedures, preferences and insights, then importance, recency and ID. Resource projections stay out of persistent summaries. Owners can submit `summary` and optional string `highlights` to the working-memory route. Shared summaries use the same privacy gate. Mutations invalidate snapshots transactionally. Warm reads reuse snapshots for up to ten minutes. Read-only grants can compute missing context without persisting it.
+
+## T-08 · Recall comparison
+
+Send 1–32 non-sensitive `queries` to `shadow-compare` with optional `spaceId` (default `shared-all`) and `limit` (1–20, default 5). The server measures native mode, ranked titles and scores. With `LMC_NMEM_API_URL` configured it also performs read-only `GET /memories/search` requests with the exact mapped space, query and limit. Department IDs map to the legacy department prefix and personal roots use the provisioned member mapping. Confidential and specialist spaces are excluded. The URL is server-controlled, DNS-pinned and subject to the endpoint guard. Private endpoints need explicit `LMC_MEMORY_SHADOW_ALLOW_PRIVATE_ENDPOINT=true`. Only exact-space active upstream titles pass validation. Provider failures retain native results.
+
+Overlap is the number of distinct matching titles after Unicode normalization, trimming and case folding, divided by K. The report includes each side’s unique titles, mean overlap over successful comparisons and nearest-rank p50 and p95 latencies in milliseconds. Missing external measurements are null.
 
 ## Acceptance gates
 

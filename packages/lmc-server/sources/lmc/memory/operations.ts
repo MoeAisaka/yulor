@@ -4,7 +4,8 @@ import { memoryBackend } from './config';
 import { resolveActor, type Actor, type Verified } from './rbac';
 import { searchMemory } from './search';
 import { provision, type Access } from './spaces';
-import { addMemory, browseMemory, evolveMemory, getContextBundle, getMemoryById, updateMemory } from './store';
+import { getContextBundle } from './workingMemory';
+import { addMemory, browseMemory, evolveMemory, getMemoryById, updateMemory } from './store';
 import { add, browse, denied, edit, evolve, locator, MemoryError, page, search } from './types';
 
 function operation<T>(method: 'GET' | 'POST' | 'PATCH', path: string, group: boolean,

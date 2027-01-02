@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Prisma, LmcMemoryUnit } from '@/generated/client';
 import { db } from '@/storage/db';
+import { visibleRows } from './resourceProjection';
 import { changed } from './embeddings';
 import { checkSharedRecord, recordId } from './sanitizer';
 import { readable, writable, type Access } from './spaces';
@@ -49,7 +50,8 @@ export async function getMemoryById(access: Access, input: Locator) {
     const row = await db.lmcMemoryUnit.findFirst({ where: {
         id: input.id, spaceId: { in: readable(access, input.spaceId) }, space: { archivedAt: null },
     } });
-    return present(row ?? missing());
+    if (!row || !visibleRows([row]).length) missing();
+    return present(row);
 }
 
 async function insert(access: Access, input: Add, evolution?: Evolve) {
@@ -135,20 +137,10 @@ export async function browseMemory(access: Access, input: Page & { cursor?: stri
     if (!input.spaceId) return { spaces: access.spaces };
     const rows = await db.lmcMemoryUnit.findMany({
         where: { spaceId: { in: readable(access, input.spaceId) }, lifecycleState: 'active', id: { gt: input.cursor } },
-        select: { id: true, title: true, unitType: true, updatedAt: true },
+        select: { id: true, title: true, unitType: true, updatedAt: true, sourceRef: true,
+            lifecycleState: true, sourceKind: true },
         orderBy: { id: 'asc' }, take: input.limit + 1,
     });
-    return { items: rows.slice(0, input.limit), nextCursor: rows.length > input.limit ? rows[input.limit - 1].id : null };
-}
-
-export async function getContextBundle(access: Access, input: Page) {
-    const spaceId = { in: readable(access, input.spaceId) };
-    const [snapshots, top] = await db.$transaction([
-        db.lmcMemoryWorkingSnapshot.findMany({ where: { spaceId } }),
-        db.lmcMemoryUnit.findMany({ where: { spaceId, lifecycleState: 'active' }, select: { id: true },
-            orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }, { id: 'asc' }], take: input.limit }),
-    ]);
-    const rows = await db.lmcMemoryUnit.findMany({ where: { spaceId, lifecycleState: 'active', id: { in: top.map(t => t.id) } } });
-    const items = new Map(rows.map(row => [row.id, present(row)]));
-    return { snapshots, items: top.flatMap(t => items.get(t.id) ?? []) };
+    const items = visibleRows(rows.slice(0, input.limit)).map(({ id, title, unitType, updatedAt }) => ({ id, title, unitType, updatedAt }));
+    return { items, nextCursor: rows.length > input.limit ? rows[input.limit - 1].id : null };
 }

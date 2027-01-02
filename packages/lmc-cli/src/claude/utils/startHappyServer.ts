@@ -126,7 +126,7 @@ export const HAPPY_MCP_TOOL_NAMES = [
  * chat permits only public specialist actions and public report reads on the two scoped tools.
  */
 export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-    ...MEMORY_WRITES, 'memory_browse',
+    ...MEMORY_WRITES, 'memory_browse', 'memory_distill',
     ...WORKSPACE_MUTATING_TOOL_NAMES,
     'manage_routines',
     'send_to_session',
@@ -226,10 +226,12 @@ function safeBearerTokenMatch(authHeader: string | string[] | undefined, expecte
 }
 
 function nativeTools(runtime: { memoryBackend?: MemoryBackend; memoryEnabled?: boolean } | null | undefined,
-    group: boolean, specialist: boolean, excluded: boolean) {
+    group: boolean, specialist: boolean, excluded: boolean, admin: boolean) {
     const birth = specialist ? readSpecialistBirthFromEnv() : null;
     if (excluded || birth?.specialistChildWorker || runtime?.memoryEnabled === false) return [];
-    return memoryTools(runtime?.memoryBackend, group, specialist && (!birth || birth.permissionMode === 'read-only'));
+    const tools = memoryTools(runtime?.memoryBackend, group, specialist && (!birth || birth.permissionMode === 'read-only'));
+    return tools.length && runtime?.memoryEnabled === true && admin && !group && !specialist
+        ? [...tools, 'memory_distill'] as const : tools;
 }
 
 export function createMcpServer(
@@ -608,7 +610,8 @@ export function createMcpServer(
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
         };
-        for (const name of nativeTools(actorOptions, groupBot, specialistSession, excludeAccountTools)) {
+        for (const name of nativeTools(actorOptions, groupBot, specialistSession, excludeAccountTools,
+            includeAdmin && !quickAsk && !confidential && !yulor.isSharedRuntime && yulor.actorRole === 'admin')) {
             if (offered(name)) mcp.registerTool(name, MEMORY_DEFS[name], args =>
                 wrapYulor(() => runMemoryTool(groupBot ? { ...yulor, isGroupBot: true } : yulor, name, args))());
         }
@@ -1306,7 +1309,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         actorRole,
         includeAdminTools,
         excludeAccountTools: isLegacyOverrideMember,
-        toolNames: [...HAPPY_MCP_TOOL_NAMES, ...nativeTools(host, !!host?.isGroupBot, isSpecialistSession, isLegacyOverrideMember), 'read_member_workspace', 'report_specialist_progress'].filter(name => {
+        toolNames: [...HAPPY_MCP_TOOL_NAMES, ...nativeTools(host, !!host?.isGroupBot, isSpecialistSession, isLegacyOverrideMember, includeAdminTools), 'read_member_workspace', 'report_specialist_progress'].filter(name => {
             if (name === 'report_specialist_progress' && (!isSpecialistSession || host?.isGroupBot || isConfidential || isLegacyOverrideMember)) return false;
             if (name === 'read_member_workspace' && (!isSpecialistSession || !sharedRuntimeInfo?.specialistMemberRun)) return false;
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;

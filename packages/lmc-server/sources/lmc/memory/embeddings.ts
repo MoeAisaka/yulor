@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { visibleRows } from './resourceProjection';
 import { db } from '@/storage/db';
 import { embeddingConfig, memoryBackend, requestJson, type EmbeddingConfig } from './config';
 
@@ -123,7 +124,7 @@ export async function indexMemory(id: string) {
     const unit = await db.lmcMemoryUnit.findFirst({
         where: { id, spaceId: { not: 'exec-conf' }, lifecycleState: 'active', space: { archivedAt: null } },
     });
-    if (!unit) return;
+    if (!unit || !visibleRows([unit]).length) return;
     const { vector, scale, norm } = await embed(config, unit.title + '\n' + unit.content);
     const row = { memoryId: id, spaceId: unit.spaceId, modelId: config.model, dims: vector.length,
         contentHash: unit.contentHash, vectorInt8: Buffer.from(vector.buffer), scale, norm };

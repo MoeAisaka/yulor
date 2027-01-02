@@ -31,6 +31,40 @@ describe('native memory bridge', () => {
         marketplaceRequest.mockRejectedValueOnce(new Error('private detail'));
         expect((await runMemoryTool(port, 'memory_list_spaces', {})).text).not.toContain('private detail');
     });
+    it('isolates the distillation helper from shared sessions and allows only fixed admin actions', async () => {
+        const marketplaceRequest = vi.fn().mockResolvedValue({ candidates: [] });
+        const admin = { marketplaceRequest, actorRole: 'admin' as const };
+        for (const port of [{ marketplaceRequest }, { ...admin, isSharedRuntime: true },
+            { ...admin, actorRole: 'member' as const }, { ...admin, isGroupBot: true }]) {
+            expect((await runMemoryTool(port, 'memory_distill', { action: 'extract' })).isError).toBe(true);
+        }
+        for (const args of [{ action: 'commit' }, { action: 'extract', role: 'admin' }, { action: 'import' }]) {
+            expect((await runMemoryTool(admin, 'memory_distill', args)).isError).toBe(true);
+        }
+        expect(marketplaceRequest).not.toHaveBeenCalled();
+        expect(bridgeMemoryTools('memory_distill', false)).toEqual([]);
+        expect(bridgeMemoryTools('memory_distill', true, true)).toEqual([]);
+        for (const args of [{ action: 'extract', limit: 3 }, { action: 'runs' },
+            { action: 'commit', watermark: 'batch', items: [], dryRun: true }]) {
+            expect((await runMemoryTool(admin, 'memory_distill', args)).isError).toBe(false);
+        }
+        expect(marketplaceRequest.mock.calls).toEqual([
+            ['POST', '/v1/lmc/memory/distill/extract', { limit: 3 }],
+            ['GET', '/v1/lmc/memory/distill/runs'],
+            ['POST', '/v1/lmc/memory/distill/commit', { watermark: 'batch', items: [], dryRun: true }],
+        ]);
+    });
+    it('never offers distillation to a member and keeps it outside specialist pre-approval', async () => {
+        const server = await startHappyServer({ sessionId: 'test' } as Parameters<typeof startHappyServer>[0], null, null,
+            { machineId: 'node', cwd: process.cwd(), memoryBackend: 'native', memoryEnabled: true, actorRole: 'member' });
+        try { expect(server.toolNames).not.toContain('memory_distill'); } finally { server.stop(); }
+        const request = { toolCall: { name: 'mcp__lmc__memory_distill', rawInput: { action: 'extract' } } };
+        expect(isSpecialistAuthorizedPermissionRequest(request, {
+            mode: 'default', allowedServers: new Set(), nativeMemory: true,
+        })).toBe(false);
+        expect(hubCodexMcpTools(null, null, ['memory_distill'])).toBeUndefined();
+    });
+
     it('binds shared sessions to the built-in relay with only the selected operation', async () => {
         const marketplaceRequest = vi.fn().mockResolvedValue({ jsonrpc: '2.0', id: 1,
             result: { content: [{ type: 'text', text: '[]' }] } });
@@ -72,7 +106,9 @@ describe('native memory bridge', () => {
         const group = memoryBackend === 'dual-shadow';
         const server = await startHappyServer({ sessionId: 'test' } as Parameters<typeof startHappyServer>[0], null, null,
             { machineId: 'node', cwd: process.cwd(), memoryBackend, memoryEnabled, isGroupBot: group });
-        const expected = memoryEnabled ? [...memoryTools(memoryBackend, group)].sort() : [];
+        const expected: string[] = memoryEnabled ? [...memoryTools(memoryBackend, group)].sort() : [];
+        if (memoryEnabled && !group && memoryBackend !== 'external-nmem') expected.push('memory_distill');
+        expected.sort();
         const names = server.toolNames.filter(s => s.startsWith('memory_')).sort();
         try {
             expect(names).toEqual(expected);

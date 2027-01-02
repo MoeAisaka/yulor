@@ -22,6 +22,8 @@ import { changed, indexMemory } from './embeddings';
 import { addMemory, getMemoryById } from './store';
 import { provision, type Access } from './spaces';
 import { add } from './types';
+import { nativeResourceHubStore as hub } from '../resourceHub/nativeStore';
+import { getContextBundle } from './workingMemory';
 
 // Opt in only on a fresh, migrated disposable MySQL schema. Never reset a populated instance.
 describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory', () => {
@@ -34,13 +36,16 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
     let initialized = false;
     let dataDir: string;
     beforeAll(async () => {
-        if (!new URL(process.env.DATABASE_URL!).pathname.startsWith('/memory_p1')
+        if (!new URL(process.env.DATABASE_URL!).pathname.startsWith('/memory_p1') || await db.lmcMemoryDistillRun.count()
             || await db.lmcMemorySpace.count() || await db.account.count() || await db.simpleCache.count()) {
             throw new Error('A fresh memory_p1 test schema is required');
         }
         initialized = true;
         dataDir = mkdtempSync(join(tmpdir(), 'memory-fixture-'));
         vi.stubEnv('DATA_DIR', dataDir);
+        vi.stubEnv('LMC_NATIVE_RESOURCE_HUB_PATH', join(dataDir, 'catalog.json'));
+        vi.stubEnv('LMC_NMEM_API_URL', '');
+        vi.stubEnv('LMC_NMEM_API_KEY', '');
         vi.stubEnv('LMC_SPECIALISTS_PATH', join(dataDir, 'roles.json'));
         vi.stubEnv('LMC_MASTER_KEY', randomBytes(32).toString('hex'));
         vi.stubEnv('LMC_MEMORY_BACKEND', 'native');
@@ -56,6 +61,9 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         registerMemoryRoutes(app, {
             origin: '', verifyToken: async token => {
                 if (token === 'group') return { userId: actor.id, kind: 'session', extras: { ...machine, botMode: 'group' } };
+                if (token === 'device') return { userId: actor.id, kind: 'device' };
+                if (token === 'memberDevice') return { userId: 'member1', kind: 'device' };
+                if (token === 'session') return { userId: actor.id, kind: 'session', extras: machine };
                 if (token === 'invalid') return { userId: actor.id, kind: 'session', extras: {} };
                 return [actor.id, 'member1'].includes(token) ? { userId: token, kind: 'web' } : null;
             },
@@ -68,6 +76,7 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         vi.unstubAllEnvs();
         clearBotTurnAttributionForTest();
         if (initialized) {
+            await db.lmcMemoryDistillRun.deleteMany();
             await db.lmcMemorySpace.deleteMany();
             await db.lmcDingtalkBinding.deleteMany();
             await db.lmcDingtalkDepartment.deleteMany({ where: { corpId: 'org' } });
@@ -326,7 +335,8 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         await db.lmcMemoryWorkingSnapshot.create({ data: { spaceId: personal, summary: 'context' } });
         expect((await request('context-bundle', { spaceId: personal })).json().snapshots).toHaveLength(1);
         expect((await request('memories', { id, patch: { title: 'edited' } }, actor.id, 'PATCH')).json().labels).toEqual(['quality']);
-        expect((await request('context-bundle', { spaceId: personal })).json().snapshots).toEqual([]);
+        const refreshed = (await request('context-bundle', { spaceId: personal })).json().snapshots;
+        expect(refreshed).toMatchObject([{ compiledBy: 'system', summary: expect.stringContaining('edited') }]);
         expect((await request('memories', { id }, actor.id, 'DELETE')).statusCode).toBe(200);
         await expect(getMemoryById(access, { id })).rejects.toThrow('memory_not_found');
     });
@@ -431,6 +441,34 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect(await db.lmcMemoryUnit.findUnique({ where: { id: parent.id } })).toMatchObject({ lifecycleState: 'superseded' });
     });
 
+    it('tracks imported lifecycle, implicit replacement and dated versus undated clocks', async () => {
+        const spaceId = personal + ':baseline';
+        await request('spaces', { subspace: 'baseline' });
+        const load = async (memories: object[]) =>
+            (await request('import', { sourceSpaceId: 'default', spaceId, memories })).json();
+        const base = { title: 'guide', content: 'revision', updated_at: '2020-01-01T00:00:00Z' };
+        const archived = { ...base, id: 'retired', lifecycle_state: 'archived' };
+        const parent = { ...base, id: 'base', content: 'prior' };
+        expect(await load([archived, parent])).toMatchObject({ inserted: 2 });
+        const row = await db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId, sourceRef: 'nmem:retired' } });
+        expect((await request('memories', { spaceId, id: row.id, patch: { lifecycleState: 'active' } },
+            actor.id, 'PATCH')).statusCode).toBe(200);
+        for (const updated_at of [undefined, '2099-01-01T00:00:00Z']) {
+            expect(await load([{ ...archived, updated_at }])).toMatchObject({
+                updated: 0, conflicts: [{ recordId: 'retired', reason: 'local_modified' }] });
+        }
+        expect((await request('get', { id: row.id, spaceId })).json().lifecycleState).toBe('active');
+        expect(await load([{ ...base, id: 'next', evolves_from: 'base' }])).toMatchObject({ inserted: 1 });
+        const enriched = { ...base, id: 'extra', evolves_from: 'base', evolves_relation: 'enriches' };
+        expect(await load([{ ...parent, content: 'edited upstream', updated_at: undefined }, enriched]))
+            .toMatchObject({ inserted: 1, updated: 1, conflicts: [] });
+        const dated = { ...parent, content: 'dated upstream', updated_at: '2021-01-01T00:00:00Z' };
+        expect(await load([dated])).toMatchObject({ updated: 1, conflicts: [] });
+        expect(await load([dated])).toMatchObject({ updated: 0, conflicts: [] });
+        expect((await db.lmcMemoryUnit.findFirstOrThrow({ where: { sourceRef: 'nmem:base', spaceId } })).lifecycleState)
+            .toBe('superseded');
+    });
+
     it('reads paginated remote records and resolves cross-page metadata links', async () => {
         const spaceId = personal + ':remote';
         await request('spaces', { subspace: 'remote' });
@@ -504,6 +542,241 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             await db.lmcMemoryWorkingSnapshot.delete({ where: { spaceId } });
         }
     }, 15000);
+
+
+    it('enforces all administrative boundaries including group, session and member device credentials', async () => {
+        for (const path of ['resource-hub/resync', 'distill/extract', 'distill/commit', 'distill/runs', 'shadow-compare']) {
+            const body = path === 'distill/runs' ? undefined : {};
+            for (const token of ['', 'group', 'session', 'memberDevice', 'member1']) {
+                expect((await request(path, body, token)).statusCode, path + '/' + token).toBe(token ? 403 : 401);
+            }
+            expect((await request(path, body, 'device')).statusCode).toBe(
+                path === 'distill/commit' ? 400 : path.startsWith('distill/') ? 200 : 403);
+        }
+        expect((await request('distill/extract', { accountId: 'member1' })).statusCode).toBe(400);
+        expect((await request('shadow-compare', { queries: ['sample'], baseUrl: 'untrusted' })).statusCode).toBe(400);
+        expect((await request('distill/commit', { watermark: 'invented', items: [] })).statusCode).toBe(409);
+    });
+
+    it('reconciles reviewed public resources after writes, edits, revoked visibility and deletion', async () => {
+        const viewer = { accountId: actor.id, role: actor.role, displayName: 'test-author', isExecutive: true };
+        const common = { kind: 'link' as const, type: 'Report', project: 'General', name: 'Release checklist',
+            description: 'Publish check', url: 'https://upstream' };
+        const entry = hub.createResource({ ...common, requireOwnerReview: true }, viewer, Date.now());
+        const id = entry.id;
+        const fetch = () => db.lmcMemoryUnit.findFirst({ where: {
+            sourceKind: 'resource_hub', spaceId: 'shared-all', sourceRef: 'resource:' + id,
+        } });
+        const resync = async (dryRun = false) => (await request('resource-hub/resync', { dryRun })).json();
+        expect(await resync()).toMatchObject({ totalResources: 1, eligiblePublic: 0, changed: 0 });
+        expect(await fetch()).toBeNull();
+        const update = (patch: Parameters<typeof hub.updateResource>[1]) =>
+            hub.updateResource(id, { expectedRevision: hub.findRawResourceById(id)!.editRevision, ...patch }, viewer, Date.now());
+        hub.reviewResource(id, { decision: 'approve', expectedEditRevision: entry.editRevision }, viewer, Date.now());
+        await vi.waitFor(async () => expect(await fetch()).toMatchObject({ lifecycleState: 'active', unitType: 'resource_index' }));
+        const original = (await fetch())!;
+        expect(original.content).toContain('/resources?id=' + id);
+        expect(JSON.stringify(original)).not.toMatch(/test-author|upstream/);
+        hub.createTopic({ name: 'Delivery', items: [{ resourceId: id }] }, viewer, Date.now());
+        update({ name: 'Publication', description: 'Second revision' });
+        await vi.waitFor(async () => expect(await fetch()).toMatchObject({ id: original.id, title: 'Publication',
+            labelsText: expect.stringContaining('delivery'), content: expect.stringContaining('Second revision') }));
+        expect(await resync()).toMatchObject({ status: 'ok', unchanged: 1, changed: 0, runId: expect.any(String) });
+        update({ inheritPermissions: false, permissions: { read: 'private', download: 'private' } });
+        expect((await request('get', { id: original.id }, 'group')).statusCode).toBe(404);
+        const state = (lifecycleState: string) => vi.waitFor(async () => expect((await fetch())?.lifecycleState).toBe(lifecycleState));
+        await state('archived');
+        expect((await request('search', { query: 'Publication', lifecycleState: 'archived' }, 'group')).json().items).toEqual([]);
+        update({ inheritPermissions: true });
+        await state('active');
+        update({ archived: true });
+        await state('archived');
+        update({ archived: false });
+        await state('active');
+        update({ description: 'sudo command' });
+        await state('archived');
+        expect(hub.findRawResourceById(id)?.description).toBe('sudo command');
+        expect(await resync(true)).toMatchObject({ blocked: 1, changed: 0 });
+        expect(await db.lmcMemoryDistillRun.findFirst({ where: { jobKind: 'resource_sync', status: 'completed',
+            statsJson: { contains: '"blocked":1' } } })).toBeTruthy();
+        vi.stubEnv('LMC_MEMORY_BACKEND', 'external-nmem');
+        update({ description: 'new revision' });
+        expect((await request('resource-hub/resync', {})).statusCode).toBe(409);
+        expect((await fetch())?.lifecycleState).toBe('archived');
+        vi.stubEnv('LMC_MEMORY_BACKEND', 'dual-shadow');
+        expect(await resync(true)).toMatchObject({ updated: 1 });
+        expect((await fetch())?.lifecycleState).toBe('archived');
+        expect(await resync()).toMatchObject({ updated: 1 });
+        expect(hub.deleteResource(id, viewer).deleted).toBe(true);
+        await state('archived');
+        expect(await resync()).toMatchObject({ totalResources: 0, changed: 0 });
+        vi.stubEnv('LMC_MEMORY_BACKEND', 'native');
+    });
+
+    it('survives a failed background sync and repairs the missed item on resync', async () => {
+        const viewer = { accountId: actor.id, role: actor.role, displayName: 'test-author', isExecutive: true };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const backend = vi.spyOn(config, 'memoryBackend').mockRejectedValueOnce(new Error('private failure'));
+        let id: string;
+        try {
+            const row = hub.createResource({ kind: 'link', type: 'Link', project: 'General', name: 'Retry guide' },
+                viewer, Date.now());
+            id = row.id;
+            await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('resync')));
+            expect(warn.mock.calls.flat().join(' ')).not.toContain('private failure');
+            expect(hub.findRawResourceById(id)?.name).toBe('Retry guide');
+        } finally { warn.mockRestore(); backend.mockRestore(); }
+        const replay = (dryRun: boolean) => request('resource-hub/resync', { dryRun });
+        expect((await replay(true)).json()).toMatchObject({ created: 1, changed: 1 });
+        expect((await replay(false)).json()).toMatchObject({ created: 1, changed: 1 });
+        expect((await replay(false)).json()).toMatchObject({ unchanged: 1, changed: 0 });
+        hub.deleteResource(id, viewer);
+        await vi.waitFor(async () => expect(await db.lmcMemoryUnit.count({
+            where: { sourceKind: 'resource_hub', lifecycleState: 'active' },
+        })).toBe(0));
+    });
+
+    it('compiles private context, honors manual TTL and never mutates group or foreign spaces', async () => {
+        const spaceId = personal + ':working';
+        await request('spaces', { subspace: 'working' });
+        const path = 'spaces/' + spaceId + '/working-memory';
+        const created = (await request('memories', { spaceId, ...note, unitType: 'decision', importance: 1 })).json();
+        const bundle = async () => (await request('context-bundle', { spaceId })).json();
+        const first = await bundle();
+        expect(first.snapshots).toMatchObject([{ spaceId, sourceMemoryCount: 1, summary: expect.stringContaining(note.content) }]);
+        expect((await bundle()).snapshots).toEqual(first.snapshots);
+        for (const token of ['member1', 'group']) {
+            expect((await request(path, { summary: 'new context' }, token, 'PUT')).statusCode).toBe(403);
+        }
+        expect((await request('spaces/shared-all/working-memory', { summary: 'exec-conf' }, actor.id, 'PUT')).statusCode).toBe(422);
+        expect((await request(path, { summary: 'new context', highlights: ['one'] }, actor.id, 'PUT')).statusCode).toBe(200);
+        expect((await bundle()).snapshots[0].summary).toBe('new context');
+        await db.lmcMemoryWorkingSnapshot.update({ where: { spaceId }, data: { compiledAt: new Date(0) } });
+        expect((await bundle()).snapshots[0].compiledBy).toBe('system');
+        await request('memories', { id: created.id, spaceId, patch: { content: 'changed context' } }, actor.id, 'PATCH');
+        expect((await bundle()).snapshots[0].summary).toContain('changed context');
+        const current = await provision(actor);
+        const times = [];
+        for (let i = 0; i < 12; i++) {
+            const start = performance.now();
+            await getContextBundle(current, { spaceId, limit: 5 });
+            times.push(performance.now() - start);
+        }
+        const median = times.sort((a, b) => a - b)[6];
+        console.info('Warm context bundle median ms', median);
+        expect(median).toBeLessThan(15);
+        const where = { spaceId: 'shared-all' };
+        await db.lmcMemoryWorkingSnapshot.deleteMany({ where });
+        expect((await request('context-bundle', where, 'group')).json().snapshots).toHaveLength(1);
+        expect(await db.lmcMemoryWorkingSnapshot.count({ where })).toBe(0);
+    });
+
+
+    it('extracts opted-in personal notes and commits anonymous departmental and company knowledge atomically', async () => {
+        const where = { id: personal };
+        await db.lmcMemorySpace.update({ where, data: { distillEnabled: false } });
+        const disabled = await request('memories', { title: 'disabled', content: 'excluded text' });
+        await request('memories', { ...note, title: 'confidential entry', spaceId: 'exec-conf' });
+        const save = async (title: string, content: string, unitType = 'insight') => {
+            const response = await request('memories', { title, content, unitType }, 'member1');
+            expect(response.statusCode).toBe(200);
+        };
+        await save('procedure', 'run regression');
+        await save('ignore resource', 'external reference', 'resource_index');
+        await save('private', 'sudo input');
+        await save('exact restricted copy', 'restricted record');
+        const extract = async () => {
+            const response = await request('distill/extract', { limit: 50 }, 'device');
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const batch = await extract();
+        expect(batch.candidates).toContainEqual(expect.objectContaining({ title: 'procedure', topDeptId: '42',
+            topDeptName: 'unit', targetSpaceId: 'dept:42' }));
+        expect(batch.blocked).toBeGreaterThanOrEqual(1);
+        expect(JSON.stringify(batch)).not.toMatch(/sudo input|ignore resource|confidential entry|member1|disabled|exact restricted copy/);
+        const post = (items: object[], watermark = batch.watermark, dryRun = false) =>
+            request('distill/commit', { watermark, items, dryRun }, 'device');
+        const company = { scope: 'company', title: 'General procedure', content: 'run checks', unitType: 'procedure' };
+        const dept = { ...company, scope: 'dept', topDeptId: '42', title: 'Dept procedure' };
+        expect((await post([{ ...dept, topDeptId: '99' }])).statusCode).toBe(403);
+        const invalid = await post([dept, { ...company, evolvesFromId: 'missing' }]);
+        expect(invalid.statusCode, invalid.body).toBe(409);
+        const count = () => db.lmcMemoryUnit.count({ where: { sourceKind: 'distill' } });
+        expect(await count()).toBe(0);
+        const items = [dept, company, ...['sudo input', 'exec-conf', '/opt/private', '138 001 38000',
+            'sk-' + 'sample', 'restricted record'].map(content => ({ ...company, content })), { ...dept, labels: ['ssh'] }];
+        const preview = await post(items, batch.watermark, true);
+        expect(preview.json(), preview.body).toMatchObject({ created: 2, blocked: 7, dryRun: true });
+        expect(preview.body).not.toMatch(/sudo input|restricted record|sample/);
+        expect(await count()).toBe(0);
+        const concurrent = await extract();
+        await save('new material', 'later entry');
+        const responses = await Promise.all([post(items), post(items, concurrent.watermark)]);
+        expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409]);
+        const accepted = responses.find(r => r.statusCode === 200)!;
+        expect(accepted.json()).toMatchObject({ created: 2, blocked: 7 });
+        expect(await count()).toBe(2);
+        const next = await extract();
+        expect(next.candidates.map((row: { title: string }) => row.title)).toEqual(['new material']);
+        const previous = next.existing.find((space: { spaceId: string }) => space.spaceId === 'dept:42').titles[0];
+        expect(previous.title).toBe(dept.title);
+        const revised = { ...dept, content: 'revised', evolvesFromId: previous.id, evolvesRelation: 'replaces' };
+        const cross = await post([company, { ...revised, scope: 'company', topDeptId: undefined }], next.watermark);
+        expect(cross.statusCode).toBe(409);
+        expect((await post([company, revised], next.watermark)).json()).toMatchObject({ created: 1, unchanged: 1 });
+        expect((await db.lmcMemoryUnit.findUniqueOrThrow({ where: { id: previous.id } })).lifecycleState).toBe('superseded');
+        expect((await extract()).candidates).toEqual([]);
+        const history = await request('distill/runs');
+        expect(history.body).not.toMatch(/sudo input|restricted record|run regression/);
+        expect(history.json().runs).toContainEqual(expect.objectContaining({ status: 'completed',
+            jobKind: 'dept_company_distill', stats: expect.objectContaining({ blocked: 7 }) }));
+        await save('opt out', 'exclude this');
+        const stale = await extract();
+        await db.lmcMemorySpace.update({ where: { id: 'personal:member1' }, data: { distillEnabled: false } });
+        expect((await post([company], stale.watermark)).statusCode).toBe(409);
+        await db.lmcMemorySpace.update({ where, data: { distillEnabled: true } });
+        expect((await request('memories', { id: disabled.json().id }, actor.id, 'DELETE')).statusCode).toBe(200);
+    });
+
+    it('compares exact-space native and optional read-only upstream results and tolerates outages', async () => {
+        const spaceId = 'shared-all';
+        const params = { spaceId, queries: ['benchmark'], limit: 2 };
+        const added = await request('memories', { title: 'Benchmark fixture', content: 'retrieval benchmark', spaceId });
+        expect(added.statusCode, added.body).toBe(200);
+        const compare = () => request('shadow-compare', params);
+        const native = await compare();
+        expect(native.json(), native.body).toMatchObject({ results: [{ external: null, comparison: null,
+            native: { searchMode: 'lexical_fallback', hits: expect.arrayContaining([
+                expect.objectContaining({ title: 'Benchmark fixture', score: expect.any(Number) })]) } }],
+            latencyMs: { native: { count: 1, p95: expect.any(Number) }, external: { count: 0, p50: null } } });
+        expect((await request('shadow-compare', { ...params, spaceId: 'exec-conf' })).statusCode).toBe(403);
+        expect((await request('shadow-compare', { ...params, spaceId: 'personal:member1' })).statusCode).toBe(403);
+        expect((await request('shadow-compare', { queries: ['sudo input'] })).statusCode).toBe(400);
+        vi.stubEnv('LMC_MEMORY_BACKEND', 'dual-shadow');
+        vi.stubEnv('LMC_NMEM_API_URL', 'https://upstream');
+        const upstream = vi.spyOn(config, 'requestJson').mockResolvedValueOnce({ memories: [
+            { title: 'foreign', space_id: 'other' }, { title: 'archived', space_id: spaceId, lifecycle_state: 'archived' },
+            { title: 'sudo input', space_id: spaceId }, { title: 'benchmark fixture', space_id: spaceId, score: 1 },
+            { title: 'extra', space_id: spaceId, content: 'never echo' },
+        ] }).mockRejectedValueOnce(new Error('private detail'));
+        try {
+            const dual = await compare();
+            expect(dual.json()).toMatchObject({ overlapAtK: 0.5, results: [{ comparison: { externalOnly: ['extra'] } }],
+                latencyMs: { external: { count: 1, p50: expect.any(Number) } } });
+            expect(dual.body).not.toMatch(/foreign|archived|sudo input|never echo/);
+            expect(upstream.mock.calls[0][0]).toBe('https://upstream/memories/search');
+            expect(upstream.mock.calls[0][2]).toBeUndefined();
+            expect(upstream.mock.calls[0][3]?.get('space_id')).toBe(spaceId);
+            const failed = await compare();
+            expect(failed.json()).toMatchObject({ results: [{ comparison: null, external: { status: 'unavailable' } }] });
+            expect(failed.body).not.toContain('private detail');
+        } finally {
+            upstream.mockRestore();
+            vi.stubEnv('LMC_NMEM_API_URL', '');
+            vi.stubEnv('LMC_MEMORY_BACKEND', 'native');
+        }
+    });
 
     it('fuses indexed vectors and degrades on provider 5xx and timeout', async () => {
         const unit = await db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId: personal } });

@@ -371,7 +371,7 @@ async function main() {
   }
 
   if (!actor.excludeAccountTools) {
-    for (const name of bridgeMemoryTools(process.env.LMC_MCP_MEMORY_TOOLS, !!groupTools)) {
+    for (const name of bridgeMemoryTools(process.env.LMC_MCP_MEMORY_TOOLS, !!groupTools, actor.includeAdmin && !isSpecialist)) {
       if (offered(name)) server.registerTool(name, MEMORY_DEFS[name], forward(name));
     }
   }

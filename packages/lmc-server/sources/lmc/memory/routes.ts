@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { LARGE_JSON_BODY_LIMIT } from '@/app/api/bodyLimits';
 import { parseBearerAuthorization } from '../access/pendingApproval';
 import { readSessionCookie } from '../sessionCookies';
+import { attachResourceBridge, syncResources } from './resourceBridge';
+import { commit, commitInput, extract, extractInput, runs } from './distill';
+import { compileWorkingSnapshot, summaryInput } from './workingMemory';
+import { shadowCompare, shadowInput } from './shadowCompare';
 import { parseRecords } from './sanitizer';
 import { backup, exportMemory, restoreMemory } from './backup';
 import { configInput, memoryBackend, publicConfig, setConfig } from './config';
@@ -25,6 +29,8 @@ export function allowsMemoryRuntime(method: string, path: string, group: boolean
 type Deps = { origin: string; verifyToken: (value: string) => Promise<Verified | null> };
 export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
     app.register(async api => {
+        const detach = attachResourceBridge();
+        api.addHook('onClose', async () => detach());
         api.setErrorHandler((err, _req, reply) => {
             if (err instanceof MemoryError) return reply.code(err.status).send({ error: err.message, reasons: err.reasons, recordId: err.recordId });
             if (err instanceof z.ZodError || err instanceof SyntaxError) return reply.code(400).send({ error: 'invalid_memory_input' });
@@ -39,27 +45,37 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
             const verified = raw && await deps.verifyToken(raw);
             if (!verified) throw new MemoryError(401, 'unauthorized');
             if (!bearer.token && (verified.kind !== 'web' || (req.method !== 'GET' && req.headers.origin !== deps.origin))) denied();
-            return { actor: await resolveActor(verified, configOnly), session: verified.kind === 'session' };
+            return { actor: await resolveActor(verified, configOnly), session: verified.kind === 'session', device: verified.kind === 'device' };
         }
 
         function route<T>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', name: string, schema: z.ZodType<T>,
-            action: (actor: Actor, data: T) => Promise<unknown>, admin = false) {
+            action: (actor: Actor, data: T, params: unknown) => Promise<unknown>, admin: boolean | 'routine' = false) {
             const path = '/v1/lmc/memory/' + name;
             api.route({ method, url: path,
                 ...(['import', 'restore'].includes(name) ? { bodyLimit: LARGE_JSON_BODY_LIMIT } : {}),
                 async handler(req, reply) {
                     reply.header('Cache-Control', 'no-store');
-                    const { actor, session } = await auth(req, name === 'config');
-                    if (admin && !isAdmin(actor)) denied();
+                    const { actor, session, device } = await auth(req, name === 'config');
+                    // The direct host Agent uses a device bearer. No session bearer gets routine privileges.
+                    if (admin && !isAdmin(actor) && !(admin === 'routine' && device && actor.role === 'admin')) denied();
                     if (session && !allowsMemoryRuntime(method, path, !!actor.group)) denied();
                     if (name !== 'config' && await memoryBackend() === 'external-nmem') {
                         throw new MemoryError(409, 'native_memory_disabled');
                     }
                     if (method !== 'GET') empty.parse(req.query);
-                    return action(actor, parseRecords(schema, method === 'GET' ? req.query : req.body));
+                    return action(actor, parseRecords(schema, method === 'GET' ? req.query : req.body), req.params);
                 },
             });
         }
+        route('POST', 'resource-hub/resync', z.strictObject({ dryRun: z.boolean().default(false) }),
+            (_, data) => syncResources(data.dryRun), true);
+        route('POST', 'distill/extract', extractInput, (actor, data) => extract(actor.id, data), 'routine');
+        route('POST', 'distill/commit', commitInput, (actor, data) => commit(actor.id, data), 'routine');
+        route('GET', 'distill/runs', z.strictObject({ limit: z.coerce.number().int().min(1).max(100).default(20) }),
+            (_, data) => runs(data.limit), 'routine');
+        route('PUT', 'spaces/:spaceId/working-memory', summaryInput, async (actor, data, params) =>
+            compileWorkingSnapshot(await provision(actor), target.parse(params).spaceId, data));
+        route('POST', 'shadow-compare', shadowInput, async (actor, data) => shadowCompare(await provision(actor), data), true);
         route('GET', 'config', empty, publicConfig, true);
         route('PUT', 'config', configInput, (_, value) => setConfig(value), true);
         for (const op of Object.values(operations)) route(op.method, op.path, z.unknown(), op.execute);

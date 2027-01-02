@@ -2,6 +2,7 @@ import { Prisma } from '@/generated/client';
 import { db } from '@/storage/db';
 import { vectorRank } from './embeddings';
 import { readable, type Access } from './spaces';
+import { visibleRows } from './resourceProjection';
 import { present } from './store';
 import type { Search } from './types';
 
@@ -71,7 +72,7 @@ export async function searchMemory(access: Access, input: Search) {
         SELECT id, spaceId, title, content, labelsJson, unitType, importance, claimStatus, lifecycleState,
             evolvesFromId, evolvesRelation, sourceKind, sourceRef, eventStart, eventEnd, createdAt, updatedAt
         FROM LmcMemoryUnit WHERE ${where} AND id IN (${Prisma.join(candidates)})`) : [];
-    const items = new Map(rows.map(row => [row.id, present(row)]));
+    const items = new Map(visibleRows(rows).map(row => [row.id, present(row)]));
     return { searchMode: vectors.length ? 'hybrid' : 'lexical_fallback',
         items: scores.filter(r => items.has(r.id)).slice(0, input.limit).map(r => ({ ...items.get(r.id)!, score: r.score })) };
 }

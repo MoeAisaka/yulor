@@ -82,18 +82,19 @@ describe('shared privacy gate', () => {
             expect(sanitizeMemory('联系 ' + raw).reasons).toContain('phone');
         }
         for (const raw of ['2026-01-01 12:30', '2026-01-01 - 2026-01-31', '1767225600000',
-            'nmem:12345678-1234-4234-8234-138000000000', 'ref17300000000abc']) {
+            'nmem:12345678-1234-4234-8234-138000000000']) {
             expect(sanitizeMemory(raw).blocked).toBe(false);
         }
     });
     it.each(['0571-88886666', '(0571) 88886666', '021-12345678', '010 8888 6666',
+        '02112345678', '057188886666', '0571 - 88886666', '138 001 38000', '13800138000abc', 'ref17300000000abc',
         '020 7946 0000', '13800 138000', 'tel13800138000', '202-555-0100'])(
         'blocks grouped and prefixed phone numbers %#', phone => {
             expect(sanitizeMemory(phone).reasons).toContain('phone');
         });
     it('blocks letter-prefixed identifiers but allows timestamps, UUIDs and URL paths', () => {
         expect(sanitizeMemory('ID110101199003071234').reasons).toContain('personal_id');
-        for (const value of ['1767225600', '1380013800', '1767225600000', '2026-01-01 - 2026-01-31',
+        for (const value of ['1767225600', '0211234567', '1380013800', '1767225600000', '2026-01-01 - 2026-01-31',
             'nmem:01234567-1234-4234-8234-138001380001', 'https://reference/data/report']) {
             expect(sanitizeMemory(value).blocked, value).toBe(false);
         }
