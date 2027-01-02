@@ -120,24 +120,27 @@ async function postJson(
     }
 }
 
-/** One Markdown message through the conversation's `sessionWebhook`. False on any failure. */
-export async function replyViaSessionWebhook(deps: { fetch: FetchLike; timeoutMs?: number }, input: {
+export async function sessionWebhookResult(deps: { fetch: FetchLike; timeoutMs?: number }, input: {
     sessionWebhook: unknown;
     title: string;
     text: string;
     isGroup: boolean;
     senderStaffId?: string | null;
     wrapLinks?: boolean;
-}): Promise<boolean> {
+}): Promise<DingtalkSendResult> {
     const url = validateDingtalkWebhookUrl(input.sessionWebhook);
-    if (!url) return false;
+    if (!url) return { ok: false, stage: 'invalid' };
     const finalText = input.wrapLinks === false ? input.text : wrapDingtalkExternalLinks(input.text);
     const result = await postJson(deps.fetch, url, 'POST', {
         msgtype: 'markdown',
         markdown: { title: input.title, text: finalText },
         ...(input.isGroup && input.senderStaffId ? { at: { atUserIds: [input.senderStaffId] } } : {}),
     }, {}, deps.timeoutMs ?? 8_000);
-    return parseDingtalkSendResponse(result).ok;
+    return parseDingtalkSendResponse(result);
+}
+
+export async function replyViaSessionWebhook(...args: Parameters<typeof sessionWebhookResult>): Promise<boolean> {
+    return (await sessionWebhookResult(...args)).ok;
 }
 
 export type DingtalkSendMsgKey = 'sampleMarkdown' | 'sampleImageMsg' | 'sampleFile' | 'sampleAudio';

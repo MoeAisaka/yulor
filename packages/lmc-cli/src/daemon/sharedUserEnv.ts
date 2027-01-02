@@ -911,7 +911,7 @@ function normalizeLanDeviceEntry(raw: unknown): SharedLanDeviceEntry | null {
     const lastTestStatus = raw.lastTestStatus === 'ok' || raw.lastTestStatus === 'failed'
         ? raw.lastTestStatus
         : undefined;
-    if (!SAFE_ALIAS_RE.test(alias) || !host || !SAFE_USERNAME_RE.test(username)) {
+    if (!SAFE_ALIAS_RE.test(alias) || (!SAFE_HOST_RE.test(host) && !net.isIP(host)) || !SAFE_USERNAME_RE.test(username)) {
         return null;
     }
     const companion = normalizeCompanionMeta(raw.companion);
@@ -1076,8 +1076,109 @@ export function renderSharedSshConfig(opts: {
     return lines.join('\n');
 }
 
+const BLOCKED_SUBNETS: Array<[string, number]> = [
+    ['127.0.0.0', 8], ['0.0.0.0', 8], ['169.254.0.0', 16], ['100.64.0.0', 10],
+    ['::1', 128], ['::', 128], ['fe80::', 10],
+    ['::ffff:127.0.0.0', 104], ['::ffff:0.0.0.0', 104], ['::ffff:169.254.0.0', 112], ['::ffff:100.64.0.0', 106],
+    ['::127.0.0.0', 104], ['::0.0.0.0', 104], ['::169.254.0.0', 112], ['::100.64.0.0', 106],
+];
+
+// Shared by POSIX and Windows. Only parse the managed Host/HostName form;
+// never execute config (e.g. Match exec) to discover a destination.
+const sshDestinationGuard = String.raw`
+const net = require('node:net');
+const os = require('node:os');
+const dns = require('node:dns/promises');
+const { createHash } = require('node:crypto');
+function denyHost() {
+  process.stderr.write("403 agent_host_takeover_forbidden\n");
+  process.exit(255);
+}
+function normalize(value) {
+  const host = value.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '').split('%')[0];
+  if (!net.isIPv6(host)) return host;
+  return new net.SocketAddress({ address: host, family: 'ipv6' }).address.replace(/^::ffff:(?=\d+\.)/, '');
+}
+function remoteHost(arg) {
+  if (/^(?:ssh|scp|sftp):\/\//i.test(arg)) {
+    const url = new URL(arg);
+    if (url.protocol !== tool + ':') denyHost();
+    return decodeURIComponent(url.hostname);
+  }
+  if (tool === 'scp' && process.platform === 'win32' && /^[a-z]:[\\/]/i.test(arg)) return null;
+  if (tool === 'scp' && !/^[^/]+:/.test(arg)) return null;
+  if (tool === 'ssh') return arg.slice(arg.lastIndexOf('@') + 1);
+  const match = /^(?:[^@/:]+@)?(\[[^\]]+\]|[^@/:]+)(?::|$)/.exec(arg);
+  if (!match) denyHost();
+  return match[1];
+}
+async function pinDestination() {
+  const hosts = [...new Set(destinations.map(remoteHost).filter(h => h !== null).map(normalize))];
+  if (!hosts.length) {
+    if (tool !== 'scp' && !args.some(a => a === '-V' || a === '-Q')) denyHost();
+    return;
+  }
+  // A single -o HostName applies to every remote operand, so never redirect
+  // one SCP destination to another.
+  if (hosts.length !== 1) denyHost();
+  const alias = hosts[0];
+  let matches = false, host, port;
+  for (const line of fs.readFileSync(CONFIG_PATH, 'utf8').split(/\r?\n/)) {
+    const directive = /^\s*([a-z]+)(?:\s*=\s*|\s+)(.*)$/i.exec(line);
+    if (!directive) continue;
+    const key = directive[1].toLowerCase();
+    const value = directive[2].trim().replace(/^"([^"]+)"$/, '$1');
+    if (['match','include','proxycommand','proxyjump','localcommand','remoteforward','localforward','dynamicforward'].includes(key)) denyHost();
+    if (key === 'host') matches = value === '*' || value.toLowerCase() === alias;
+    if (matches && key === 'hostname' && !host) host = normalize(value);
+    if (matches && key === 'port' && !port) port = value;
+  }
+  host = host || alias;
+  const blocked = new net.BlockList();
+  for (const [address, bits] of BLOCKED_SUBNETS) blocked.addSubnet(address, bits, net.isIPv6(address) ? 'ipv6' : 'ipv4');
+  const ownName = os.hostname().toLowerCase();
+  const names = new Set(['localhost', ownName, ownName.split('.')[0], ownName.split('.')[0] + '.local']);
+  function block(raw) {
+    const value = normalize(raw);
+    if (net.isIP(value)) blocked.addAddress(value, net.isIPv6(value) ? 'ipv6' : 'ipv4');
+    else names.add(value);
+  }
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries || []) block(entry.address);
+  }
+  for (const entry of (process.env.LMC_FORBIDDEN_SSH_HOSTS || '').split(/[\s,;]+/)) block(entry);
+  // The member sandbox can hide the daemon cache. Keep a hashed fallback
+  // from provisioning without exposing the host inventory in member files.
+  if (CACHE_FILE && fs.existsSync(CACHE_FILE)) {
+    for (const entry of JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')).hosts) block(entry);
+  }
+  function check(value) {
+    const ip = net.isIP(value);
+    if (BLOCKED_HASHES.has(createHash('sha256').update(value).digest('hex')) ||
+        names.has(value) || value.endsWith('.localhost') ||
+        (ip ? blocked.check(value, ip === 6 ? 'ipv6' : 'ipv4') : !/^[a-z0-9][a-z0-9._-]{0,252}$/.test(value))) denyHost();
+  }
+  check(alias);
+  check(host);
+  const answers = net.isIP(host) ? [{address: host}] : await dns.lookup(host, { all: true });
+  if (!answers.length) denyHost();
+  for (const answer of answers) {
+    if (!net.isIP(answer.address)) denyHost();
+    check(normalize(answer.address));
+  }
+  const ip = answers[0].address;
+  prefix.push('-o', 'HostName=' + ip);
+  if (ip !== host) {
+    if (port && !/^\d{1,5}$/.test(port)) denyHost();
+    prefix.push('-o', 'HostKeyAlias=' + (port && port !== '22' ? '[' + host + ']:' + port : host));
+  }
+}
+`;
+
 function writeSshWrapperScripts(opts: {
     binDir: string;
+    lmcHomeDir: string;
+    accountId?: string;
     sshDir: string;
     hostSshDir: string;
     configPath: string;
@@ -1090,164 +1191,195 @@ function writeSshWrapperScripts(opts: {
     safeChmod(opts.binDir, 0o700);
 
     const tools: Array<'ssh' | 'scp' | 'sftp'> = ['ssh', 'scp', 'sftp'];
+    const guardPath = join(opts.binDir, 'ssh-guard.cjs');
+    // A startup refresh only knows the workspace slug. Retain its opaque
+    // account binding without trusting any path supplied in the workspace.
+    let cacheKey = opts.accountId ? basename(resolvePerAccountForbiddenHostsFile(opts.lmcHomeDir, opts.accountId)) : '';
+    if (!cacheKey && existsSync(guardPath) && !lstatSync(guardPath).isSymbolicLink()) {
+        cacheKey = /^const CACHE_KEY = "([a-f0-9]{24}\.json)";$/m.exec(readFileSync(guardPath, 'utf8'))?.[1] ?? '';
+    }
+    const cacheFile = cacheKey ? join(resolve(opts.lmcHomeDir), FORBIDDEN_AGENT_HOSTS_DIRNAME, cacheKey) : '';
+    const snapshot = [...collectHostLocalIps(), ...readBlockedTargets(cacheFile),
+        ...(process.env.LMC_FORBIDDEN_SSH_HOSTS ?? '').split(/[\s,;]+/)];
+    const hashes = snapshot.filter(Boolean).map(raw => {
+        const value = normalizeIpString(raw).replace(/\.$/, '');
+        const canonical = net.isIPv6(value)
+            ? new net.SocketAddress({ address: value, family: 'ipv6' }).address.replace(/^::ffff:(?=\d+\.)/, '')
+            : value;
+        return createHash('sha256').update(canonical).digest('hex');
+    });
+    const realBins: Record<'ssh' | 'scp' | 'sftp', string> = {
+        ssh: resolveSystemOpenSshBinary('ssh', platform),
+        scp: resolveSystemOpenSshBinary('scp', platform),
+        sftp: resolveSystemOpenSshBinary('sftp', platform),
+    };
+    const guardScript = [
+        "'use strict';",
+        "const { spawn, spawnSync } = require('node:child_process');",
+        `const CACHE_KEY = ${JSON.stringify(cacheKey)};`,
+        `const CACHE_FILE = ${JSON.stringify(cacheFile)};`,
+        `const BLOCKED_HASHES = new Set(${JSON.stringify(hashes)});`,
+        `const BLOCKED_SUBNETS = ${JSON.stringify(BLOCKED_SUBNETS)};`,
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        `const REAL_BINS = ${JSON.stringify(realBins)};`,
+        `const USER_SSH_DIR = ${JSON.stringify(resolve(opts.sshDir))};`,
+        `const HOST_SSH_DIR = ${JSON.stringify(resolve(opts.hostSshDir))};`,
+        `const CONFIG_PATH = ${JSON.stringify(opts.configPath)};`,
+        `const PRIVATE_KEY_PATH = ${JSON.stringify(opts.privateKeyPath)};`,
+        `const KNOWN_HOSTS_PATH = ${JSON.stringify(opts.knownHostsPath)};`,
+        'const RESTRICTED_OPT_RE = /(?:identityfile|identityagent|forwardagent|userknownhostsfile|globalknownhostsfile|knownhostscommand|pkcs11provider|securitykeyprovider|proxycommand|proxyjump|certificatefile|include|localcommand|remotecommand|controlpath|controlmaster|controlpersist|remoteforward|dynamicforward|localforward|gatewayports|permitremoteopen|tunnel)/i;',
+        'const fail = (msg) => { process.stderr.write(msg + "\\n"); process.exit(126); };',
+        'const tool = process.argv[2];',
+        'const realBin = REAL_BINS[tool];',
+        'if (!realBin) fail("Refused: unsupported SSH wrapper tool.");',
+        'const args = process.argv.slice(3);',
+        'let userSshCanonical = USER_SSH_DIR;',
+        'try { userSshCanonical = fs.realpathSync(USER_SSH_DIR); } catch {}',
+        'const userSshNorm = userSshCanonical.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
+        'const hostSshNorm = HOST_SSH_DIR.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
+        'function checkUserSshPath(p) {',
+        '  const raw = String(p || "");',
+        '  if (process.platform !== "win32" && !fs.existsSync(raw)) fail("Refused: unresolved shared SSH path.");',
+        '  if (!raw || raw.split(/[\\\\/]/).includes("..")) fail("Refused: path traversal is disabled in shared SSH key/config paths.");',
+        '  let candidate = path.resolve(raw);',
+        '  let isSym = false;',
+        '  try { isSym = fs.lstatSync(candidate).isSymbolicLink(); } catch {}',
+        '  try {',
+        '    candidate = fs.realpathSync(candidate);',
+        '  } catch {',
+        '    if (isSym) fail("Refused: unresolvable symlink in shared SSH key/config path.");',
+        '  }',
+        '  const resolved = candidate.replace(/\\\\/g, "/").toLowerCase();',
+        '  if (process.platform !== "win32" && !candidate.startsWith(userSshCanonical + "/")) fail("Refused: external SSH path.");',
+        '  if (resolved !== userSshNorm && !resolved.startsWith(userSshNorm + "/")) {',
+        '    fail("Refused: shared session cannot use external SSH key or config.");',
+        '  }',
+        '}',
+        'function checkRestrictedOpt(val) {',
+        '  if (/hostname|hostkeyalias|canonicalizehostname/i.test(val)) denyHost();',
+        '  if (RESTRICTED_OPT_RE.test(String(val || ""))) {',
+        '    fail("Refused: overriding restricted SSH options is disabled for shared sessions.");',
+        '  }',
+        '}',
+        'const VALUE_TAKING_FLAGS_BY_TOOL = {',
+        '  ssh: new Set(["-b", "-B", "-c", "-e", "-l", "-m", "-O", "-p", "-Q", "-w"]),',
+        '  scp: new Set(["-c", "-l", "-P", "-X"]),',
+        '  sftp: new Set(["-b", "-B", "-c", "-l", "-P", "-X", "-s"]),',
+        '};',
+        'const VALUE_TAKING_CHARS_BY_TOOL = { ssh: "bBcelmOpQw", scp: "clPX", sftp: "bBclPsX" };',
+        'const VALUE_TAKING_FLAGS = VALUE_TAKING_FLAGS_BY_TOOL[tool] || new Set();',
+        'const VALUE_TAKING_CHARS = VALUE_TAKING_CHARS_BY_TOOL[tool] || "";',
+        'let prev = "";',
+        'let stopFlags = false;',
+        'const destinations = [];',
+        'let hasTtyFlag = false;',
+        'for (let idx = 0; idx < args.length; idx += 1) {',
+        '  const arg = args[idx];',
+        '  const norm = arg.replace(/\\\\/g, "/").toLowerCase();',
+        '  if (hostSshNorm && norm.includes(hostSshNorm)) {',
+        '    fail("Refused: shared session cannot access host SSH keys or config.");',
+        '  }',
+        '  if (stopFlags) {',
+        '    if (tool === "scp" || !destinations.length) destinations.push(arg);',
+        '    continue;',
+        '  }',
+        '  if (prev === "-i" || prev === "-E") { checkUserSshPath(arg); prev = ""; continue; }',
+        '  if (prev === "-o") { checkRestrictedOpt(arg); prev = ""; continue; }',
+        '  if (prev && VALUE_TAKING_FLAGS.has(prev)) { prev = ""; continue; }',
+        '  if (arg === "--") { stopFlags = true; continue; }',
+        '  if (!arg.startsWith("-") || arg === "-") {',
+        '    if (tool === "scp" || !destinations.length) destinations.push(arg);',
+        '    else if (tool === "ssh") stopFlags = true;',
+        '    continue;',
+        '  }',
+        '  for (let k = 1; k < arg.length; k += 1) {',
+        '    const ch = arg[k];',
+        '    const rest = arg.slice(k + 1);',
+        '    if ("AJFSRDWLI".includes(ch) || (tool === "ssh" && ch === "P")) {',
+        '      fail("Refused: restricted SSH flag (-" + ch + ") is disabled for shared sessions.");',
+        '    }',
+        '    if (ch === "o") {',
+        '      if (rest) { checkRestrictedOpt(rest); break; }',
+        '      prev = "-o";',
+        '      break;',
+        '    }',
+        '    if (ch === "i" || ch === "E") {',
+        '      if (rest) { checkUserSshPath(rest); break; }',
+        '      prev = "-" + ch;',
+        '      break;',
+        '    }',
+        '    if (VALUE_TAKING_CHARS.includes(ch)) {',
+        '      if (rest) break;',
+        '      prev = "-" + ch;',
+        '      break;',
+        '    }',
+        '    if (ch === "t" || ch === "T") { hasTtyFlag = true; }',
+        '  }',
+        '}',
+        'const finalArgs = args;',
+        'const env = { ...process.env };',
+        'delete env.SSH_AUTH_SOCK;',
+        'delete env.SSH_AGENT_PID;',
+        'const isNonInteractive = !process.stdin.isTTY;',
+        'const prefix = [',
+        '  "-F", CONFIG_PATH,',
+        '  "-i", PRIVATE_KEY_PATH,',
+        '  "-o", "IdentitiesOnly=yes",',
+        '  "-o", "IdentityAgent=none",',
+        '  "-o", "ForwardAgent=no",',
+        '  "-o", "GatewayPorts=no",',
+        '  "-o", "ServerAliveInterval=15",',
+        '  "-o", "ServerAliveCountMax=3",',
+        '  "-o", "UserKnownHostsFile=" + KNOWN_HOSTS_PATH,',
+        '];',
+        '// Disable remote PTY allocation in non-TTY scripts to prevent Windows OpenSSH ConPTY stdin-EOF deadlocks.',
+        'if (tool === "ssh" && isNonInteractive && !hasTtyFlag) {',
+        '  prefix.push("-T");',
+        '}',
+        sshDestinationGuard,
+        'const lookupTimer = setTimeout(denyHost, 5000);',
+        'pinDestination().then(() => {',
+        'clearTimeout(lookupTimer);',
+        'const rawTimeout = process.platform === "win32" ? Number(env.LMC_SSH_TIMEOUT_SEC ?? 300) : 0;',
+        'const timeoutSec = isNonInteractive && Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.max(5, Math.floor(rawTimeout)) : 0;',
+        'const child = spawn(realBin, [...prefix, ...finalArgs], { stdio: "inherit", env, windowsHide: true });',
+        'let timedOut = false;',
+        'let timer = null;',
+        'if (timeoutSec > 0) {',
+        '  timer = setTimeout(() => {',
+        '    timedOut = true;',
+        '    if (process.platform === "win32" && typeof child.pid === "number" && child.pid > 0) {',
+        '      try { spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 4000 }); } catch {}',
+        '    }',
+        '    try { child.kill("SIGKILL"); } catch {}',
+        '    process.stderr.write("Aborted: LAN SSH command timed out after " + timeoutSec + "s. Avoid piping stdin into remote PowerShell ReadToEnd(); transfer files via lan_companion or scp instead.\\n");',
+        '    process.exit(124);',
+        '  }, timeoutSec * 1000);',
+        '  if (typeof timer.unref === "function") timer.unref();',
+        '}',
+        'child.on("error", (err) => {',
+        '  if (timer) clearTimeout(timer);',
+        '  if (!timedOut) { process.stderr.write(String(err && err.message ? err.message : err) + "\\n"); process.exit(1); }',
+        '});',
+        'child.on("exit", (code) => {',
+        '  if (timer) clearTimeout(timer);',
+        '  if (!timedOut) process.exit(typeof code === "number" ? code : 1);',
+        '});',
+        '}, denyHost);',
+        '',
+    ].join('\n');
+    writeFileSync(guardPath, guardScript, { mode: 0o600 });
     if (platform === 'win32') {
         const nodeBin = (process.platform === 'win32' ? process.execPath : 'node').replace(/"/g, '');
-        const guardPath = join(opts.binDir, 'ssh-guard.cjs');
-        const realBins: Record<'ssh' | 'scp' | 'sftp', string> = {
-            ssh: resolveSystemOpenSshBinary('ssh', platform),
-            scp: resolveSystemOpenSshBinary('scp', platform),
-            sftp: resolveSystemOpenSshBinary('sftp', platform),
-        };
-        const guardScript = [
-            "'use strict';",
-            "const { spawn, spawnSync } = require('node:child_process');",
-            "const fs = require('node:fs');",
-            "const path = require('node:path');",
-            `const REAL_BINS = ${JSON.stringify(realBins)};`,
-            `const USER_SSH_DIR = ${JSON.stringify(resolve(opts.sshDir))};`,
-            `const HOST_SSH_DIR = ${JSON.stringify(resolve(opts.hostSshDir))};`,
-            `const CONFIG_PATH = ${JSON.stringify(opts.configPath)};`,
-            `const PRIVATE_KEY_PATH = ${JSON.stringify(opts.privateKeyPath)};`,
-            `const KNOWN_HOSTS_PATH = ${JSON.stringify(opts.knownHostsPath)};`,
-            'const RESTRICTED_OPT_RE = /(?:identityfile|identityagent|forwardagent|userknownhostsfile|globalknownhostsfile|knownhostscommand|pkcs11provider|securitykeyprovider|proxycommand|proxyjump|certificatefile|include|localcommand|remotecommand|controlpath|controlmaster|controlpersist|remoteforward|dynamicforward|localforward|gatewayports|permitremoteopen|tunnel)/i;',
-            'const fail = (msg) => { process.stderr.write(msg + "\\n"); process.exit(126); };',
-            'const tool = process.argv[2];',
-            'const realBin = REAL_BINS[tool];',
-            'if (!realBin) fail("Refused: unsupported SSH wrapper tool.");',
-            'const args = process.argv.slice(3);',
-            'let userSshCanonical = USER_SSH_DIR;',
-            'try { userSshCanonical = fs.realpathSync(USER_SSH_DIR); } catch {}',
-            'const userSshNorm = userSshCanonical.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
-            'const hostSshNorm = HOST_SSH_DIR.replace(/\\\\/g, "/").toLowerCase().replace(/\\/+$/, "");',
-            'function checkUserSshPath(p) {',
-            '  const raw = String(p || "");',
-            '  if (!raw || raw.split(/[\\\\/]/).includes("..")) fail("Refused: path traversal is disabled in shared SSH key/config paths.");',
-            '  let candidate = path.resolve(raw);',
-            '  let isSym = false;',
-            '  try { isSym = fs.lstatSync(candidate).isSymbolicLink(); } catch {}',
-            '  try {',
-            '    candidate = fs.realpathSync(candidate);',
-            '  } catch {',
-            '    if (isSym) fail("Refused: unresolvable symlink in shared SSH key/config path.");',
-            '  }',
-            '  const resolved = candidate.replace(/\\\\/g, "/").toLowerCase();',
-            '  if (resolved !== userSshNorm && !resolved.startsWith(userSshNorm + "/")) {',
-            '    fail("Refused: shared session cannot use external SSH key or config.");',
-            '  }',
-            '}',
-            'function checkRestrictedOpt(val) {',
-            '  if (RESTRICTED_OPT_RE.test(String(val || ""))) {',
-            '    fail("Refused: overriding restricted SSH options is disabled for shared sessions.");',
-            '  }',
-            '}',
-            'const VALUE_TAKING_FLAGS_BY_TOOL = {',
-            '  ssh: new Set(["-b", "-B", "-c", "-e", "-l", "-m", "-O", "-p", "-Q", "-w"]),',
-            '  scp: new Set(["-c", "-l", "-P"]),',
-            '  sftp: new Set(["-b", "-B", "-c", "-l", "-P", "-s"]),',
-            '};',
-            'const VALUE_TAKING_CHARS_BY_TOOL = { ssh: "bBcelmOpQw", scp: "clP", sftp: "bBclPs" };',
-            'const VALUE_TAKING_FLAGS = VALUE_TAKING_FLAGS_BY_TOOL[tool] || new Set();',
-            'const VALUE_TAKING_CHARS = VALUE_TAKING_CHARS_BY_TOOL[tool] || "";',
-            'let prev = "";',
-            'let stopFlags = false;',
-            'let seenDest = false;',
-            'let hasTtyFlag = false;',
-            'for (let idx = 0; idx < args.length; idx += 1) {',
-            '  const arg = args[idx];',
-            '  const norm = arg.replace(/\\\\/g, "/").toLowerCase();',
-            '  if (hostSshNorm && norm.includes(hostSshNorm)) {',
-            '    fail("Refused: shared session cannot access host SSH keys or config.");',
-            '  }',
-            '  if (stopFlags) continue;',
-            '  if (prev === "-i" || prev === "-E") { checkUserSshPath(arg); prev = ""; continue; }',
-            '  if (prev === "-o") { checkRestrictedOpt(arg); prev = ""; continue; }',
-            '  if (prev && VALUE_TAKING_FLAGS.has(prev)) { prev = ""; continue; }',
-            '  if (arg === "--") { stopFlags = true; continue; }',
-            '  if (!arg.startsWith("-") || arg === "-") {',
-            '    if (tool === "ssh") {',
-            '      if (!seenDest) { seenDest = true; continue; }',
-            '      stopFlags = true; continue;',
-            '    }',
-            '    continue;',
-            '  }',
-            '  for (let k = 1; k < arg.length; k += 1) {',
-            '    const ch = arg[k];',
-            '    const rest = arg.slice(k + 1);',
-            '    if ("AJFSRDWLI".includes(ch) || (tool === "ssh" && ch === "P")) {',
-            '      fail("Refused: restricted SSH flag (-" + ch + ") is disabled for shared sessions.");',
-            '    }',
-            '    if (ch === "o") {',
-            '      if (rest) { checkRestrictedOpt(rest); break; }',
-            '      prev = "-o";',
-            '      break;',
-            '    }',
-            '    if (ch === "i" || ch === "E") {',
-            '      if (rest) { checkUserSshPath(rest); break; }',
-            '      prev = "-" + ch;',
-            '      break;',
-            '    }',
-            '    if (VALUE_TAKING_CHARS.includes(ch)) {',
-            '      if (rest) break;',
-            '      prev = "-" + ch;',
-            '      break;',
-            '    }',
-            '    if (ch === "t" || ch === "T") { hasTtyFlag = true; }',
-            '  }',
-            '}',
-            'const finalArgs = args;',
-            'const env = { ...process.env };',
-            'delete env.SSH_AUTH_SOCK;',
-            'delete env.SSH_AGENT_PID;',
-            'const isNonInteractive = !process.stdin.isTTY;',
-            'const prefix = [',
-            '  "-F", CONFIG_PATH,',
-            '  "-i", PRIVATE_KEY_PATH,',
-            '  "-o", "IdentitiesOnly=yes",',
-            '  "-o", "IdentityAgent=none",',
-            '  "-o", "ForwardAgent=no",',
-            '  "-o", "GatewayPorts=no",',
-            '  "-o", "ServerAliveInterval=15",',
-            '  "-o", "ServerAliveCountMax=3",',
-            '  "-o", "UserKnownHostsFile=" + KNOWN_HOSTS_PATH,',
-            '];',
-            '// Disable remote PTY allocation in non-TTY scripts to prevent Windows OpenSSH ConPTY stdin-EOF deadlocks.',
-            'if (tool === "ssh" && isNonInteractive && !hasTtyFlag) {',
-            '  prefix.push("-T");',
-            '}',
-            'const rawTimeout = Number(env.LMC_SSH_TIMEOUT_SEC ?? 300);',
-            'const timeoutSec = isNonInteractive && Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.max(5, Math.floor(rawTimeout)) : 0;',
-            'const child = spawn(realBin, [...prefix, ...finalArgs], { stdio: "inherit", env, windowsHide: true });',
-            'let timedOut = false;',
-            'let timer = null;',
-            'if (timeoutSec > 0) {',
-            '  timer = setTimeout(() => {',
-            '    timedOut = true;',
-            '    if (process.platform === "win32" && typeof child.pid === "number" && child.pid > 0) {',
-            '      try { spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 4000 }); } catch {}',
-            '    }',
-            '    try { child.kill("SIGKILL"); } catch {}',
-            '    process.stderr.write("Aborted: LAN SSH command timed out after " + timeoutSec + "s. Avoid piping stdin into remote PowerShell ReadToEnd(); transfer files via lan_companion or scp instead.\\n");',
-            '    process.exit(124);',
-            '  }, timeoutSec * 1000);',
-            '  if (typeof timer.unref === "function") timer.unref();',
-            '}',
-            'child.on("error", (err) => {',
-            '  if (timer) clearTimeout(timer);',
-            '  if (!timedOut) { process.stderr.write(String(err && err.message ? err.message : err) + "\\n"); process.exit(1); }',
-            '});',
-            'child.on("exit", (code) => {',
-            '  if (timer) clearTimeout(timer);',
-            '  if (!timedOut) process.exit(typeof code === "number" ? code : 1);',
-            '});',
-            '',
-        ].join('\n');
-        writeFileSync(guardPath, guardScript, 'utf8');
         const guardPathWin = guardPath.replace(/"/g, '');
         for (const tool of tools) {
             const wrapperPath = join(opts.binDir, `${tool}.cmd`);
             const script = [
                 '@echo off',
                 'setlocal DisableDelayedExpansion',
+                'set "NODE_OPTIONS="',
+                'set "NODE_PATH="',
                 `"${nodeBin}" "${guardPathWin}" ${tool} %*`,
                 'exit /b %ERRORLEVEL%',
                 '',
@@ -1258,194 +1390,15 @@ function writeSshWrapperScripts(opts: {
     }
 
     for (const tool of tools) {
-        const realBin = resolveSystemOpenSshBinary(tool, platform);
-        {
-            const wrapperPath = join(opts.binDir, tool);
-            const script = [
-                '#!/bin/sh',
-                '# Managed by Yulor shared-account SSH isolation.',
-                '# Blocks host ~/.ssh keys, host ~/.ssh/config, ProxyCommand/ProxyJump, host SSH_AUTH_SOCK, and reverse/SOCKS tunnels.',
-                'unset SSH_AUTH_SOCK',
-                'unset SSH_AGENT_PID',
-                `USER_SSH_DIR=${escapePosixSingleQuote(opts.sshDir)}`,
-                `HOST_SSH_DIR=${escapePosixSingleQuote(opts.hostSshDir)}`,
-                'resolve_canonical_path() {',
-                '  _p="$1"',
-                '  if _r="$(readlink -f "$_p" 2>/dev/null)" && [ -n "$_r" ]; then',
-                '    printf "%s" "$_r"',
-                '    return 0',
-                '  fi',
-                '  if _r="$(realpath "$_p" 2>/dev/null)" && [ -n "$_r" ]; then',
-                '    printf "%s" "$_r"',
-                '    return 0',
-                '  fi',
-                '  if command -v python3 >/dev/null 2>&1; then',
-                '    if _r="$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$_p" 2>/dev/null)" && [ -n "$_r" ]; then',
-                '      printf "%s" "$_r"',
-                '      return 0',
-                '    fi',
-                '  fi',
-                '  if [ -L "$_p" ]; then',
-                '    return 1',
-                '  fi',
-                '  _dir="$(dirname "$_p")"',
-                '  _base="$(basename "$_p")"',
-                '  if _rdir="$(cd "$_dir" 2>/dev/null && pwd -P)"; then',
-                '    printf "%s/%s" "$_rdir" "$_base"',
-                '    return 0',
-                '  fi',
-                '  return 1',
-                '}',
-                'USER_SSH_REAL="$(resolve_canonical_path "$USER_SSH_DIR" 2>/dev/null || printf "%s" "$USER_SSH_DIR")"',
-                'check_user_ssh_path() {',
-                '  p="$1"',
-                '  if [ -z "$p" ]; then',
-                '    echo "Refused: empty shared SSH key or config path." >&2',
-                '    exit 126',
-                '  fi',
-                '  case "$p" in',
-                '    *..*)',
-                '      echo "Refused: path traversal is disabled for shared SSH paths ($p)." >&2',
-                '      exit 126',
-                '      ;;',
-                '  esac',
-                '  if ! resolved="$(resolve_canonical_path "$p")"; then',
-                '    echo "Refused: shared session cannot resolve SSH key or config path ($p)." >&2',
-                '    exit 126',
-                '  fi',
-                '  case "$resolved" in',
-                '    "$USER_SSH_REAL"/*|"$USER_SSH_REAL") ;;',
-                '    *)',
-                '      echo "Refused: shared session cannot use external SSH key or config ($p)." >&2',
-                '      exit 126',
-                '      ;;',
-                '  esac',
-                '}',
-                'check_restricted_opt() {',
-                '  lower="$(printf "%s" "$1" | tr "[:upper:]" "[:lower:]")"',
-                '  case "$lower" in',
-                '    *identityfile*|*identityagent*|*forwardagent*|*userknownhostsfile*|*globalknownhostsfile*|*knownhostscommand*|*pkcs11provider*|*securitykeyprovider*|*proxycommand*|*proxyjump*|*certificatefile*|*include*|*localcommand*|*remotecommand*|*controlpath*|*controlmaster*|*controlpersist*|*remoteforward*|*dynamicforward*|*localforward*|*gatewayports*|*permitremoteopen*|*tunnel*)',
-                '      echo "Refused: overriding restricted SSH options is disabled for shared sessions." >&2',
-                '      exit 126',
-                '      ;;',
-                '  esac',
-                '}',
-                'prev=""',
-                'stop_flags=0',
-                'seen_dest=0',
-                'has_tty_flag=0',
-                'for arg in "$@"; do',
-                '  case "$arg" in',
-                '    *"$HOST_SSH_DIR"*)',
-                '      echo "Refused: shared session cannot access host ~/.ssh." >&2',
-                '      exit 126',
-                '      ;;',
-                '  esac',
-                '  if [ "$stop_flags" -eq 1 ]; then',
-                '    continue',
-                '  fi',
-                '  case "$prev" in',
-                '    -i|-E)',
-                '      check_user_ssh_path "$arg"',
-                '      prev=""',
-                '      continue',
-                '      ;;',
-                '    -o)',
-                '      check_restricted_opt "$arg"',
-                '      prev=""',
-                '      continue',
-                '      ;;',
-                `    ${tool === 'ssh' ? '-b|-B|-c|-e|-l|-m|-O|-p|-Q|-w' : tool === 'scp' ? '-c|-l|-P' : '-b|-B|-c|-l|-P|-s'})`,
-                '      prev=""',
-                '      continue',
-                '      ;;',
-                '  esac',
-                '  case "$arg" in',
-                '    --)',
-                '      stop_flags=1',
-                '      ;;',
-                '    -)',
-                ...(tool === 'ssh' ? [
-                    '      if [ "$seen_dest" -eq 0 ]; then',
-                    '        seen_dest=1',
-                    '      else',
-                    '        stop_flags=1',
-                    '      fi',
-                ] : []),
-                '      ;;',
-                '    -*)',
-                '      rest="${arg#-}"',
-                '      while [ -n "$rest" ]; do',
-                '        ch="${rest%"${rest#?}"}"',
-                '        rest="${rest#?}"',
-                '        case "$ch" in',
-                `          ${tool === 'ssh' ? 'A|J|F|S|R|D|W|L|I|P' : 'A|J|F|S|R|D|W|L|I'})`,
-                '            echo "Refused: restricted SSH flag (-$ch) is disabled for shared sessions." >&2',
-                '            exit 126',
-                '            ;;',
-                '          o)',
-                '            if [ -n "$rest" ]; then',
-                '              check_restricted_opt "$rest"',
-                '              rest=""',
-                '            else',
-                '              prev="-o"',
-                '            fi',
-                '            ;;',
-                '          i|E)',
-                '            if [ -n "$rest" ]; then',
-                '              check_user_ssh_path "$rest"',
-                '              rest=""',
-                '            else',
-                '              prev="-$ch"',
-                '            fi',
-                '            ;;',
-                `          ${tool === 'ssh' ? 'b|B|c|e|l|m|O|p|Q|w' : tool === 'scp' ? 'c|l|P' : 'b|B|c|l|P|s'})`,
-                '            if [ -n "$rest" ]; then',
-                '              rest=""',
-                '            else',
-                '              prev="-$ch"',
-                '            fi',
-                '            ;;',
-                '          t|T)',
-                '            has_tty_flag=1',
-                '            ;;',
-                '          *)',
-                '            ;;',
-                '        esac',
-                '      done',
-                '      ;;',
-                '    *)',
-                ...(tool === 'ssh' ? [
-                    '      if [ "$seen_dest" -eq 0 ]; then',
-                    '        seen_dest=1',
-                    '      else',
-                    '        stop_flags=1',
-                    '      fi',
-                ] : []),
-                '      ;;',
-                '  esac',
-                'done',
-                ...(tool === 'ssh' ? [
-                    'if [ ! -t 0 ] && [ "$has_tty_flag" -eq 0 ]; then',
-                    '  set -- -T "$@"',
-                    'fi',
-                ] : []),
-                `exec ${escapePosixSingleQuote(realBin)} \\`,
-                `  -F ${escapePosixSingleQuote(opts.configPath)} \\`,
-                `  -i ${escapePosixSingleQuote(opts.privateKeyPath)} \\`,
-                '  -o IdentitiesOnly=yes \\',
-                '  -o IdentityAgent=none \\',
-                '  -o ForwardAgent=no \\',
-                '  -o GatewayPorts=no \\',
-                '  -o ServerAliveInterval=15 \\',
-                '  -o ServerAliveCountMax=3 \\',
-                `  -o UserKnownHostsFile=${escapePosixSingleQuote(opts.knownHostsPath)} \\`,
-                '  "$@"',
-                '',
-            ].join('\n');
-            writeFileSync(wrapperPath, script, { mode: 0o755 });
-            safeChmod(wrapperPath, 0o755);
-        }
+        const wrapperPath = join(opts.binDir, tool);
+        const script = [
+            '#!/bin/sh',
+            'unset NODE_OPTIONS NODE_PATH SSH_AUTH_SOCK SSH_AGENT_PID',
+            `exec ${escapePosixSingleQuote(process.execPath)} ${escapePosixSingleQuote(guardPath)} ${tool} "$@"`,
+            '',
+        ].join('\n');
+        writeFileSync(wrapperPath, script, { mode: 0o755 });
+        safeChmod(wrapperPath, 0o755);
     }
 }
 
@@ -1520,6 +1473,7 @@ export function ensureSharedAccountSsh(opts: {
     safeChmod(configPath, 0o600);
 
     writeSshWrapperScripts({
+        accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir,
         binDir,
         sshDir,
         hostSshDir,
@@ -1615,6 +1569,7 @@ export function refreshExistingSharedUserSshWrappers(opts: {
             if (!existsSync(privateKeyPath) && !existsSync(configPath)) continue;
             try {
                 writeSshWrapperScripts({
+                    lmcHomeDir: opts.lmcHomeDir,
                     binDir: join(sshDir, 'bin'),
                     sshDir,
                     hostSshDir,
@@ -1978,18 +1933,9 @@ function normalizeIpString(raw: string): string {
 
 function buildBlockedIpList(hostOwnIps: Set<string>): net.BlockList {
     const blocked = new net.BlockList();
-    blocked.addSubnet('127.0.0.0', 8, 'ipv4');
-    blocked.addSubnet('0.0.0.0', 8, 'ipv4');
-    blocked.addSubnet('169.254.0.0', 16, 'ipv4');
-    blocked.addAddress('::1', 'ipv6');
-    blocked.addAddress('::', 'ipv6');
-    blocked.addSubnet('fe80::', 10, 'ipv6');
-    blocked.addSubnet('::ffff:127.0.0.0', 104, 'ipv6');
-    blocked.addSubnet('::ffff:0.0.0.0', 104, 'ipv6');
-    blocked.addSubnet('::ffff:169.254.0.0', 112, 'ipv6');
-    blocked.addSubnet('::127.0.0.0', 104, 'ipv6');
-    blocked.addSubnet('::0.0.0.0', 104, 'ipv6');
-    blocked.addSubnet('::169.254.0.0', 112, 'ipv6');
+    for (const [address, bits] of BLOCKED_SUBNETS) {
+        blocked.addSubnet(address, bits, net.isIPv6(address) ? 'ipv6' : 'ipv4');
+    }
     for (const raw of hostOwnIps) {
         const normalized = normalizeIpString(raw);
         if (!normalized) continue;
@@ -2111,8 +2057,11 @@ export function clearForbiddenAgentHostsCache(lmcHomeDir: string, accountId: str
 
 export function readForbiddenAgentHostsCache(lmcHomeDir?: string, accountId?: string): string[] {
     if (!lmcHomeDir || !accountId?.trim()) return [];
-    const file = resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId);
-    if (!existsSync(file)) return [];
+    return readBlockedTargets(resolvePerAccountForbiddenHostsFile(lmcHomeDir, accountId));
+}
+
+function readBlockedTargets(file: string): string[] {
+    if (!file || !existsSync(file)) return [];
     try {
         const parsed = JSON.parse(readFileSync(file, 'utf8'));
         const list = isPlainRecord(parsed) && Array.isArray(parsed.hosts) ? parsed.hosts : [];
@@ -2203,6 +2152,17 @@ function statForbiddenHostsFingerprint(lmcHomeDir?: string, accountId?: string):
     }
 }
 
+/** Dial the checked address without changing the hostname used for known_hosts. */
+export function pinnedSshHostArgs(device: Pick<SharedLanDeviceEntry, 'host' | 'port'>, resolvedIp: string): string[] {
+    if (!net.isIP(resolvedIp)) throw new Error('Missing verified SSH address');
+    const args = ['-o', 'HostName=' + resolvedIp];
+    if (resolvedIp !== device.host) {
+        const key = device.port === 22 ? device.host : '[' + device.host + ']:' + device.port;
+        args.push('-o', 'HostKeyAlias=' + key);
+    }
+    return args;
+}
+
 export async function validateLanSshTarget(input: {
     alias: string;
     host: string;
@@ -2268,7 +2228,7 @@ export async function validateLanSshTarget(input: {
         return { ok: false, error: 'SSH 端口必须是 1–65535 之间的整数' };
     }
 
-    const hostLower = host.toLowerCase();
+    const hostLower = host.toLowerCase().replace(/\.$/, '');
     const hostShortBase = hostShort.split('.')[0];
     const extraBlockedIps = new Set<string>();
     const extraBlockedNames = new Set<string>();

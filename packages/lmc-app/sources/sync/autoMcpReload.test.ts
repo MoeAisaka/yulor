@@ -32,7 +32,7 @@ const setLatest = async (mcpRevision: string | undefined, hotRevision = 'h1') =>
     await fetchMarketplaceRevisions();
 };
 const deliver = (opts: { signal?: AbortSignal; waitingForUser?: boolean } = {}) => {
-    const send = vi.fn(async () => {}), restore = vi.fn(), notify = vi.fn();
+    const send = vi.fn(async () => 'sent' as const), restore = vi.fn(), notify = vi.fn();
     return { send, restore, notify, done: sendAfterMcpSync(ID, { ...opts, send, restore, notify }) };
 };
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -165,7 +165,7 @@ describe('reloads once, then sends once', () => {
 
     it('shares one reload between messages sent together, in order', async () => {
         const order: string[] = [];
-        const both = ['first', 'second'].map((name) => sendAfterMcpSync(ID, { send: async () => { order.push(name); }, restore: vi.fn(), notify: vi.fn() }));
+        const both = ['first', 'second'].map((name) => sendAfterMcpSync(ID, { send: async () => { order.push(name); return 'sent' as const; }, restore: vi.fn(), notify: vi.fn() }));
         await flush();
         expect(waiting()).toBe(2);
         report({ sessionConfigState: 'applied', sessionConfigUpdatedAt: 2, appliedMcpRevision: 'm2' });
@@ -284,7 +284,7 @@ describe('a reload that does not work out never holds the message', () => {
 
     it('a notice that throws does not stop the send', async () => {
         rpc.mockRejectedValue(new Error('offline'));
-        const send = vi.fn(async () => {});
+        const send = vi.fn(async () => 'sent' as const);
         await sendAfterMcpSync(ID, { send, restore: vi.fn(), notify: () => { throw new Error('no toast'); } });
         expect(send).toHaveBeenCalledTimes(1);
     });
@@ -346,4 +346,10 @@ describe('marketplace revisions', () => {
         await fetchMarketplaceRevisions(20_000);
         expect(account).not.toHaveBeenCalled();
     });
+});
+
+it.each(['rejected', 'queued', 'cancelled', 'sent'] as const)('preserves the send outcome after reload (%s)', async result => {
+    const send = vi.fn(async () => result);
+    expect(await sendAfterMcpSync('absent', { send, restore: vi.fn(), notify: vi.fn() })).toBe(result);
+    expect(send).toHaveBeenCalledOnce();
 });

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { cleanGroupSummary, containsGroupPath, specialistFileIds, systemPath } from './groupReceipt';
 import { deliverSpecialistReceipt } from './receipts';
 import { frameUntrustedSpecialistInput } from './inputFrame';
-import type { BotAttachment } from '../access/dingtalk/botPresentation';
+import { mobileAnswer, type BotAttachment } from '../access/dingtalk/botPresentation';
 import type { DigitalSpecialist, SpecialistRun } from './types';
 
 it.each(['', '\n', ' ', '\t', ...'：:,，。;；、=~([{（【「『“‘"\'|<>《〈→！？!?#`'])('accepts group path boundaries after %j', prefix => {
@@ -251,4 +251,74 @@ describe('specialist group delivery', () => {
         expect(await deliverSpecialistReceipt({ ...port, group: undefined }, run)).toBe(false);
         expect(port.postUserMessage).not.toHaveBeenCalled();
     });
+});
+
+it.each(['completed', 'failed'] as const)('filters private lines before either group transport for %s', async status => {
+    const port = setup();
+    const sensitive = '内部备注：仅供私聊查看\n联系人 test@example.invalid\n邮箱 test＠example.invalid';
+    const summary = (status === 'failed' ? '已完成进展与产出：完成核验\n' : '完成核验\n') + sensitive;
+    expect(mobileAnswer(summary, { isGroup: true })).not.toMatch(/内部|私聊|example.invalid/);
+    expect(await deliverSpecialistReceipt(port, { ...run, status, partialResult: status === 'failed', summary })).toBe(true);
+    const text = mobileAnswer(port.group.sendGroupMarkdown.mock.calls[0][2], { isGroup: true });
+    expect(text).toContain('完成核验');
+    expect(text).toContain('https://example.com/resources/r_public');
+    expect(text).not.toMatch(/内部|私聊|example.invalid|r_private/);
+});
+
+it.each([
+    '| 任务 | 负责人 | 状态 |', 'private x = 1;', 'npm i react@18', '1798881211436',
+    'Node.js', 'Vue.js', 'Next.js', 'report.xlsx', 'index.ts', 'api.list', 'report.final.xlsx', 'component.spec.ts', '公司内部系统请在内网访问',
+    'notes.md task.py data.json image.png logo.jpg report.pdf', 'memory hidden cookie', 'test@local',
+    '113800000000', '138000000001', '01234567890',
+])('preserves ordinary public prose in chat and receipts: %s', line => {
+    expect(mobileAnswer(line, { isGroup: true })).toBe(line);
+    expect(cleanGroupSummary(line)).toBe(line);
+});
+
+it.each(['test@example.invalid', 'test＠example.invalid', '13800000000'])('masks only the contact in public text: %s', contact => {
+    const line = '已完成，联系人 ' + contact + ' 负责跟进';
+    expect(mobileAnswer(line, { isGroup: true })).toBe('已完成，联系人 [已脱敏] 负责跟进');
+    expect(cleanGroupSummary(line)).toBe('已完成，联系人 [已脱敏] 负责跟进');
+    expect(mobileAnswer(line)).toBe(line);
+});
+
+it.each(['内部备注：仅供私聊查看', '内部备注: 部门信息', '仅供私聊查看', '> **内部备注**：说明',
+    'eyJabcdefgh.0123456789.0123456789', 'staffId: staff00000001', '产物 /home/user/result',
+])('omits internal annotations, secrets and paths from both public surfaces: %s', line => {
+    expect(mobileAnswer(line, { isGroup: true })).toBe('');
+    expect(cleanGroupSummary(line)).toBe('');
+});
+
+it('keeps public text when contacts and normal tech terms appear in a terminal receipt', async () => {
+    const port = setup();
+    const summary = '负责人 test@example.invalid 已更新 Node.js 和 report.xlsx\n内部备注：仅供私聊查看';
+    await deliverSpecialistReceipt(port, { ...run, summary });
+    const text = mobileAnswer(port.group.sendGroupMarkdown.mock.calls[0][2], { isGroup: true });
+    expect(text).toContain('负责人 [已脱敏] 已更新 Node.js 和 report.xlsx');
+    expect(text).not.toMatch(/example.invalid|内部备注/);
+    expect(cleanGroupSummary('portal.example.invalid')).toBe('');
+});
+
+it('checks notes and contact details after formatting boundaries are removed', () => {
+    const summary = '完成<br>内部备注：仅供私聊查看<br />已复核';
+    expect(cleanGroupSummary(summary)).toBe('完成<br />已复核');
+    expect(mobileAnswer(summary, { isGroup: true })).not.toContain('内部备注');
+    for (const text of ['_test@example.invalid_', 'test<span>＠</span>example.invalid']) {
+        expect(cleanGroupSummary(text)).not.toContain('example.invalid');
+        expect(mobileAnswer(text, { isGroup: true })).not.toContain('example.invalid');
+    }
+});
+
+it.each(['staffId: internal', '产物 /srv/reports/result', '请打开/文档/草稿'])('keeps strict path and ID checks specific to receipts: %s', line => {
+    expect(mobileAnswer(line, { isGroup: true })).toBe(line);
+    expect(cleanGroupSummary(line)).toBe('');
+});
+
+it.each(['运行 main.go 和 app.java', '执行 run.sh', '使用 ASP.NET 重写', '修复 user.name 为空',
+    '模块 foo.bar 已修', 'Node.js', 'report.xlsx', 'index.ts', 'api.list', '.NET', 'asp.net'])('preserves technical names in receipts: %s', line => {
+    expect(cleanGroupSummary(line)).toBe(line);
+});
+
+it.each(['portal.example.com/path', 'www.example.test', 'docs.example.net', 'example.cn', 'example.cloud:8080/a'])('removes just the bare domain and path: %s', host => {
+    expect(cleanGroupSummary('完成：' + host + '，已核对')).toBe('完成：，已核对');
 });

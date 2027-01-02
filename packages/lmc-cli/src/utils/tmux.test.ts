@@ -5,7 +5,8 @@
  * They do NOT require tmux to be installed on the system.
  * All tests mock environment variables and test string parsing only.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import {
     parseTmuxSessionIdentifier,
     formatTmuxSessionIdentifier,
@@ -453,4 +454,15 @@ describe('Round-trip consistency', () => {
         const parsed = parseTmuxSessionIdentifier(built.identifier!);
         expect(parsed).toEqual(params);
     });
+});
+
+it.each(['ENOENT', 'EACCES'])('treats tmux %s as unavailable without logging a stack', async code => {
+    const utils = new TmuxUtilities();
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    const error = Object.assign(new Error('spawn tmux ' + code), { code });
+    vi.spyOn(utils as any, 'runCommand').mockRejectedValue(error);
+    try {
+        expect(await utils.executeTmuxCommand(['list-sessions'])).toBeNull();
+        expect(debug).not.toHaveBeenCalledWith(expect.anything(), error);
+    } finally { debug.mockRestore(); }
 });

@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.248` · `Agent 1.2.385`** — In DingTalk-Gruppen blenden Karten und Bestätigungen weitere Verzeichnispfade aus. Auch bei mehr als 300 Einträgen bleiben alle laufenden Aufgaben der Spezialisten erhalten.
+> **`v2.10.249` · `Agent 1.2.386`** — Bei Versandfehlern bleiben Entwürfe und Anhänge erhalten. Beendete Worker erscheinen nicht mehr als aktiv. Gruppenbestätigungen in DingTalk blenden interne Notizen und E-Mail-Adressen aus.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

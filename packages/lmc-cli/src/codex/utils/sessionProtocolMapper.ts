@@ -1157,7 +1157,7 @@ export function mapCodexMcpMessageToSessionEnvelopes(message: Record<string, unk
 
         const envelopes: SessionEnvelope[] = [];
         maybeEmitSubagentStart(subagent, opts, startedSubagents, activeSubagents, subagentTitles, envelopes);
-        envelopes.push(createEnvelope('agent', { t: 'text', text: visibleText }, opts));
+        envelopes.push(createEnvelope('agent', { t: 'text', text: visibleText, ...(message.phase === 'commentary' ? { thinking: true } : {}) }, opts));
         return {
             currentTurnId: state.currentTurnId,
             startedSubagents,

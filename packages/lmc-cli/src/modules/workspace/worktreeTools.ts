@@ -111,13 +111,20 @@ export function sanitizeWorktreeSlug(input: string | undefined, fallbackPrefix =
     return `${fallbackPrefix}-${Date.now().toString(36).slice(-5)}`;
 }
 
-export function sanitizeBranchName(input: string | undefined, slug: string): string {
-    const raw = (input ?? '').trim();
-    if (!raw) return `lmc/wt/${slug}`;
-    if (raw.startsWith('-') || raw.includes('..') || raw.includes('@{') || /[\s~^:?*[\]\\]/.test(raw)) {
-        throw new Error(`Invalid Git branch name: "${raw}"`);
+// Restrict inputs to ref names (including one-level names) or object IDs.
+// Check the original value before trimming, invoking Git or running hooks.
+export function assertSafeGitRef(ref: string, label: string): void {
+    if (typeof ref !== 'string' || !ref || ref === '@' || ref.startsWith('-') || ref.endsWith('.')
+        || ref.includes('..') || ref.includes('@{') || /[\x00-\x20\x7f\s~^:?*[\]\\]/.test(ref)
+        || ref.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) {
+        throw new Error('Invalid Git ' + label);
     }
-    return raw;
+}
+
+export function sanitizeBranchName(input: string | undefined, slug: string): string {
+    const branch = input ?? 'lmc/wt/' + slug;
+    assertSafeGitRef(branch, 'branch name');
+    return branch;
 }
 
 export function managedWorktreesRootFor(repoRoot: string, confinedRoot?: string): string {
@@ -200,8 +207,9 @@ export async function rollbackManagedWorktree(
     wt: Pick<CreateWorktreeResult, 'repoRoot' | 'worktreePath' | 'branch' | 'branchCreated'>,
     gitExec: GitExecFn = defaultGitExec,
 ): Promise<void> {
-    await gitExec(wt.repoRoot, ['worktree', 'remove', '--force', wt.worktreePath], 30_000);
-    if (wt.branchCreated) await gitExec(wt.repoRoot, ['branch', '-d', wt.branch], 15_000);
+    if (wt.branchCreated) assertSafeGitRef(wt.branch, 'branch name');
+    await gitExec(wt.repoRoot, ['worktree', 'remove', '--force', '--', wt.worktreePath], 30_000);
+    if (wt.branchCreated) await gitExec(wt.repoRoot, ['branch', '-d', '--end-of-options', wt.branch], 15_000);
 }
 
 export async function createManagedWorktree(opts: {
@@ -218,17 +226,18 @@ export async function createManagedWorktree(opts: {
     if (opts.confinedRoot && !isInsideRoot(opts.repoDir, opts.confinedRoot)) {
         throw new Error('Requested repository directory is outside the confined member workspace.');
     }
-    const gitExec = opts.gitExec ?? defaultGitExec;
-    const { mainRoot } = await resolveMainRepoRoot(opts.repoDir, gitExec);
-    if (opts.confinedRoot && !isInsideRoot(mainRoot, opts.confinedRoot)) {
-        throw new Error('Resolved Git repository root is outside the confined member workspace.');
-    }
     const name = sanitizeWorktreeSlug(opts.name, 'task');
     const slug = opts.launchId
         ? name + '-' + createHash('sha256').update(opts.launchId).digest('hex').slice(0, 16)
         : name;
     const branch = sanitizeBranchName(opts.branch, slug);
-    const baseRef = opts.baseRef?.trim() || 'HEAD';
+    const baseRef = opts.baseRef ?? 'HEAD';
+    assertSafeGitRef(baseRef, 'base_ref');
+    const gitExec = opts.gitExec ?? defaultGitExec;
+    const { mainRoot } = await resolveMainRepoRoot(opts.repoDir, gitExec);
+    if (opts.confinedRoot && !isInsideRoot(mainRoot, opts.confinedRoot)) {
+        throw new Error('Resolved Git repository root is outside the confined member workspace.');
+    }
     const rootDir = managedWorktreesRootFor(mainRoot, opts.confinedRoot);
     if (opts.confinedRoot && !isInsideRoot(rootDir, opts.confinedRoot)) {
         throw new Error('Resolved worktree root is outside the confined member workspace.');
@@ -365,6 +374,8 @@ export async function runManageWorktree(
     const repoDir = args.repo?.trim() || defaultCwd;
     const confinedRoot = opts?.confinedRoot;
     try {
+        if (args.branch !== undefined) assertSafeGitRef(args.branch, 'branch name');
+        if (args.base_ref !== undefined) assertSafeGitRef(args.base_ref, 'base_ref');
         if (confinedRoot && !isInsideRoot(repoDir, confinedRoot)) {
             return { text: 'Worktree operation failed: requested repository directory is outside the confined member workspace.', isError: true };
         }
@@ -438,10 +449,11 @@ export async function runManageWorktree(
                     baseRef = 'HEAD';
                 }
             }
+            assertSafeGitRef(baseRef, 'base_ref');
             const maxChars = Math.min(64_000, Math.max(1000, args.max_chars ?? 24_000));
             const { stdout: status } = await gitExec(inspectDir, ['status', '--short']);
-            const { stdout: statOut } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', '--stat', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
-            const { stdout: committedDiff } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
+            const { stdout: statOut } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', '--stat', '--end-of-options', `${baseRef}...HEAD`, '--']).catch(() => ({ stdout: '' }));
+            const { stdout: committedDiff } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv', '--end-of-options', `${baseRef}...HEAD`, '--']).catch(() => ({ stdout: '' }));
             const { stdout: workingDiff } = await gitExec(inspectDir, ['diff', '--no-ext-diff', '--no-textconv']).catch(() => ({ stdout: '' }));
             const combined = [
                 `# Worktree Diff (${branchRef || inspectDir} vs ${baseRef})`,
@@ -467,6 +479,7 @@ export async function runManageWorktree(
             if (!branchToMerge || branchToMerge === '(detached)') {
                 return { text: 'Cannot merge: specify a branch or worktree with an active branch.', isError: true };
             }
+            assertSafeGitRef(branchToMerge, 'branch name');
             if (target?.isMain) {
                 return { text: 'Cannot merge the main worktree into itself.', isError: true };
             }
@@ -483,10 +496,10 @@ export async function runManageWorktree(
             }
             const strategy = args.strategy ?? 'merge';
             const mergeArgs = strategy === 'ff-only'
-                ? ['merge', '--ff-only', branchToMerge]
+                ? ['merge', '--ff-only', '--end-of-options', branchToMerge]
                 : strategy === 'squash'
-                    ? ['merge', '--squash', branchToMerge]
-                    : ['merge', '--no-edit', branchToMerge];
+                    ? ['merge', '--squash', '--end-of-options', branchToMerge]
+                    : ['merge', '--no-edit', '--end-of-options', branchToMerge];
             try {
                 const { stdout } = await gitExec(mainRoot, mergeArgs);
                 if (strategy === 'squash') {
@@ -525,6 +538,7 @@ export async function runManageWorktree(
                 return { text: 'Refused to remove the main repository working tree.', isError: true };
             }
             const branchName = args.branch?.trim() || target?.branch;
+            if (branchName && branchName !== '(detached)') assertSafeGitRef(branchName, 'branch name');
             let teardown: WorktreeTeardownResult | undefined;
             if (!args.skip_teardown) {
                 teardown = (await runWorktreeTeardown({
@@ -534,12 +548,12 @@ export async function runManageWorktree(
                     confinedRoot,
                 })) ?? undefined;
             }
-            const removeArgs = args.force ? ['worktree', 'remove', '--force', removePath] : ['worktree', 'remove', removePath];
+            const removeArgs = args.force ? ['worktree', 'remove', '--force', '--', removePath] : ['worktree', 'remove', '--', removePath];
             await gitExec(mainRoot, removeArgs);
             let deletedBranch: string | null = null;
             if (args.delete_branch && branchName && branchName !== '(detached)') {
                 const delFlag = args.force ? '-D' : '-d';
-                await gitExec(mainRoot, ['branch', delFlag, branchName]);
+                await gitExec(mainRoot, ['branch', delFlag, '--end-of-options', branchName]);
                 deletedBranch = branchName;
             }
             return {

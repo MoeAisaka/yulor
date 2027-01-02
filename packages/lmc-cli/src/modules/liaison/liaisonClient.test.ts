@@ -121,6 +121,51 @@ describe('LiaisonClient & Yulor team_liaison / executive_intel_search tools', ()
         },
     );
 
+    it.each([200, 403, 404])('memoizes bodyless DELETE %i until a new publication', async status => {
+        const client = new LiaisonClient('tok', 'session');
+        if (status === 200) vi.mocked(axios.delete).mockResolvedValueOnce({ data: { revoked: false } });
+        else vi.mocked(axios.delete).mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+        expect(await Promise.all([client.revokeDigest(), client.revokeDigest()])).toEqual([true, true]);
+        await client.revokeDigest();
+        expect(axios.delete).toHaveBeenCalledOnce();
+        expect(vi.mocked(axios.delete).mock.calls[0][1]?.headers).not.toHaveProperty('Content-Type');
+        vi.mocked(axios.put).mockResolvedValueOnce({ data: { published: true } });
+        await client.publishDigest({ title: 'new' });
+        await client.revokeDigest();
+        expect(axios.delete).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['inbox', 'publish'])('clears %s 404s on reconnect without bypassing a 403 cooldown', async endpoint => {
+        vi.useFakeTimers();
+        const client = new LiaisonClient('tok', 's');
+        const http = vi.mocked(endpoint === 'inbox' ? axios.get : axios.put);
+        const attempt = () => endpoint === 'inbox' ? client.pollInbox() : client.publishDigest({ title: 'ready' });
+        for (const status of [404, 403]) {
+            http.mockRejectedValueOnce({ isAxiosError: true, response: { status } });
+            await attempt();
+            await attempt();
+            expect(http).toHaveBeenCalledTimes(status === 404 ? 1 : 2);
+            client.onReconnect();
+        }
+        await attempt();
+        expect(http).toHaveBeenCalledTimes(2);
+    });
+
+    it('uses hourly recovery probes for persistent inbox 404s even when directory PUT succeeds', async () => {
+        vi.useFakeTimers();
+        const client = new LiaisonClient('tok', 'gone');
+        for (const minutes of [1, 2, 4, 8, 15, 15, 60]) {
+            vi.mocked(axios.put).mockResolvedValueOnce({ data: { published: false } });
+            await client.publishDigest({ title: 'waiting' });
+            vi.mocked(axios.get).mockRejectedValueOnce({ isAxiosError: true, response: { status: 404 } });
+            await client.pollInbox();
+            vi.advanceTimersByTime(minutes * 60_000 - 1);
+            await client.pollInbox();
+            vi.advanceTimersByTime(1);
+        }
+        expect(axios.get).toHaveBeenCalledTimes(7);
+    });
+
     it('honors published:false, ACKs inbox, returns retryable boolean from revokeDigest bypassing backoff, and self-heals after 60s backoff', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-25T18:00:00.000Z'));

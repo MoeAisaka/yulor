@@ -16,7 +16,7 @@ vi.mock('./messageMeta', () => ({resolveMessageModeMeta:resolveMode}));
 vi.mock('@/text', () => ({t:(key:string)=>key,getCurrentLanguage:()=>'zh-Hans',isChineseLanguage:()=>true}));
 import { applyPendingEngineModel, clearPendingEngineModel, dismissFailedSessionSwitch, formatSessionRefreshNotice, peekPendingEngineModel, refreshSessionCli, retrySessionRefresh, sessionRefreshNoticeTone, switchSessionEngine } from './sessionConfiguration';
 beforeEach(()=>{
-    rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset();refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
+    rpc.mockReset();machineRpc.mockReset();req.mockReset();resume.mockReset();resolveMode.mockReset();sendMessage.mockReset().mockResolvedValue('sent');refreshSessions.mockClear();setModes.mockReset();getSessionReconnectKey.mockReset();getSessionReconnectKey.mockReturnValue(null);
     session.active=true;session.thinking=false;
     metadata.flavor='codex';metadata.sessionCapabilities=undefined;delete metadata.sharedDevice;
     metadata.sessionConfigState='applied';metadata.sessionConfigUpdatedAt=Date.now();
@@ -356,4 +356,12 @@ it('clears pending engine model and best-effort notifies online runner when aban
     metadata.sessionConfigState = 'error';
     rpc.mockRejectedValueOnce(new Error('offline'));
     await expect(dismissFailedSessionSwitch('s', { target: 'codex', emitCancelledEvent: true })).resolves.toBe('skipped');
+});
+
+it.each(['rejected', 'cancelled', 'queued'])('keeps the current engine if the handoff request is %s', async outcome => {
+    metadata.sessionCapabilities = { refresh: true, authentication: true, runtimeConfiguration: true };
+    sendMessage.mockResolvedValueOnce(outcome);
+    await expect(switchSessionEngine('s', 'claude')).rejects.toThrow();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(rpc).not.toHaveBeenCalled();
 });

@@ -3,7 +3,7 @@ import { uiTones } from '@/components/ui/tokens';
 import { YulorLogo } from '@/components/lmc/YulorLogo';
 import { Text } from '@/components/StyledText';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Platform, View, TextInput, ScrollView } from 'react-native';
+import { Modal, Platform, View, TextInput, ScrollView, useWindowDimensions } from 'react-native';
 import { YulorIcon } from '@/components/lmc/YulorIcon';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { BusySlot } from '@/components/ui/BusySlot';
@@ -116,6 +116,7 @@ function evaluatePasswordStrength(password: string): {
 }
 
 export function LmcLogin() {
+    const mobileTarget = useWindowDimensions().width <= 600 ? 44 : undefined;
     const { theme } = useUnistyles(), auth = useAuth();
     const initialParams = useMemo(consumeInitialSetupParams, []);
     const [username, setUsername] = useState('');
@@ -412,6 +413,7 @@ export function LmcLogin() {
                             flexDirection: 'row',
                             alignItems: 'center',
                             gap: 6,
+                            minHeight: mobileTarget,
                             paddingHorizontal: 11,
                             paddingVertical: 7,
                             borderRadius: 999,
@@ -558,7 +560,7 @@ export function LmcLogin() {
                         accessibilityRole="button"
                         accessibilityState={{ expanded: passwordOpen }}
                         onPress={() => { setPasswordOpen((v) => !v); setError(''); }}
-                        style={{ marginTop: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                        style={{ minHeight: mobileTarget, marginTop: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6 }}
                     >
                         <YulorIcon name={passwordOpen ? 'arrow-up' : 'key'} size={14} color={theme.colors.textLink} />
                         <Text style={{ color: theme.colors.textLink, fontSize: 14, fontWeight: '600', textAlign: 'center' }}>
@@ -601,7 +603,7 @@ export function LmcLogin() {
                     accessibilityRole="button"
                     accessibilityLabel={showPassword ? t('lmc.login.hidePassword') : t('lmc.login.showPassword')}
                     onPress={() => setShowPassword((prev) => !prev)}
-                    style={{ padding: 8, borderRadius: 8 }}
+                    style={{ minWidth: mobileTarget, minHeight: mobileTarget, alignItems: 'center', justifyContent: 'center', padding: 8, borderRadius: 8 }}
                 >
                     <YulorIcon name={showPassword ? 'eye-off' : 'eye'} size={18} color={theme.colors.textSecondary} />
                 </Pressable>

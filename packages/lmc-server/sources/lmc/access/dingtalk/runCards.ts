@@ -203,7 +203,8 @@ export function createRunCards(deps: {
                     const snapshot = await ctrl.board?.(actor);
                     const rows = snapshot?.rows ?? await ctrl.list(actor);
                     const stats = snapshot?.overview;
-                    const summary = stats ? '近 7 日共 ' + stats.totalRuns7d + ' 单 · 完成率 '
+                    const summary = stats ? '近 7 日台账内 ' + stats.totalRuns7d + ' 单'
+                        + (snapshot?.truncated ? '（台账超出留存上限已截断）' : '') + ' · 完成率 '
                         + (stats.totalRuns7d ? Math.round(stats.overallCompletionRate * 100) + '%' : '—')
                         + (stats.selfHealedCount > 0 ? ' · 自动自愈 ' + stats.selfHealedCount + ' 次' : '') : '';
                     const page = Math.max(1, Math.min(Number(board[1] || 1), Math.ceil(rows.length / 12)));
@@ -253,7 +254,7 @@ export function createRunCards(deps: {
                 const target = owner && owner.staffId !== t.staffId
                     ? await deps.groupOwner(t, { ...t, staffId: owner.staffId, accountId: owner.accountId }) : t;
                 if (!action) {
-                    if (!inPlace && previous?.track) {
+                    if (previous?.track && (!inPlace || previous.target.staffId !== target.staffId || previous.target.accountId !== target.accountId)) {
                         // Keep the previous card and its retry timer until the replacement actually exists.
                         const written = await deps.paint(target, progressPanel(view, deps.now()),
                             () => live.get(id) === previous && ctrl.canDisplay(actor, id));

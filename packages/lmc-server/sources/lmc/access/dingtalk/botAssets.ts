@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { fileAssetManifestSchema, FILE_ASSET_PART_SIZE, FILE_ASSET_CIPHER_OVERHEAD } from 'lmc-wire';
-import { boundReceiptText, MAX_RECEIPT_ASSETS, mobileAnswer, savedFileReferences, type BotAttachment } from './botPresentation';
+import { boundDmReceipt, MAX_RECEIPT_ASSETS, mobileAnswer, savedFileReferences, type BotAttachment } from './botPresentation';
 import { specialistFileIds } from '../../specialists/groupReceipt';
 import type { DigitalSpecialist, SpecialistRun } from '../../specialists/types';
 import { db } from '@/storage/db';
@@ -65,7 +65,7 @@ export function consoleDmReceipt(body: string, origin: string, accountId: string
     // The generic notification service slices text to 4000 units.
     const attachments = [...reads.values()];
     if (seen.size > attachments.length) attachments[0].overflow = seen.size - attachments.length;
-    return { text: boundReceiptText(text), attachments };
+    return { text: boundDmReceipt(text, origin), attachments };
 }
 
 export function readTurnAsset(input: TurnAsset, authorizedScopes: readonly DingtalkAssetScope[] = []) {

@@ -333,3 +333,47 @@ describe('directory visibility of ended sessions', () => {
         }
     });
 });
+
+it('backs off deleted-session mail, never treating a skipped poll as a confirmed empty receipt', async () => {
+    vi.useFakeTimers();
+    try {
+        const empty = vi.fn();
+        const client = new AgentMailClient('token', 'gone');
+        vi.mocked(axios.get).mockResolvedValueOnce({ data: { key: Buffer.alloc(32).toString('base64'), mailProtocol: 3 } });
+        await client.supportsReceipts();
+        for (const minutes of [1, 2, 4, 8, 15, 15, 60, 60]) {
+            const before = vi.mocked(axios.get).mock.calls.length;
+            vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 404 } });
+            await client.receive(empty);
+            vi.advanceTimersByTime(minutes * 60_000 - 1);
+            await client.receive(empty);
+            expect(axios.get).toHaveBeenCalledTimes(before + 1);
+            vi.advanceTimersByTime(1);
+        }
+        expect(empty).not.toHaveBeenCalled();
+        vi.mocked(axios.get).mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ data: { mail: [] } });
+        await client.receive(empty);
+        await client.receive(empty);
+        expect(empty).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+});
+
+it('retries mail immediately on reconnect and restarts the 404 series at one minute', async () => {
+    vi.useFakeTimers();
+    try {
+        const client = new AgentMailClient('token', 's');
+        await client.supportsReceipts();
+        const missing = { response: { status: 404 } };
+        vi.mocked(axios.get).mockRejectedValueOnce(missing).mockRejectedValueOnce(missing)
+            .mockRejectedValueOnce(missing).mockResolvedValueOnce({ data: { mail: [] } });
+        await client.receive();
+        vi.advanceTimersByTime(60_000);
+        await client.receive();
+        client.onReconnect();
+        await client.receive();
+        vi.advanceTimersByTime(60_000);
+        const empty = vi.fn();
+        await client.receive(empty);
+        expect(empty).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+});

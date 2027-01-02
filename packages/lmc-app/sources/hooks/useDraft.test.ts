@@ -55,6 +55,11 @@ describe('composer draft lifecycle', () => {
         act(() => { state.appState?.('inactive'); state.appState?.('background'); });
         expect(state.save.mock.calls).toEqual([['one', 'latest']]);
     });
+    it('flushes newer typing on pagehide without replacing a previously saved draft twice', () => {
+        render('new'); render('new typing'); state.save.mockClear();
+        act(() => { window.dispatchEvent(new Event('pagehide')); state.appState?.('background'); });
+        expect(state.save.mock.calls).toEqual([['one', 'new typing']]);
+    });
     it('does not resurrect a sent draft when cleared immediately before unmount', () => {
         render('pending'); state.save.mockClear();
         act(() => clear()); act(() => root.unmount());

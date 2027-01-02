@@ -149,3 +149,11 @@ it('scopes partial files to the exact failed wake and declared deliverable, even
     await receipt.attachments[1]();
     expect(h.find.mock.calls.at(-1)![0].where.accountId).toBe('caller');
 });
+
+it('keeps an explicit DM file available past the notification boundary', () => {
+    const url = 'https://example.test/saved-files/' + input.id;
+    const receipt = consoleDmReceipt('文'.repeat(3980) + ' [Report](' + url + ')', 'https://example.test', 'caller', 'dm', [], new Set());
+    expect(receipt.text).toContain(url);
+    expect(receipt.text.length).toBeLessThanOrEqual(4000);
+    expect(receipt.attachments[0].assetId).toBe(input.id);
+});

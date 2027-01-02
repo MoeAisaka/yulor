@@ -376,7 +376,9 @@ function parseTable(lines: string[], startIndex: number, allowTones: boolean): {
             tableLines.push(lines[index]);
             index++;
         } else if (lines[index].trim() === '') {
-            index++;
+            do { index++; } while (index < lines.length && !lines[index].trim());
+            if (tableLines.length >= 2 && lines[index]?.includes('|') && lines[index + 1]?.includes('|')
+                && parseSeparatorAlignments(lines[index + 1].trim())) break;
         } else {
             break;
         }

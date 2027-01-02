@@ -49,3 +49,15 @@ describe('loadPendingSettings', () => {
         expect(loadPendingSettings()).toEqual({});
     });
 });
+
+it('keeps pagehide backups separate from subsequent typing, discarding only resumed sends', async () => {
+    const { saveSessionDrafts, loadSessionDrafts, holdPendingDraft } = await import('./persistence');
+    store.clear();
+    saveSessionDrafts({ s: 'new draft' });
+    const release = holdPendingDraft('s', 'one', 'resumed');
+    holdPendingDraft('s', 'two', 'held');
+    expect(loadSessionDrafts()).toEqual({ s: 'new draft' });
+    release();
+    expect(loadSessionDrafts(true)).toEqual({ s: 'held\n\nnew draft' });
+    expect(loadSessionDrafts(true)).toEqual({ s: 'held\n\nnew draft' });
+});

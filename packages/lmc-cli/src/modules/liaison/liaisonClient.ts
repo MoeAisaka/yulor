@@ -1,3 +1,4 @@
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { configuration } from '@/configuration';
@@ -160,13 +161,26 @@ export function formatOutboundLiaisonReply(rec: LiaisonInboxTask): string {
 }
 
 const BACKOFF_MS = 60_000;
-const NOT_FOUND_MAX_BACKOFF_MS = 15 * 60_000;
 
 export class LiaisonClient {
     private backoffUntil = 0;
-    private consecutiveNotFound = 0;
+    private readonly inboxBackoff = new MissingSessionBackoff();
+    private readonly publishBackoff = new MissingSessionBackoff();
+    private revoked = false;
+    private publication = 0;
+    private revoking?: Promise<boolean>;
 
     constructor(private readonly token: string, private readonly sessionId: string) {}
+
+    onReconnect() {
+        // Retain the ordinary error cooldown and all revocation state.
+        this.inboxBackoff.reset();
+        this.publishBackoff.reset();
+    }
+
+    private get paused() {
+        return Date.now() < this.backoffUntil || this.inboxBackoff.paused || this.publishBackoff.paused;
+    }
 
     private headers() {
         return { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' };
@@ -174,20 +188,18 @@ export class LiaisonClient {
 
     private handleError(stage: string, error: unknown): void {
         const status = extractStatus(error);
-        let delayMs = BACKOFF_MS;
-        if (status === 404) {
-            this.consecutiveNotFound = Math.min(this.consecutiveNotFound + 1, 5);
-            delayMs = Math.min(BACKOFF_MS * (2 ** (this.consecutiveNotFound - 1)), NOT_FOUND_MAX_BACKOFF_MS);
-        } else {
-            this.consecutiveNotFound = 0;
-        }
-        // Time-bounded backoff (exponential up to 15m on repeated 404, 60s otherwise) so deleted sessions stop spamming while transient errors self-heal.
-        this.backoffUntil = Date.now() + delayMs;
+        const backoff = stage === 'pollInbox' ? this.inboxBackoff : this.publishBackoff;
+        const delayMs = backoff.record(status) || BACKOFF_MS;
+        if (status !== 404) this.backoffUntil = Date.now() + delayMs;
         logger.debug(`[liaison] ${stage} failed (${status ? `HTTP ${status}` : (error instanceof Error ? error.message : String(error))}); backing off ${Math.round(delayMs / 1000)}s`);
     }
 
     async publishDigest(input: LiaisonDigestInput, timeoutMs = 10_000): Promise<boolean> {
-        if (Date.now() < this.backoffUntil) return false;
+        if (this.paused) return false;
+        // Even an ambiguous PUT may have taken effect. Never reuse an earlier revocation.
+        this.publication++;
+        this.revoked = false;
+        this.revoking = undefined;
         try {
             const res = await axios.put<{ published?: boolean }>(
                 `${configuration.serverUrl}/v1/lmc/liaison/directory`,
@@ -202,7 +214,7 @@ export class LiaisonClient {
                 },
                 { headers: this.headers(), timeout: timeoutMs },
             );
-            this.consecutiveNotFound = 0;
+            this.publishBackoff.record(200);
             return res.data?.published === true;
         } catch (error) {
             this.handleError('publishDigest', error);
@@ -217,10 +229,23 @@ export class LiaisonClient {
      * A 403 is terminal for this revocation only. Other liaison calls keep their normal backoff.
      */
     async revokeDigest(): Promise<boolean> {
+        if (this.revoked) return true;
+        if (this.revoking) return this.revoking;
+        const generation = this.publication;
+        this.revoking = this.withdraw().then(confirmed => {
+            if (generation !== this.publication) return false;
+            this.revoking = undefined;
+            this.revoked = confirmed;
+            return confirmed;
+        });
+        return this.revoking;
+    }
+
+    private async withdraw(): Promise<boolean> {
         try {
             await axios.delete(
                 `${configuration.serverUrl}/v1/lmc/liaison/directory/${encodeURIComponent(this.sessionId)}`,
-                { headers: this.headers(), timeout: 10_000 },
+                { headers: { Authorization: this.headers().Authorization }, timeout: 10_000 },
             );
             return true;
         } catch (error) {
@@ -237,7 +262,7 @@ export class LiaisonClient {
         digestPresent: boolean | null;
         needsRepublish: boolean;
     }> {
-        if (Date.now() < this.backoffUntil) {
+        if (this.paused) {
             return { inboundTasks: [], outboundReplies: [], digestPresent: null, needsRepublish: false };
         }
         try {
@@ -250,7 +275,7 @@ export class LiaisonClient {
                 `${configuration.serverUrl}/v1/lmc/liaison/inbox`,
                 { headers: this.headers(), params: { sessionId: this.sessionId }, timeout: 10_000 },
             );
-            this.consecutiveNotFound = 0;
+            this.inboxBackoff.record(200);
             return {
                 inboundTasks: Array.isArray(res.data?.inboundTasks) ? res.data.inboundTasks : [],
                 outboundReplies: Array.isArray(res.data?.outboundReplies) ? res.data.outboundReplies : [],

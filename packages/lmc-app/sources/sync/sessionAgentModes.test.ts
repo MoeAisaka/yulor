@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockEmitWithAck, mockSessionRPC, mockUpdateSessionAgentModes, mockApplySessions, mockSessionState } = vi.hoisted(() => ({
-    mockEmitWithAck: vi.fn(),
+const { mockRequest, mockEmitWithAck, mockSessionRPC, mockUpdateSessionAgentModes, mockApplySessions, mockSessionState } = vi.hoisted(() => ({
+    mockRequest: vi.fn(), mockEmitWithAck: vi.fn(),
     mockSessionRPC: vi.fn(),
     mockUpdateSessionAgentModes: vi.fn(),
     mockApplySessions: vi.fn(),
@@ -16,6 +16,7 @@ vi.mock('@/text', () => ({ t: (k: string) => k }));
 vi.mock('@/utils/lmc/serverErrorText', () => ({ translateLmcServerMessage: (m?: string) => m ?? '' }));
 vi.mock('./apiSocket', () => ({
     apiSocket: {
+        request: mockRequest,
         emitWithAck: (...args: any[]) => mockEmitWithAck(...args),
         sessionRPC: (...args: any[]) => mockSessionRPC(...args),
     },
@@ -48,6 +49,7 @@ import { sessionSetAgentModes } from './ops';
 
 describe('sessionSetAgentModes', () => {
     beforeEach(() => {
+        mockRequest.mockReset();
         mockEmitWithAck.mockReset().mockResolvedValue({ result: 'success', version: 2, metadata: '{}' });
         mockSessionRPC.mockReset().mockResolvedValue({ ok: true });
         mockUpdateSessionAgentModes.mockReset();
@@ -110,7 +112,7 @@ describe('sessionSetAgentModes', () => {
         expect(mockEmitWithAck).toHaveBeenCalledWith('update-metadata', expect.objectContaining({
             sid: 'owned-1',
             expectedVersion: 3,
-        }));
+        }), 15_000);
     });
 
     it('applies authoritative metadata + metadataVersion returned by set-agent-modes to prevent overwrite bounce', async () => {
@@ -313,4 +315,22 @@ describe('sessionSetAgentModes', () => {
 
         expect(mockEmitWithAck).toHaveBeenCalledTimes(1);
     });
+});
+
+it.each([true, false])('reads back a lost ACK before retrying and releases the queue (committed=%s)', async committed => {
+    const id = 'timeout';
+    const metadata = { flavor: 'agy', effortLevel: 'high' };
+    mockSessionState.sessions[id] = { id, metadata, metadataVersion: 4, effortLevel: 'high' };
+    mockApplySessions.mockImplementation(([session]) => { mockSessionState.sessions[id] = session; });
+    mockEmitWithAck.mockReset().mockRejectedValueOnce(new Error('operation has timed out')).mockResolvedValue({ result: 'success', version: 6 });
+    mockRequest.mockReset().mockResolvedValueOnce({ ok: true, json: async () => ({ session: {
+        id, metadataVersion: 5, metadata: JSON.stringify({ ...metadata, effortLevel: committed ? 'xhigh' : 'high' }),
+    } }) });
+    sessionSetAgentModes(id, { effortLevel: 'xhigh' });
+    await vi.waitFor(() => expect(mockSessionState.sessions[id].metadata.effortLevel).toBe('xhigh'));
+    expect(mockRequest).toHaveBeenCalledWith('/v1/sessions/timeout', expect.objectContaining({ signal: expect.anything() }));
+    expect(mockEmitWithAck).toHaveBeenCalledTimes(committed ? 1 : 2);
+    sessionSetAgentModes(id, { fastMode: true });
+    await vi.waitFor(() => expect(mockSessionState.sessions[id].metadata.fastMode).toBe(true));
+    expect(mockEmitWithAck.mock.calls[1][1].expectedVersion).toBe(5);
 });

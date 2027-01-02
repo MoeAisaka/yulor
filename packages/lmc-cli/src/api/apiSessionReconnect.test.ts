@@ -224,7 +224,17 @@ describe('ApiSessionClient reconnect history safety', () => {
         let finish!: (value: unknown) => void;
         mockAxiosGet.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         client.skipExistingMessages();
+        const probe = (client as any).sessionProbeBackoff;
+        for (let i = 0; i < 7; i++) probe.record(404);
+        expect(probe.paused).toBe(true);
+        const connected = vi.fn(() => {
+            expect(probe.paused).toBe(false);
+            expect(probe.record(404)).toBe(60_000);
+        });
+        client.on('socket-connected', connected);
+        expect(connected).not.toHaveBeenCalled();
         emitSocketEvent('connect');
+        expect(connected).toHaveBeenCalledOnce();
         const old = { role: 'user', content: { type: 'text', text: 'already handled' } };
         emitSocketEvent('update', createNewMessageUpdate(1, encryptContent(session, old)));
         expect(handler).not.toHaveBeenCalled();

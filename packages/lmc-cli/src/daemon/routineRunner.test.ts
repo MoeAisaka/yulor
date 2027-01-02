@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveIsolatedRoutineWorker, runRoutineTick, startSessionRoutineRunner, type IsolatedWorkerMetaLike } from './routineRunner';
 import {
     buildIsolatedRoutineWorkerPrompt,
+    createHttpKvClient,
     deriveRoutineCoalesceKey,
     formatRoutinePersonaLabel,
     formatRoutineWorkerTitle,
@@ -780,4 +781,16 @@ describe('daemon routineRunner', () => {
         expect(wrapped).toContain('[中枢定时巡检独立执行节点 · 【数据 哨兵x】值班 官]');
         expect(wrapped).not.toContain('\u202e');
     });
+});
+
+it('opts into empty polls and reads newly created routines on the very next tick', async () => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: null }).mockResolvedValueOnce({
+        data: { version: 1, value: Buffer.from('schedule').toString('base64') },
+    });
+    try {
+        const kv = createHttpKvClient('token', 'https://server.test');
+        expect(await kv.get(ROUTINES_KV_KEY)).toBeNull();
+        expect(get.mock.calls.at(-1)?.[1]?.params).toEqual({ missing: 'empty' });
+        expect(await kv.get(ROUTINES_KV_KEY)).toEqual({ version: 1, value: 'schedule' });
+    } finally { get.mockRestore(); }
 });

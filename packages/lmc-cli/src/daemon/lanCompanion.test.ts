@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -25,6 +25,19 @@ import {
     YULOR_COMPANION_VERSION,
 } from './lanCompanion';
 import { ensureSharedAccountSsh, sanitizeLanDevicesForClient, writeSharedLanDevices } from './sharedUserEnv';
+
+// These RPC fixtures run their own loopback servers. The production SSH
+// validator must never depend on the presence of a test environment variable.
+vi.mock('./sharedUserEnv', async importOriginal => {
+    const actual = await importOriginal<typeof import('./sharedUserEnv')>();
+    return {
+        ...actual,
+        validateLanSshTarget: async (target: Parameters<typeof actual.validateLanSshTarget>[0]) =>
+            target.host === '127.0.0.1'
+                ? { ...target, ok: true, resolvedIp: target.host }
+                : actual.validateLanSshTarget(target),
+    };
+});
 
 function getFreePort(): Promise<number> {
     return new Promise((resolve, reject) => {

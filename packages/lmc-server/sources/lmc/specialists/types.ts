@@ -303,6 +303,8 @@ export interface SpecialistRun {
     machineId: string;
     executionSnapshot?: SpecialistRunExecutionSnapshot;
     sessionId: string | null;
+    /** Bounded prior progress, separate from the user’s original constraints. */
+    resumeProgress?: string;
     /** Server-only supplements waiting for a session or an approval. */
     pendingSteer?: string;
     retryOf?: string;

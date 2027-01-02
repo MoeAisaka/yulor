@@ -517,7 +517,8 @@ export const RemoteBrowserPane = React.memo(function RemoteBrowserPane({
                 pageUrl: urlDraft || handoffMeta?.url,
                 instruction: designInstruction,
             });
-            await sync.sendMessage(sessionId, prompt);
+            const outcome = await sync.sendMessage(sessionId, prompt);
+            if (outcome === 'rejected' || outcome === 'cancelled') return;
             setDesignInstruction('');
             setInspectedElement(null);
             showToast(t('lmc.workspace.browserDesignModeSentToast'), 'info');

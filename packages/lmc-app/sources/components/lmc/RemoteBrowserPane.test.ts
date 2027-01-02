@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     width: 390,
     session: { shared: false } as any,
+    sendMessage: vi.fn(),
+    toast: vi.fn(),
     sendInput: vi.fn(async () => ({ ok: true })),
     frame: { ok: false, error: 'no-frame' } as any,
     privacySeen: true,
@@ -44,19 +46,21 @@ vi.mock('@/sync/workspaceFeatures', () => ({
     closeBrowserHandoff: vi.fn(async () => ({ ok: true })),
     completeBrowserHandoff: vi.fn(async () => ({ ok: true })),
     fetchBrowserHandoffFrame: vi.fn(async () => mocks.frame),
-    inspectBrowserHandoffElement: vi.fn(async () => ({ ok: false })),
+    inspectBrowserHandoffElement: vi.fn(async () => ({
+        ok: true, element: { selector: 'button', tagName: 'button', rect: { width: 40, height: 20 } },
+    })),
     sendBrowserHandoffInput: mocks.sendInput,
     startBrowserHandoff: vi.fn(async () => (mocks.frame.ok ? mocks.frame : { ok: false, error: 'no-start' })),
 }));
-vi.mock('@/sync/sync', () => ({ sync: {} }));
+vi.mock('@/sync/sync', () => ({ sync: { sendMessage: mocks.sendMessage } }));
 vi.mock('./workspaceBusStore', () => ({ useWorkspaceBus: Object.assign(() => undefined, { getState: () => ({}) }) }));
 vi.mock('./browserDesignMode', () => ({
-    computeOverlayRectPercent: () => null,
+    computeOverlayRectPercent: () => ({ leftPct: 5, topPct: 5, widthPct: 10, heightPct: 10 }),
     extractStyleSummaryChips: () => [],
     formatDesignModePrompt: () => '',
 }));
 vi.mock('./lmcColors', () => ({ lmcColors: () => new Proxy({}, { get: () => '#000' }), withAlpha: () => '#000' }));
-vi.mock('./Toast', () => ({ showToast: vi.fn() }));
+vi.mock('./Toast', () => ({ showToast: mocks.toast }));
 vi.mock('@/modal', () => ({ Modal: { show: vi.fn(), alert: vi.fn() } }));
 vi.mock('./UtilityDialog', () => ({ UtilityDialog: 'UtilityDialog' }));
 
@@ -95,6 +99,26 @@ describe('RemoteBrowserPane compact page scroll buttons', () => {
         expect(mocks.sendInput).toHaveBeenNthCalledWith(1, 's1', { type: 'wheel', x: 640, y: 450, deltaX: 0, deltaY: -360 });
         expect(mocks.sendInput).toHaveBeenNthCalledWith(2, 's1', { type: 'wheel', x: 640, y: 450, deltaX: 0, deltaY: 360 });
         await act(async () => tree.unmount());
+    });
+
+    it.each(['rejected', 'cancelled', 'throw'])('keeps the selected element and instruction on send failure (%s)', async failure => {
+        mocks.session = { shared: true, accessActions: ['send'] };
+        if (failure === 'throw') mocks.sendMessage.mockRejectedValueOnce(new Error('denied'));
+        else mocks.sendMessage.mockResolvedValueOnce(failure);
+        const tree = await mount();
+        const byId = (id: string) => findByTestId(tree.root, 'remote-browser-' + id)[0];
+        try {
+            await act(async () => { byId('design-mode-toggle').props.onPress(); });
+            const canvas = tree.root.find((n: any) => n.type === 'Pressable' && n.props.onLayout && n.props.onPress);
+            await act(async () => { canvas.props.onLayout({ nativeEvent: { layout: { width: 320, height: 240 } } }); });
+            await act(async () => { canvas.props.onPress({ nativeEvent: { locationX: 20, locationY: 20 } }); });
+            await act(async () => { byId('design-instruction').props.onChangeText('Keep this'); });
+            await act(async () => { byId('design-send').props.onPress(); });
+            expect(mocks.sendMessage).toHaveBeenCalledOnce();
+            expect(byId('design-instruction').props.value).toBe('Keep this');
+            expect(byId('design-send').props.disabled).toBeFalsy();
+            expect(mocks.toast).not.toHaveBeenCalledWith('lmc.workspace.browserDesignModeSentToast', 'info');
+        } finally { await act(async () => tree.unmount()); }
     });
 
     it('omits the scroll buttons on a wide toolbar', async () => {

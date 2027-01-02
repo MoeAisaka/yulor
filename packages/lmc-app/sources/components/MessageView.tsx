@@ -1025,7 +1025,7 @@ function ToolCallBlock(props: {
   const image = generatedImages(props.message.tool);
   if (image) return <ImageResult image={image} sessionId={props.sessionId} />;
   if (isThinkingMessage(props.message)) return <ThinkingCard messages={[props.message]} />;
-  const orchestration = resolveOrchestrationToolCall(props.message.tool.name, props.message.tool.input);
+  const orchestration = resolveOrchestrationToolCall(props.message.tool.name, props.message.tool.input, props.message.tool.state);
   // Compact 1-line plumbing rows for spawn_worker and await_report inside a Hub stream.
   if (orchestration?.kind === 'spawn_worker' || orchestration?.kind === 'await_report') {
     return (
@@ -1047,7 +1047,7 @@ function ToolCallBlock(props: {
   }
   // The structured tools carry the envelope as fields; drawn as the same card
   // (works identically for direct names, `mcp__lmc__*`, and Antigravity `call_mcp_tool`).
-  const structured = orchestration && (orchestration.kind === 'assign_task' || orchestration.kind === 'report_task')
+  const structured = props.message.tool.state === 'error' ? null : orchestration && (orchestration.kind === 'assign_task' || orchestration.kind === 'report_task')
     ? envelopeFromToolInput(orchestration.unwrapped.name, orchestration.unwrapped.input)
     : envelopeFromToolInput(props.message.tool.name, props.message.tool.input);
   if (structured) {

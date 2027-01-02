@@ -619,7 +619,15 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         return inFlightTick;
     };
 
-    if (!autoArchiveOptions?.isGroupBot) timer = setTimeout(tick, 1_000);
+    // Only a successful connection for this session can shorten its 404 wait.
+    const onReconnect = () => {
+        mail.onReconnect();
+        liaison.onReconnect();
+    };
+    if (!autoArchiveOptions?.isGroupBot) {
+        session.on?.('socket-connected', onReconnect);
+        timer = setTimeout(tick, 1_000);
+    }
 
     return {
         mail,
@@ -628,6 +636,7 @@ export function startAgentMail(session: ApiSessionClient, token: string, describ
         pollNow: tick,
         stop: () => {
             stopped = true;
+            session.off?.('socket-connected', onReconnect);
             // Re-check live metadata on stop: NEVER re-PUT a digest here (server cross-checks live sessions for offline status).
             // If isolated, locked, worker/sidechat/group, or agentMail=false, fire a best-effort DELETE immediately.
             try {

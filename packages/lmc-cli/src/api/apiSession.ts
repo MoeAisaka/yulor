@@ -1,3 +1,4 @@
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { reconnectSocketIfIdle } from './reconnectSocket';
 import { OrphanedQueueScan, ORPHAN_RECOVERY_MAX_PAGES, type HistoryRow } from './orphanedQueueRecovery';
@@ -441,6 +442,7 @@ export class ApiSessionClient extends EventEmitter {
     private ownershipLost = false;
     private authRevoked = false;
     private authRevocationProbeInFlight = false;
+    private readonly sessionProbeBackoff = new MissingSessionBackoff();
     private consecutivePermanentAuthErrors = 0;
     private pendingOutbox: Array<{ content: string; localId: string }> = [];
     private messagePersistence = new Map<string, { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void }>();
@@ -568,7 +570,9 @@ export class ApiSessionClient extends EventEmitter {
                 clearTimeout(this.reconnectTimeout);
                 this.reconnectTimeout = null;
             }
+            this.sessionProbeBackoff.reset();
             this.rpcHandlerManager.onSocketConnect(this.socket);
+            this.emit('socket-connected');
             this.receiveSync.invalidate();
             void this.usageOutbox.flush();
             void this.fileAssetInbox?.poll();
@@ -2097,17 +2101,23 @@ export class ApiSessionClient extends EventEmitter {
      */
     private async confirmAuthRevocationAndDetach(reasonMsg: string): Promise<void> {
         if (this.authRevocationProbeInFlight || this.closed || this.ownershipLost || this.authRevoked) return;
+        if (this.sessionProbeBackoff.paused) {
+            this.startSmartReconnect();
+            return;
+        }
         this.authRevocationProbeInFlight = true;
         try {
             await axios.get(
                 `${configuration.serverUrl}/v1/sessions/${encodeURIComponent(this.sessionId)}`,
                 { headers: this.authHeaders(), timeout: 8_000 },
             );
+            this.sessionProbeBackoff.record(200);
             // Token is actually still valid over HTTP; treat prior socket errors as transient.
             this.consecutivePermanentAuthErrors = 0;
             this.startSmartReconnect();
         } catch (probeErr) {
             const resp = (probeErr as { response?: { status?: number; data?: { error?: unknown } } } | null | undefined)?.response;
+            this.sessionProbeBackoff.record(resp?.status);
             const isConfirmedRevoked = resp?.status === 401 && resp?.data?.error === 'Invalid token';
             if (isConfirmedRevoked) {
                 if (!this.closed && !this.ownershipLost && !this.authRevoked) {

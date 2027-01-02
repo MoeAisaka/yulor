@@ -8,6 +8,7 @@ import type { SpawnFn } from './stream';
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 import { AgyAcpSession } from './AgyAcpSession';
 import { createAgyTurnNotificationCoordinator } from './turnNotifications';
+import { createNativeScheduleTracker } from '@/modules/orchestration/workerAutoArchive';
 import { agyIdleAcpMs, createAgyIdleAcpTimer, formatAgyUpstreamRetryNotice } from './runAgy';
 
 class FakeAcpChild extends EventEmitter {
@@ -316,4 +317,22 @@ describe('Agy mid-turn upstream retry error visibility', () => {
 
     await acp.closeProcess({ dispose: true });
   });
+});
+
+it('re-arms idle teardown after a one-shot expires without an autonomous turn', () => {
+  vi.useFakeTimers();
+  const hibernate = vi.fn();
+  const tracker = createNativeScheduleTracker({ onChange: state => { if (!state) timer.schedule(); } });
+  const timer = createAgyIdleAcpTimer({
+    idleMs: () => 60_000, busy: () => false, hasActiveAsyncWork: tracker.hasActiveSchedules, hibernate,
+  });
+  try {
+    tracker.observeToolCall('schedule', { DurationSeconds: 65 }, 'one-shot');
+    timer.schedule();
+    vi.advanceTimersByTime(75_500);
+    expect(tracker.hasActiveSchedules()).toBe(false);
+    expect(hibernate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(hibernate).toHaveBeenCalledOnce();
+  } finally { timer.clear(); tracker.dispose(); vi.useRealTimers(); }
 });

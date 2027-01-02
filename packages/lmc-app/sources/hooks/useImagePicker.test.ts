@@ -124,6 +124,22 @@ describe('unsent attachments survive switching sessions', () => {
         expect(api!.selectedImages).toEqual([]);
         await TestRenderer.act(async () => { renderer.update(React.createElement(Composer, { id: 'a' })); });
         expect(api!.selectedImages).toEqual([file]);
+        const { restoreAttachmentDraft, MAX_IMAGES_PER_MESSAGE } = await import('./useImagePicker');
+        const returned = Array.from({ length: MAX_IMAGES_PER_MESSAGE }, (_, i) => ({ ...file, id: 'returned-' + i }));
+        await TestRenderer.act(async () => {
+            api!.addImages([file, ...returned]);
+            api!.addImages([{ ...file, id: 'overflow' }]);
+        });
+        expect(api!.selectedImages).toEqual([file, ...returned.slice(0, MAX_IMAGES_PER_MESSAGE - 1)]);
+        await TestRenderer.act(async () => { api!.clearImages(); api!.addImages([file]); });
+        await TestRenderer.act(async () => { api!.restoreImages(returned); });
+        await TestRenderer.act(async () => { api!.addImages([{ ...file, id: 'overflow' }]); });
+        expect(api!.selectedImages).toEqual([...returned, file]);
+        await TestRenderer.act(async () => { renderer.update(React.createElement(Composer, { id: 'b' })); });
+        restoreAttachmentDraft('a', [file, { ...file, id: 'late' }]);
+        expect(api!.selectedImages).toEqual([]);
+        await TestRenderer.act(async () => { renderer.update(React.createElement(Composer, { id: 'a' })); });
+        expect(api!.selectedImages.map(image => image.id)).toEqual(['late', ...returned.map(item => item.id), file.id]);
         renderer.unmount();
     });
 });

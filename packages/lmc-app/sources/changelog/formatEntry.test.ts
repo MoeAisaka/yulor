@@ -18,6 +18,13 @@ describe('changelog/formatEntry', () => {
         expect(JSON.stringify(enChangelog)).not.toMatch(/\p{Script=Han}/u);
     });
 
+    it('describes Codex v2 commentary classification in both 2.10.249 release notes', () => {
+        for (const log of [zhChangelog, enChangelog]) {
+            const entry = log.entries.find(row => row.title.includes('2.10.249'))!;
+            expect(entry.markdown).toMatch(/Codex v2.*phase=commentary.*(?:思考与活动|thinking and activity).*(?:最终结论|final answer)/);
+        }
+    });
+
     it('documents the server-only DingTalk update with the unchanged Agent version', () => {
         for (const log of [zhChangelog, enChangelog]) {
             const entry = log.entries.find(row => row.title.includes('2.10.245'))!;

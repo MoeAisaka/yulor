@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.248` · `Agent 1.2.385`** — Las tarjetas y confirmaciones de los grupos de DingTalk ocultan más rutas de directorios. Aunque la lista supere las 300 entradas, se conservan todas las tareas en curso de los especialistas.
+> **`v2.10.249` · `Agent 1.2.386`** — Si el envío falla, se conservan el borrador y los archivos adjuntos. Los agentes que ya terminaron dejan de aparecer como activos. Las confirmaciones de los grupos de DingTalk ocultan notas internas y direcciones de correo.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

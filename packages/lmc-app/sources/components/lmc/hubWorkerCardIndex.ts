@@ -112,7 +112,7 @@ interface DispatchDescriptor {
 
 function extractOutgoingTaskDispatch(msg: Message): DispatchDescriptor | null {
     if (msg.kind !== 'tool-call' || !msg.tool) return null;
-    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input);
+    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input, msg.tool.state);
     if (!resolved) return null;
     const input = resolved.unwrapped.input;
 
@@ -212,7 +212,7 @@ function parseReviewToolCall(msg: ToolCallMessage): {
     taskId: string;
     record: WorkerCardReviewRecord;
 } | null {
-    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input);
+    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input, msg.tool.state);
     if (!resolved || resolved.kind !== 'review_report') return null;
     const input = resolved.unwrapped.input;
     const taskId = asNonEmptyString(input?.id);
@@ -367,7 +367,7 @@ export function buildHubWorkerCardIndex(messages: readonly Message[]): HubWorker
 
         if (msg.kind !== 'tool-call' || !msg.tool) continue;
 
-        const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input);
+        const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input, msg.tool.state);
 
         // 2) Outgoing `[review ...]` sent via `send_to_session`.
         if (resolved?.kind === 'send_to_session' && typeof resolved.unwrapped.input?.text === 'string') {

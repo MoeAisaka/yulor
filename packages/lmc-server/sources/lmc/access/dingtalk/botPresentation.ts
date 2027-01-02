@@ -1,6 +1,7 @@
 import { wrapDingtalkExternalLinks, DINGTALK_FORWARD_CHUNK_MAX_CHARS, stripDingtalkReceiptFrames, classifyDingtalkForwardFileAsync, convertMarkdownTablesForDingtalk, sanitizeBotReplyMarkdownForDingtalk } from './forwardFormat';
 import { BOT_MEDIA_MAX_FILE_BYTES, nativeBotMediaName, type BotMediaFile } from './botMedia';
 import { boundBotReplyText, sendProactiveDmMessage, sendProactiveGroupMessage, uploadDingtalkRobotMedia, type AiCardTarget, type DingtalkSendFailure, type DingtalkMediaFetchLike } from './botReply';
+import { sanitizeGroupChatLine } from './groupPrivacy';
 import type { FetchLike } from './client';
 
 const statuses = new Map([
@@ -51,7 +52,8 @@ export function mobileAnswer(text: string, options: { streaming?: boolean; isGro
         return plain
             .replace(/^\[(?:collabRoom|collab_room|专员)\s*[·:：]\s*([^\]\r\n]{1,64})\]\s*/i, '**$1** · ');
     });
-    return convertMarkdownTablesForDingtalk(lines.join('\n')).replace(/\n{3,}/g, '\n\n').trim();
+    const visibleLines = options.isGroup ? lines.join('\n').split('\n').map(sanitizeGroupChatLine) : lines;
+    return convertMarkdownTablesForDingtalk(visibleLines.join('\n')).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function reportLink(text: string, origin: string): string {
@@ -163,6 +165,22 @@ export function boundReceiptText(text: string, suffix = '') {
     return boundBotReplyText(body, suffix, max);
 }
 
+// Reserve complete fallback links only for references already validated in the
+// original DM. Never reconstruct a URL from an attachment reader alone.
+export function boundDmReceipt(body: string, origin: string, suffix = '') {
+    const bounded = boundReceiptText(body, suffix);
+    if (!body.includes('/saved-files/') || body.trim().length + (suffix ? suffix.length + 2 : 0) <= DINGTALK_FORWARD_CHUNK_MAX_CHARS) return bounded;
+    const ids = savedFileReferences(body, origin).ids.slice(0, MAX_RECEIPT_ASSETS);
+    if (!ids.length) return bounded;
+    const retained = new Set(savedFileReferences(bounded, origin).ids);
+    if (ids.every(id => retained.has(id))) return bounded;
+    const base = savedFileOrigins(origin, []).values().next().value ?? '';
+    const links = ids.map(id => '[下载附件](' + base + '/saved-files/' + id + ')').join('\n');
+    const tail = [links, suffix].filter(Boolean).join('\n\n');
+    if (tail.length > DINGTALK_FORWARD_CHUNK_MAX_CHARS / 2) return bounded;
+    return boundReceiptText(savedFileReferences(body, origin, undefined, new Set(ids)).text, tail);
+}
+
 type MediaDeps = { fetch: FetchLike; getAppToken: () => Promise<string>; log?: (message: string) => void };
 type Uploaded = { image: boolean; name: string; mediaId: string; fileType: string };
 
@@ -222,6 +240,7 @@ export async function deliverRichReceipt(deps: MediaDeps & {
 }, target: AiCardTarget, title: string, body: string, attachments: readonly BotAttachment[]): Promise<boolean> {
     const uploads: Array<Uploaded & { assetId?: string; automatic?: boolean }> = [];
     let missed = Math.max(0, attachments.length - MAX_RECEIPT_ASSETS) + (attachments[0]?.overflow ?? 0);
+    const failedIds: string[] = [];
     const selected = attachments.slice(0, MAX_RECEIPT_ASSETS);
     for (const read of selected) {
         const prior = uploads.length;
@@ -236,7 +255,10 @@ export async function deliverRichReceipt(deps: MediaDeps & {
         } catch {
             failed(deps, 'prepare', { stage: 'invalid' });
         } finally {
-            if (uploads.length === prior && (target.isGroup || read.automatic)) missed++;
+            if (uploads.length === prior) {
+                if (target.isGroup || read.automatic) missed++;
+                else if (read.assetId) failedIds.push(read.assetId);
+            }
         }
     }
 
@@ -249,7 +271,8 @@ export async function deliverRichReceipt(deps: MediaDeps & {
         const raw = value.trim() || title;
         const wrapped = wrapDingtalkExternalLinks(raw);
         // Do not let external-browser URL expansion displace fallback links.
-        return !target.isGroup && wrapped.length > DINGTALK_FORWARD_CHUNK_MAX_CHARS && raw.includes('/saved-files/')
+        const wireLength = wrapped.length + (notice ? notice.length + 2 : 0);
+        return !target.isGroup && wireLength > DINGTALK_FORWARD_CHUNK_MAX_CHARS && raw.includes('/saved-files/')
             ? raw : wrapped;
     };
     let text = render(original);
@@ -275,7 +298,8 @@ export async function deliverRichReceipt(deps: MediaDeps & {
         }
         separate.push(upload);
     }
-    text = tags && notice ? boundReceiptText(text + '\n\n' + notice + tags) : boundReceiptText(text + tags, notice);
+    text = tags && notice ? boundReceiptText(text + '\n\n' + notice + tags)
+        : target.isGroup ? boundReceiptText(text + tags, notice) : boundDmReceipt(text + tags, deps.origin ?? '', notice);
     const message = { robotCode: target.robotCode, msgKey: 'sampleMarkdown' as const, msgParam: { title, text }, wrapLinks: false };
     const viaWebhook = target.isGroup && await deps.tryGroupWebhook?.(text);
     if (!viaWebhook) {
@@ -284,11 +308,16 @@ export async function deliverRichReceipt(deps: MediaDeps & {
             : await sendProactiveDmMessage(deps, { ...message, userId: target.senderStaffId });
         if (!sent.ok) return failed(deps, 'markdown', sent);
     }
-    let unsent = 0;
+    // Unwrap only complete PC jump links, then recheck the same trusted origins
+    // against what actually survived the final wire limit.
+    const emitted = text.replace(/dingtalk:\/\/dingtalkclient\/page\/link\?url=([^\s()&]+)&pc_slide=false/g,
+        (raw, encoded) => { try { return decodeURIComponent(encoded); } catch { return raw; } });
+    const deliveredIds = new Set(savedFileReferences(emitted, deps.origin ?? '').ids);
+    let unsent = failedIds.filter(id => !deliveredIds.has(id)).length;
     for (const upload of separate) {
         try { if (await sendUploaded(deps, target, upload)) continue; }
         catch { failed(deps, 'send', { stage: 'network' }); }
-        if (target.isGroup || upload.automatic) unsent++;
+        if (target.isGroup || upload.automatic || (upload.assetId && !deliveredIds.has(upload.assetId))) unsent++;
     }
     // The original webhook/Markdown is already committed. Never replay it or
     // expose a private link when a subsequent native file send fails.

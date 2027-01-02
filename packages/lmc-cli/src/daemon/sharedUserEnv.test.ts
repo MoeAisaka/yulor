@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
     existsSync,
     lstatSync,
@@ -89,6 +89,57 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
         while (tempDirs.length > 0) {
             rmSync(tempDirs.pop()!, { recursive: true, force: true });
         }
+    });
+
+    it.each(['linux', 'win32'] as const)('checks every SSH destination and pins the selected address on %s', platform => {
+        const root = makeTempDir('ssh-target-');
+        const options = { accountId: 'test-ssh', lmcHomeDir: join(root, 'state'), hostHomeDir: join(root, 'home'), platform, skipKeygen: true };
+        writeForbiddenAgentHostsCache(options.lmcHomeDir, options.accountId, ['192.0.2.17', 'node.example.test']);
+        const info = ensureSharedAccountSsh(options);
+        const guard = join(info.binDir, 'ssh-guard.cjs');
+        expect(readFileSync(guard, 'utf8')).not.toContain('node.example.test');
+        writeFileSync(info.configPath, [
+            'Host blocked', '  HostName 192.0.2.17', 'Host personal', '  HostName pc.example.test', '  Port 2222',
+        ].join('\n'));
+        // Exercise the generated program without making any network connections.
+        const stub = join(root, 'stub.cjs');
+        writeFileSync(stub, [
+            "require('node:os').networkInterfaces = () => ({ test: [{address: '192.0.2.16'}] });",
+            "require('node:dns/promises').lookup = async name => {",
+            "  if (name === 'pc.example.test') return [{address:'192.0.2.15'}];",
+            "  if (name === 'mixed.example.test') return [{address:'192.0.2.15'}, {address:'::1'}];",
+            "  throw new Error('unresolved');",
+            "};",
+            "require('node:child_process').spawn = (_, args) => { console.log(JSON.stringify(args)); process.exit(0); };",
+        ].join('\n'));
+        const run = (...args: string[]) => spawnSync(process.execPath, ['--require', stub, guard, ...args], { encoding: 'utf8' });
+        writeForbiddenAgentHostsCache(options.lmcHomeDir, options.accountId, ['192.0.2.17', '192.0.2.18', 'node.example.test']);
+        for (const args of [
+            ['ssh', '-p', '22', 'user@127.5.6.7'], ['ssh', '--', '::1'], ['ssh', '-G', '100.127.255.255'],
+            ['ssh', '-oHostName=127.0.0.1', 'personal'], ['ssh', 'mixed.example.test'], ['ssh', 'unknown.example.test'],
+            ['scp', 'user@blocked:/f', 'file'], ['scp', '-P22', 'file', '192.0.2.16:path'],
+            ['scp', '--', 'a', 'user@192.0.2.18:path'], ['scp', 'personal:f', 'blocked:/dest'],
+            ['scp', 'file', 'scp://user@169.254.1.1/path'], ['sftp', 'user@[fe80::1]:/path'],
+            ['sftp', 'sftp://user@node.example.test/dir'], ['ssh', 'ssh://user@[::ffff:7f00:1]'],
+            ['ssh', '::ffff:6440:1'], ['ssh', '100.64.0.1'],
+        ]) {
+            const result = run(...args);
+            expect(result.status, JSON.stringify(args)).toBe(255);
+            expect(result.stderr).toContain('403 agent_host_takeover_forbidden');
+            expect(result.stdout).toBe('');
+        }
+        for (const args of [
+            ['ssh', '-p', '2222', 'user@personal', 'ls', '-R'], ['scp', '-p', 'file', 'personal:dest'],
+            ['scp', 'personal:/file', './dest'], ['sftp', '-P2222', 'personal'],
+        ]) {
+            const result = run(...args);
+            expect(result.status, result.stderr).toBe(0);
+            expect(JSON.parse(result.stdout)).toEqual(expect.arrayContaining(['HostName=192.0.2.15', 'HostKeyAlias=[pc.example.test]:2222']));
+        }
+        expect(run('ssh', '192.0.2.19').status).toBe(0);
+        refreshExistingSharedUserSshWrappers(options);
+        writeForbiddenAgentHostsCache(options.lmcHomeDir, options.accountId, ['192.0.2.19']);
+        expect(run('ssh', '192.0.2.19').status).toBe(255);
     });
 
     it('generates dedicated per-user Ed25519 keypair, isolated SSH config, and blocking wrappers', () => {
@@ -334,7 +385,7 @@ describe('sharedUserEnv & 3-engine global rules / SSH isolation', () => {
 
     it('rejects loopback, link-local, and host-local targets in LAN SSH validation', async () => {
         const ownIps = new Set(['127.0.0.1', '::1', '192.0.2.50', '198.51.100.12']);
-        for (const badHost of ['localhost', '127.0.0.1', '127.0.1.1', '::1', '0::1', '::0:1', '::ffff:7f00:1', '::127.0.0.1', '::ffff:192.0.2.50', 'fe80::1', '0.0.0.0', '169.254.1.2', '192.0.2.50', 'my-host', 'my-host.local']) {
+        for (const badHost of ['localhost', '127.0.0.1', '127.0.1.1', '::1', '0::1', '::0:1', '::ffff:7f00:1', '::127.0.0.1', '::ffff:192.0.2.50', 'fe80::1', '0.0.0.0', '100.64.0.1', '100.127.255.255', '::ffff:6440:1', '169.254.1.2', '192.0.2.50', 'my-host', 'my-host.local']) {
             const res = await validateLanSshTarget({
                 alias: 'my-pc',
                 host: badHost,

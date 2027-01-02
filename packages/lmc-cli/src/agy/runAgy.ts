@@ -1106,7 +1106,12 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
       // Ignore best-effort agentState publish failures during shutdown
     }
   };
-  const nativeSchedules = createNativeScheduleTracker({ onChange: publishSleepState });
+  const nativeSchedules = createNativeScheduleTracker({
+    onChange: state => {
+      publishSleepState(state);
+      if (!state && !shouldExit && !turnActive && !autonomousTurnActive) scheduleIdleAcpHibernate();
+    },
+  });
   // On reconnect or tag-resume after a crash/restart, clear any persisted sleepState from the previous process.
   if (reconnectId || response?.agentState?.sleepState != null) {
     try {
@@ -1139,8 +1144,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
   const reliability = new TurnReliability({
     metadata: () => session.getMetadata(),
     headless: isHeadless,
+    queued: () => messageQueue.size() > 0,
     waiting: () => userAborted || shouldExit || waitingHub > 0 || !!approvals?.hasPendingRequests()
-      || !!Object.keys(session.getAgentState()?.requests ?? {}).length || messageQueue.size() > 0
+      || !!Object.keys(session.getAgentState()?.requests ?? {}).length
       || nativeSchedules.hasActiveSchedules(),
     nudge: text => {
       if (text === CORRECTION) {
@@ -1157,8 +1163,9 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
 
   const { clear: clearIdleAcpHibernateTimer, schedule: scheduleIdleAcpHibernate } = createAgyIdleAcpTimer({
     idleMs: () => shouldExit ? 0 : agyIdleAcpMs(isHeadless()),
-    busy: () => shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0 || nativeSchedules.hasActiveSchedules(),
-    hasActiveAsyncWork: turnNotifications.hasActiveAsyncWork,
+    busy: () => shouldExit || turnActive || autonomousTurnActive || messageQueue.size() > 0,
+    // A one-shot can outlive its visible sleep state during the wake grace period.
+    hasActiveAsyncWork: () => turnNotifications.hasActiveAsyncWork() || nativeSchedules.hasActiveSchedules(),
     hibernate: acpIdleMs => {
       void backend.hibernateIdleAcp()
         .then((hibernated) => {

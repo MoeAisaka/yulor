@@ -29,6 +29,8 @@ export function hasCurrentReply(text = ''): boolean {
 type Hooks = {
     metadata: () => Metadata | null;
     waiting: () => boolean;
+    /** The next turn suppresses rescue but cannot keep a silent current turn alive. */
+    queued?: () => boolean;
     headless: () => boolean;
     nudge: (text: string) => void;
     timeout: () => void;
@@ -114,7 +116,7 @@ export class TurnReliability {
     }
     get monitoring() { return this.hooks.headless(); }
     get canContinue() {
-        return this.active && this.rescued && !this.visible && !this.progressReported && !this.denied && !this.waiting();
+        return this.active && this.rescued && !this.visible && !this.progressReported && !this.denied && !this.waiting() && !this.hooks.queued?.();
     }
     private waiting() {
         const meta = this.hooks.metadata();
@@ -175,11 +177,13 @@ export class TurnReliability {
         if (msg.type === 'model-output') this.text(msg.textDelta ?? msg.fullText ?? '');
     }
 
-    codexMessage(envelope: SessionEnvelope, msg: { type: string }) {
+    codexMessage(envelope: SessionEnvelope, msg: { type: string; phase?: unknown }) {
         const ev = envelope.ev;
         if (envelope.role !== 'agent') return;
-        if (ev.t === 'text' && ev.thinking) this.alive();
-        if (ev.t === 'text' && !ev.thinking && msg.type === 'agent_message') this.text(ev.text);
+        if (ev.t === 'text') {
+            if (ev.thinking || msg.phase === 'commentary') this.alive();
+            else if (msg.type === 'agent_message') this.text(ev.text);
+        }
         if (ev.t === 'tool-call-start') this.call(ev.call, ev.name, ev.args);
         if (ev.t === 'tool-call-end') this.result(ev.call, msg);
     }
@@ -200,7 +204,7 @@ export class TurnReliability {
 
     end(normal: boolean, abnormalReason?: string): 'finish' | 'retry' | 'failed' {
         if (this.timedOut) return 'failed';
-        if (!this.active || this.visible || this.settled || this.waiting()) {
+        if (!this.active || this.visible || this.settled || this.waiting() || this.hooks.queued?.()) {
             this.stop();
             return 'finish';
         }

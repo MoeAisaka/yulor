@@ -1,3 +1,4 @@
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
@@ -102,11 +103,16 @@ export class AgentMailClient {
     private keyFailedAt = Number.NEGATIVE_INFINITY;
     private authRetryDelayMs = 30_000;
     private forbiddenCount = 0;
+    private readonly receiveBackoff = new MissingSessionBackoff();
     private mailProtocol = 1;
     private protocolCheckedAt = 0;
 
     constructor(private readonly token: string, private readonly sessionId: string,
         private readonly onWarning?: (reason: 'forbidden' | 'receipt') => void) { }
+
+    onReconnect() {
+        this.receiveBackoff.reset();
+    }
 
     // Only channel-wide operations can establish that access was revoked.
     // POST /mail also checks the individual recipient, and POST /mail/ack
@@ -275,6 +281,7 @@ export class AgentMailClient {
 
     /** v3 leaves rows pending until the recipient has persisted its effects. */
     async receive(onConfirmedEmpty?: () => void): Promise<AgentMailMessage[]> {
+        if (this.receiveBackoff.paused) return [];
         const key = await this.channelKey();
         if (!key) return [];
         try {
@@ -286,6 +293,7 @@ export class AgentMailClient {
                 }, timeout: 15_000 },
             );
             this.forbiddenCount = 0;
+            this.receiveBackoff.record(200);
             if (Array.isArray(response.data.mail) && response.data.mail.length === 0) {
                 onConfirmedEmpty?.();
                 return [];
@@ -314,6 +322,7 @@ export class AgentMailClient {
                 }];
             });
         } catch (error) {
+            this.receiveBackoff.record(extractHttpStatus(error));
             if (!this.channelForbidden(error)) logger.debug(`[agent-mail] Could not read mail (${describeAgentMailError(error)})`);
             return [];
         }

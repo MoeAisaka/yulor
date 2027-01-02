@@ -25,10 +25,11 @@ export const NativeAskQuestionView = React.memo<ToolViewProps>(({ tool, sessionI
         const text = formatNativeQuestionAnswer(questions, answers);
         submitting.current = true;
         try {
-            await sync.sendMessage(sessionId, text, {
+            const delivery = await sync.sendMessage(sessionId, text, {
                 source: 'option', awaitDelivery: true,
                 nativeQuestionAnswer: { toolCallId: callId, answers },
             });
+            if (delivery !== 'sent') throw new Error('Question answer was not delivered');
         } finally {
             submitting.current = false;
         }

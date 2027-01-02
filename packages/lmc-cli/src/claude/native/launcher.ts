@@ -553,13 +553,14 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
             try {
                 await scanner.flush(); await chain;
                 if ((!cleanStopCompleted && turnStatus !== 'failed') || interruptPending()) session.reliability?.stop();
+                // Drop foreground task starts missing their terminal notification before checking for an empty turn.
+                tasks.endTurn();
                 const decision = session.reliability?.end(turnStatus === 'completed' && cleanStopCompleted && !interruptPending(),
                     turnStatus === 'failed' ? 'provider_error' : undefined);
                 if (decision === 'retry') {
                     recoveryKey = randomUUID();
                     lastAssistantText = '';
                     cleanStopCompleted = false;
-                    tasks.endTurn();
                     phase = 'idle';
                     session.queue.pushIsolated(RESCUE, settings, undefined, { key: recoveryKey });
                     schedule();
@@ -579,7 +580,7 @@ export async function claudeNativeLauncher(session: Session): Promise<'switch' |
                 cleanStopCompleted = false;
                 const finalReply = lastAssistantText;
                 lastAssistantText = '';
-                phase = 'idle'; session.onThinkingChange(false); progress.setBusy(false); tasks.endTurn();
+                phase = 'idle'; session.onThinkingChange(false); progress.setBusy(false);
                 settleHookAttention(); attention.settleAll();
                 if (finishedStatus === 'completed') {
                     session.onTurnCompleted?.(finalReply);

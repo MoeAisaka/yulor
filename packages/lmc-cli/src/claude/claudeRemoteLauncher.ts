@@ -667,7 +667,8 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             previousSessionId = session.sessionId;
             const controller = new AbortController();
             abortController = controller;
-            session.reliabilityWaiting = () => controller.signal.aborted || !!exitReason || !!pending || permissionHandler.hasPendingRequests() || backgroundTasks.size > 0 || nativeSchedules.hasActiveSchedules();
+            session.reliabilityQueued = () => !!pending;
+            session.reliabilityWaiting = () => controller.signal.aborted || !!exitReason || permissionHandler.hasPendingRequests() || backgroundTasks.size > 0 || nativeSchedules.hasActiveSchedules();
             abortFuture = new Future<void>();
             let modeHash: string | null = null;
             let mode: EnhancedMode | null = null;
@@ -885,6 +886,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         let turnClean = outcome === 'completed' && !lastTurnHadFailure && !controller.signal.aborted;
                         lastTurnHadFailure = false;
                         if (controller.signal.aborted || outcome === 'reset') session.reliability?.stop();
+                        // The turn is over, so any task the engine did not mark
+                        // backgrounded is over with it — including one whose
+                        // terminal message never arrived.
+                        releaseForegroundTasks(backgroundTasks);
                         const decision = session.reliability?.end(turnClean, !turnClean ? 'provider_error' : undefined);
                         const finalReply = lastAssistantText;
                         lastAssistantText = '';
@@ -901,10 +906,6 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         if (turnClean) session.onTurnCompleted?.(finalReply);
                         safeIdle = true;
                         attention.settleAll();
-                        // The turn is over, so any task the engine did not mark
-                        // backgrounded is over with it — including one whose
-                        // terminal message never arrived.
-                        releaseForegroundTasks(backgroundTasks);
                         await refresh.drain();
                         if (turnClean && !pending && session.queue.size() === 0) {
                             doneNotifier.schedule({
@@ -1038,7 +1039,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
 
                 // Reset abort controller and future
                 session.reliability?.stop();
-                session.steerReliability = session.reliabilityWaiting = undefined;
+                session.steerReliability = session.reliabilityWaiting = session.reliabilityQueued = undefined;
                 abortController = null;
                 abortFuture?.resolve(undefined);
                 abortFuture = null;

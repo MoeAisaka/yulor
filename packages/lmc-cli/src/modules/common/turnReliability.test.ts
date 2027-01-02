@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { releaseForegroundTasks, trackBackgroundTask, type BackgroundTasks } from '@/claude/utils/backgroundTasks';
+import { NativeBackgroundTasks } from '@/claude/native/backgroundTasks';
 import { mapCodexMcpMessageToSessionEnvelopes } from '@/codex/utils/sessionProtocolMapper';
 import { hasCurrentReply, TurnReliability, PROBE, CORRECTION, RESCUE } from './turnReliability';
 
-function fixture(headless = false, inFlightToolTimeoutMs?: number) {
+function fixture(headless = false, inFlightToolTimeoutMs?: number, queued = () => false) {
     const hooks = { metadata: vi.fn<() => any>(() => null), waiting: vi.fn(() => false),
         headless: () => headless, nudge: vi.fn(), timeout: vi.fn() };
-    const turn = new TurnReliability({ ...hooks, inFlightToolTimeoutMs });
+    const turn = new TurnReliability({ ...hooks, inFlightToolTimeoutMs, queued });
     turn.begin('investigate');
     return { turn, hooks };
 }
@@ -280,5 +282,47 @@ describe('one logical turn across continuations', () => {
         expect(hooks.timeout).not.toHaveBeenCalled();
         expect(hooks.nudge).toHaveBeenCalledOnce();
         expect(human.hooks.nudge).not.toHaveBeenCalled();
+    });
+});
+
+describe('queued input and provider end boundaries', () => {
+    afterEach(() => vi.useRealTimers());
+    it.each([false, true])('does not refresh silence or a tool budget for queued input (tool=%s)', tool => {
+        vi.useFakeTimers();
+        const { turn, hooks } = fixture(true, 300_000, () => true);
+        if (tool) turn.call('tool', 'build', {});
+        vi.advanceTimersByTime(420_000);
+        expect(hooks.nudge).toHaveBeenCalledWith(PROBE);
+        expect(hooks.timeout).toHaveBeenCalledOnce();
+        expect(fixture(false, undefined, () => true).turn.end(true)).toBe('finish');
+    });
+    it.each(['commentary', 'final_answer', undefined])('classifies Codex phase %s at the turn boundary', phase => {
+        vi.useFakeTimers();
+        const { turn, hooks } = fixture(true);
+        vi.advanceTimersByTime(230_000);
+        const msg = { type: 'agent_message', message: 'text', phase };
+        const { envelopes } = mapCodexMcpMessageToSessionEnvelopes(msg, { currentTurnId: 't' });
+        expect(envelopes).toHaveLength(1);
+        for (const env of envelopes) turn.codexMessage(env, msg);
+        vi.advanceTimersByTime(20_000);
+        expect(hooks.nudge).not.toHaveBeenCalled();
+        expect(turn.visible).toBe(phase === 'commentary' ? 0 : 4);
+        expect(turn.end(true)).toBe(phase === 'commentary' ? 'retry' : 'finish');
+    });
+    it.each([true, false])('releases a missing Claude foreground terminal event on both launchers (background=%s)', background => {
+        const event = { type: 'system', subtype: 'task_started', task_type: 'local_bash', task_id: 'test', is_backgrounded: background };
+        const remote: BackgroundTasks = new Map();
+        const native = new NativeBackgroundTasks();
+        trackBackgroundTask(remote, event);
+        native.observe(event);
+        expect(native.active && remote.size === 1).toBe(true);
+        releaseForegroundTasks(remote);
+        native.endTurn();
+        for (const active of [remote.size > 0, native.active]) {
+            const { turn, hooks } = fixture();
+            hooks.waiting.mockReturnValue(active);
+            expect(turn.end(true)).toBe(background ? 'finish' : 'retry');
+            if (!background) expect(turn.end(true)).toBe('failed');
+        }
     });
 });

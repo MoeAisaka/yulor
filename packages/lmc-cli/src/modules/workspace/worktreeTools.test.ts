@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     createManagedWorktree,
     getSessionWorktreeStatus,
@@ -181,5 +181,26 @@ describe('worktreeTools', () => {
         } finally {
             rmSync(root, { recursive: true, force: true });
         }
+    });
+});
+
+describe('worktree ref validation', () => {
+    it.each(['--output=out', '--orphan', '--force', '--strategy-option=ours', 'bad ref', 'a..b', 'a@{1}',
+        'a\\b', '\nmain', 'main\x7f', 'a/.git', 'refs/heads/a.lock', 'a//b', '@', 'main.', 'main~1', 'a:b',
+    ])('rejects invalid refs before invoking Git: %j', async ref => {
+        const git = vi.fn();
+        for (const action of ['create', 'diff', 'merge', 'cleanup'] as const) {
+            for (const field of ['base_ref', 'branch']) {
+                const result = await runManageWorktree('.', { action, [field]: ref }, git);
+                expect(result.isError).toBe(true);
+                expect(result.text).toContain('Invalid Git');
+            }
+        }
+        await expect(createManagedWorktree({ repoDir: '.', branch: ref, gitExec: git })).rejects.toThrow('Invalid Git');
+        await expect(createManagedWorktree({ repoDir: '.', baseRef: ref, gitExec: git })).rejects.toThrow('Invalid Git');
+        expect(git).not.toHaveBeenCalled();
+    });
+    it.each(['main', 'feature/a-b', 'release/2.10.249', 'HEAD', '修复/测试'])('allows valid refs: %s', ref => {
+        expect(sanitizeBranchName(ref, 'unused')).toBe(ref);
     });
 });

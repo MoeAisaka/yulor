@@ -95,7 +95,11 @@ export function useDraft(
 
         const subscription = AppState.addEventListener('change', handleAppStateChange);
 
+        // A browser may freeze the page before the next AppState event.
+        const page = typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : null;
+        page?.addEventListener('pagehide', flushDraft);
         return () => {
+            page?.removeEventListener('pagehide', flushDraft);
             subscription.remove();
         };
     }, [sessionId, flushDraft]);

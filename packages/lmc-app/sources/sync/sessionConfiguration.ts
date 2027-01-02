@@ -268,11 +268,12 @@ export async function switchSessionEngine(sessionId: string, engine: SwitchableE
         // had just arrived, which has nothing to hand over. Sending it first,
         // and waiting for the server to take it, puts it in the queue the
         // runner checks before it decides it is idle.
-        await sync.sendMessage(sessionId, handoffRequestPrompt(ENGINE_NAMES[engine], current), {
+        const delivery = await sync.sendMessage(sessionId, handoffRequestPrompt(ENGINE_NAMES[engine], current), {
             source: 'engine_switch',
             displayText: t('lmc.engineSwitch.requestingHandoff', { engine: ENGINE_NAMES[engine] }),
             awaitDelivery: true,
         });
+        if (delivery !== 'sent') throw new Error(t('localFeatures.configFailed'));
 
         const catalog = withModelCatalogs(session.metadata, storage.getState().machines[session.metadata.machineId ?? '']?.metadata)?.modelCatalogs?.agy;
         const model = engine === 'agy' ? findCatalogModel(catalog, modelKey) : undefined;

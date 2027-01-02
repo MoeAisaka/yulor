@@ -11,6 +11,7 @@ import type { DynamicSessionMissionController, LiveMissionRuntime } from '@/modu
 export class Session {
     reliability?: import('@/modules/common/turnReliability').TurnReliability;
     reliabilityWaiting?: () => boolean;
+    reliabilityQueued?: () => boolean;
     steerReliability?: (text: string) => void;
     onMcpStartupReady?: (mcpServers: { name: string; status: string }[]) => void;
     readonly path: string;

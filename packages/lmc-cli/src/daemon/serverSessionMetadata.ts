@@ -1,3 +1,4 @@
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import { configuration } from '@/configuration';
@@ -12,15 +13,19 @@ export async function fetchSessionMetadata(
     encryptionKey: Uint8Array,
     encryptionVariant: 'legacy' | 'dataKey',
     token: string,
+    pollBackoff?: MissingSessionBackoff,
 ): Promise<Metadata | null> {
+    if (pollBackoff?.paused) return null;
     try {
         const response = await axios.get(`${configuration.serverUrl}/v1/sessions/${encodeURIComponent(sessionId)}`, {
             headers: { Authorization: `Bearer ${token}` }, timeout: 10_000,
         });
+        pollBackoff?.record(200);
         const session = response.data?.session;
         if (session?.id !== sessionId || typeof session.metadata !== 'string') return null;
         return decrypt(encryptionKey, encryptionVariant, decodeBase64(session.metadata)) as Metadata | null;
     } catch (error) {
+        pollBackoff?.record((error as { response?: { status?: number } })?.response?.status);
         logger.debug(`[DAEMON RUN] Failed to fetch session metadata from server: ${error instanceof Error ? error.message : error}`);
         return null;
     }

@@ -1050,7 +1050,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const reliability = new TurnReliability({
         metadata: () => session.getMetadata(),
         headless: () => !!specialistBirth || session.getMetadata()?.orchestration?.role === 'worker',
-        waiting: () => ownershipLost || refreshHandoff || !!currentSession?.queue.size() || !!currentSession?.reliabilityWaiting?.()
+        queued: () => !!currentSession?.queue.size() || !!currentSession?.reliabilityQueued?.(),
+        waiting: () => ownershipLost || refreshHandoff || !!currentSession?.reliabilityWaiting?.()
             || !!Object.keys(session.getAgentState()?.requests ?? {}).length,
         nudge: text => currentSession?.steerReliability?.(text),
         timeout: () => {

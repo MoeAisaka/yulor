@@ -382,3 +382,42 @@ it.each([true, false])('counts overflow and failed automatic attachments once (g
     expect(api.sent.at(-1)?.param.text).toBe('（另有 1 个附件未能送达）');
     expect(api.uploads()).toBe(3);
 });
+
+it.each(['missing', 'upload', 'sampleFile'] as const)('notifies once if a DM has no surviving link on %s failure', async scenario => {
+    const api = receiptApi(scenario === 'missing' ? undefined : scenario);
+    const read = Object.assign(async () => scenario === 'missing' ? null : documentFile(), { assetId: fileId(1) });
+    expect(await deliverRichReceipt(api, target, 'Result', 'Body', [read])).toBe(true);
+    expect(api.sent.filter(s => s.key === 'sampleMarkdown').map(s => s.param.text)).toEqual(['Body', '（另有 1 个附件未能送达）']);
+});
+
+it('reserves the final DM link before truncating a long answer', async () => {
+    const api = receiptApi();
+    const read = Object.assign(async () => null, { assetId: fileId(1) });
+    await deliverRichReceipt({ ...api, origin }, target, 'Result', '文'.repeat(3980) + ' [report](' + origin + link(1) + ')', [read]);
+    expect(api.sent).toHaveLength(1);
+    const text = api.sent[0].param.text;
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(savedFileReferences(text, origin).ids).toEqual([fileId(1)]);
+});
+
+it('counts a wrapped trusted link in the final DM as a surviving fallback', async () => {
+    const api = receiptApi();
+    const read = Object.assign(async () => null, { assetId: fileId(1) });
+    await deliverRichReceipt({ ...api, origin }, target, 'Result', '[report](' + origin + link(1) + ')', [read]);
+    expect(api.sent[0].param.text).toContain('dingtalk://');
+    expect(api.sent).toHaveLength(1);
+});
+
+it('reserves a complete fallback even when another attachment adds a failure suffix', async () => {
+    const api = receiptApi();
+    const read = Object.assign(async () => null, { assetId: fileId(1) });
+    const automatic = Object.assign(async () => null, { automatic: true });
+    const tail = ' [report](' + origin + link(1) + ')';
+    const body = 'x'.repeat(4000 - wrapDingtalkExternalLinks(tail).length) + tail;
+    await deliverRichReceipt({ ...api, origin }, target, 'Result', body, [read, automatic]);
+    expect(api.sent).toHaveLength(1);
+    const text = api.sent[0].param.text;
+    expect(text.length).toBeLessThanOrEqual(4000);
+    expect(text).toContain(origin + link(1));
+    expect(text).toContain('另有 1 个附件未能送达');
+});

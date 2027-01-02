@@ -578,7 +578,7 @@ export const storage = create<StorageState>()((set, get) => {
         applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[]) => set((state) => {
             // Load drafts if sessions are empty (initial load)
             const isInitialLoad = Object.keys(state.sessions).length === 0;
-            const savedDrafts = isInitialLoad ? loadSessionDrafts() : {};
+            const savedDrafts = isInitialLoad ? loadSessionDrafts(true) : {};
             const savedLastMessageSentAt = isInitialLoad ? loadSessionLastMessageSentAt() : {};
 
             // Merge new sessions with existing ones

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message, ToolCallMessage } from '@/sync/typesMessage';
+import { isStandaloneOrchestrationToolCall } from '@/utils/lmc/orchestrationTools';
 import { buildHubWorkerCardIndex } from './hubWorkerCardIndex';
 
 function makeToolCall(
@@ -223,4 +224,19 @@ describe('buildHubWorkerCardIndex', () => {
             },
         ]);
     });
+});
+
+it.each([
+    ['assign_task', { id: 'task', sessionId: 'worker' }],
+    ['send_to_session', { sessionId: 'worker', text: '[task task · attempt 1]\ngoal  test' }],
+    ['report_task', { id: 'task', status: 'done', summary: 'ok' }],
+    ['call_mcp_tool', { ServerName: 'lmc', ToolName: 'assign_task', Arguments: { id: 'task', sessionId: 'worker' } }],
+] as const)('keeps failed %s in the tool timeline and off the live worker card', (name, input) => {
+    const failed = makeToolCall('bad', 200, name, input, { state: 'error', result: 'scope exceeds 1200 characters' });
+    const live = makeToolCall('live', 100, 'assign_task', { id: 'task', sessionId: 'worker' });
+    expect(isStandaloneOrchestrationToolCall(makeToolCall('ok', 100, name, input))).toBe(true);
+    expect(isStandaloneOrchestrationToolCall(failed)).toBe(false);
+    const index = buildHubWorkerCardIndex([failed, live]);
+    expect([...index.byDispatchMessageId.keys()]).toEqual(['live']);
+    expect(index.absorbedMessageIds.has('bad')).toBe(false);
 });

@@ -170,10 +170,10 @@ export async function ensureSessionMcpSyncedBeforeSend(
 export async function sendAfterMcpSync(sessionId: string, opts: {
     waitingForUser?: boolean;
     signal?: AbortSignal;
-    send: () => Promise<void>;
+    send: () => Promise<import('./sync').SendOutcome>;
     restore: () => void;
     notify: (outcome: Extract<McpSyncOutcome, { result: 'fail-open' }>) => void;
-}): Promise<'sent' | 'cancelled'> {
+}): Promise<import('./sync').SendOutcome> {
     const outcome = await ensureSessionMcpSyncedBeforeSend(sessionId, opts);
     if (outcome.result === 'cancelled') {
         opts.restore();
@@ -182,6 +182,5 @@ export async function sendAfterMcpSync(sessionId: string, opts: {
     if (outcome.result === 'fail-open' && outcome.reason !== 'session_busy') {
         try { opts.notify(outcome); } catch { /* A notice never holds a message back. */ }
     }
-    await opts.send();
-    return 'sent';
+    return opts.send();
 }

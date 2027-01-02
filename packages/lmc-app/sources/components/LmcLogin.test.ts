@@ -28,6 +28,7 @@ vi.mock('react-native', async () => {
     });
     return {
         Platform: { OS: 'web' },
+        useWindowDimensions: () => ({ width: window.innerWidth }),
         Modal: ({ visible, children }: any) => (visible ? R.createElement('div', { 'data-testid': 'modal' }, children) : null),
         View: Div,
         ScrollView: Div,
@@ -135,6 +136,23 @@ describe('LmcLogin floating language dropdown', () => {
     });
 
     const $ = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+
+    it.each([390, 1280])('sizes login touch targets at %i px', async width => {
+        const { lmcSetupStatus } = await import('@/auth/lmcAuth');
+        vi.mocked(lmcSetupStatus).mockResolvedValueOnce({ needsSetup: false, tokenRequired: false, loginMethods: { dingtalk: true, oidc: null, passwordForAll: true } } as any);
+        vi.stubGlobal('innerWidth', width);
+        try {
+            await act(async () => { root.render(React.createElement(LmcLogin)); });
+            const expected = width === 390 ? '44px' : '';
+            expect($('login-language-picker')!.style.minHeight).toBe(expected);
+            const toggle = $('dingtalk-login-password-toggle')!;
+            expect(toggle.style.minHeight).toBe(expected);
+            await act(async () => { toggle.click(); });
+            const eye = document.querySelector<HTMLElement>('[data-icon="eye"]')!.closest('button')!;
+            expect(eye.style.minHeight).toBe(expected);
+            expect(eye.style.minWidth).toBe(expected);
+        } finally { vi.unstubAllGlobals(); }
+    });
 
     it('renders a floating absolute dropdown popover that closes on selection, outside pointerdown, and Escape', async () => {
         await act(async () => { root.render(React.createElement(LmcLogin)); });

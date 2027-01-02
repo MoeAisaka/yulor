@@ -486,7 +486,7 @@ export function createHttpKvClient(token: string, serverUrl = configuration.serv
             try {
                 const res = await axios.get<{ key: string; value: string; version: number } | null>(
                     `${base}/v1/kv/${encodeURIComponent(key)}`,
-                    { headers, timeout: 15_000 },
+                    { headers, timeout: 15_000, ...(key === ROUTINES_KV_KEY ? { params: { missing: 'empty' } } : {}) },
                 );
                 if (!res.data || typeof res.data.value !== 'string') return null;
                 return { value: decodeKvUtf8(res.data.value), version: res.data.version };

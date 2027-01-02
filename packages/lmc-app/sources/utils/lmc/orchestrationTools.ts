@@ -101,7 +101,7 @@ export function shortToolBaseName(name: string): string {
 /**
  * Classifies a Hub/Worker orchestration MCP call across Claude, Codex, and Antigravity.
  */
-export function resolveOrchestrationToolCall(name: string, input: unknown): {
+export function resolveOrchestrationToolCall(name: string, input: unknown, state?: string): {
     kind: OrchestrationToolKind;
     unwrapped: UnwrappedMcpToolCall;
 } | null {
@@ -114,6 +114,8 @@ export function resolveOrchestrationToolCall(name: string, input: unknown): {
     if (base === 'spawn_worker' || base === 'await_report' || base === 'review_report') {
         return { kind: base, unwrapped };
     }
+    // A rejected envelope never started a worker. Keep it in the normal tool timeline.
+    if (state === 'error') return null;
     if ((base === 'assign_task' || base === 'report_task') && typeof unwrapped.input?.id === 'string') {
         return { kind: base, unwrapped };
     }
@@ -132,7 +134,7 @@ export function resolveOrchestrationToolCall(name: string, input: unknown): {
  */
 export function isStandaloneOrchestrationToolCall(msg: Message): boolean {
     if (msg.kind !== 'tool-call' || !msg.tool) return false;
-    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input);
+    const resolved = resolveOrchestrationToolCall(msg.tool.name, msg.tool.input, msg.tool.state);
     if (resolved) {
         return (
             resolved.kind === 'assign_task'

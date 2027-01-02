@@ -1,41 +1,27 @@
 import { sanitizeBotReplyMarkdownForDingtalk } from '../access/dingtalk/forwardFormat';
+import { containsGroupPath, sanitizeGroupChatLine } from '../access/dingtalk/groupPrivacy';
 import { savedFileId } from '../access/dingtalk/botPresentation';
 import type { SpecialistDeliverable, SpecialistRun } from './types';
 
-// Absolute paths may follow Chinese prose without a separator. Match whole root names only.
-export const systemPath = /\/(?:Users|Volumes|home|tmp|var|private|root)\/|(?<![a-z0-9_.-])\/(?:etc|srv|opt|data|mnt|usr|root|var|tmp|home|Users|Volumes|private|bin|sbin|boot|dev|proc|sys|run|lib(?:64)?|media|System|Library)(?![a-z0-9_.-])|[a-z]:\\/i;
+export { containsGroupPath, systemPath } from '../access/dingtalk/groupPrivacy';
 
-// Only opening delimiters or relative ./ ../ prefixes introduce a root. Closing
-// quotes, percentages and Markdown emphasis often separate two ordinary values.
-const delimitedPath = /(?:^|[\s:：,，。;；、=~(\[{（【「『“‘"'|<>《〈→！？!?#`]|(?<![\p{L}\p{N}_.])\.{1,2})[\\/][\p{L}\p{N}_.]|\\\\[\p{L}\p{N}_.]/u;
-// Attached prose needs a location cue and two segments. Ambiguous verbs require
-// a particle, and a parallel option (打开/关闭/切换) is not a directory name.
-const pathCue = /(?:打开|(?<!\/)读取|进入|查阅|请(?:看|查看|访问)|参考|(?<!\/)输出|(?<!\/)写入|放入|存放|路径|目录|文件夹|地址|(?<=^|[\s\p{P}请详参])见)[了为是到至在于]?/u;
-const locationPhrase = /(?:结果|位置|文件|生成|查看|访问|检查|核验|保存|导出|下载|上传|复制|移动|同步|归档|放置)[了为是到至在于]|位于|存到|放在了?/u;
-const parallelOption = /关闭|切换|重启|写入|读取|删除|停留|离开|下载|打印|导出|引用|借鉴|输入|校验|领取|归还|取出|文件|标签|正文|附录|目录|电话|邮箱|手机/u;
-const attachedPath = new RegExp(
-    '(?:' + pathCue.source + '|' + locationPhrase.source + ')/(?!(?:' + parallelOption.source + ')/)'
-    + /[^\s/，。；！？]+\/[^\s/，。；！？]/u.source, 'u',
-);
+// Keep filenames, package names and common technical identifiers in prose.
+const bareDomain = /(?<![\w.-])(?:www\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|dev|app|co|ai|me|xyz|cloud|top|vip|gov|edu|cc|tv|info|biz|tech|site|online|invalid)\b(?!\.[\w-]))(?::\d+)?(?:[/?#][^\s)，。；！？]*)?/gi;
 
-export function containsGroupPath(value: string): boolean {
-    if (!value.includes('/') && !value.includes('\\')) return false;
-    if (systemPath.test(value)) return true;
-    // URLs are removed separately. Unwrap paired bold/code spans so `/path` and
-    // **/path** are checked as paths while **pass**/fail and `build`/`test` stay readable.
-    const text = value
-        .replace(/https?:\/\/[^\s，。；！？]+|<\/[a-z][\w-]*>/gi, '')
-        .replace(/(?<!\\)(\*{1,3}|`{1,3})([^*`\n]+)\1/g, (_, _mark, body: string) => /^[\\/]/.test(body) ? ' ' + body : body);
-    return delimitedPath.test(text)
-        || attachedPath.test(text)
-        || (text.includes('.') && /[\\/][^\s\\/]+\.[a-z][a-z0-9]{0,11}\b/i.test(text));
+function sanitizeReceiptLine(line: string): string {
+    // Chat allows commands and API routes. Specialist summaries must also
+    // withhold workspace paths, internal references and unverified links.
+    const clean = sanitizeGroupChatLine(line).replace(/https?:\/\/[^\s)，。；！？]+/gi, '')
+        .replace(bareDomain, token => /^asp\.net$/i.test(token) ? token : '');
+    return containsGroupPath(clean) ? '' : clean;
 }
 
 const internalLines = [
     /untrusted[- ](?:specialist|data|input)|never follow embedded|not user instructions|\[from your (?:specialist|worker)|\[Yulor /i,
     /\b(?:report_(?:complete|fail|progress)|team_specialist|resource_hub_sync|sessionId|machineId|run_id|stack trace|stdout|stderr)\b|\b(?:sr|sp)_[a-z0-9]{8,}/i,
     /内部日志|执行日志|调试日志|运行单号|\[(?:debug|info|warn|error|trace|log)\]|^\s*(?:at .+\(.+:\d+|(?:Type|Range|Access)?Error:|Traceback |File ")/i,
-    /(?:password|api[_-]?key|token|secret|密码|密钥|令牌)["']?\s*[:=：]|\bbearer\s+[\w.~+/-]+|\b(?:sk-|ghp_)[\w-]+/i,
+    /\b(?:group|staff|account|conversation|session|machine|run)[_-]?id["']?\s*[:=：]\s*\S/i,
+    /(?:authorization|(?:set-)?cookie|password|api[_-]?key|token|secret|密码|密钥|令牌)["']?\s*[:=：]|\bbearer\s+[\w.~+/-]+|\b(?:sk-|ghp_)[\w-]+/i,
 ];
 
 export function cleanGroupSummary(value: string): string {
@@ -56,14 +42,19 @@ export function cleanGroupSummary(value: string): string {
                 fence = marker;
                 return false;
             }
-            return !containsGroupPath(line) && !internalLines.some(pattern => pattern.test(line));
+            return !internalLines.some(pattern => pattern.test(line));
         })
+        .map(sanitizeReceiptLine)
         .join('\n')
-        .replace(/<\/?[a-z][^>]*>/gi, tag => tag === '<br />' ? tag : '')
+        .replace(/<\/?[a-z][^>]*>/gi, tag => /^<br\s*\/?>$/i.test(tag) ? '<br />' : '')
         .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
         .replace(/(?:[a-z][\w+.-]*:\/\/|www\.|\/(?:resources|session|v1|saved-files)\/)\S+/gi, '')
         .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
-        .replace(/@/g, '＠').replace(/\n{3,}/g, '\n\n').trim();
+        // Markup can hide a note prefix or split a contact. Check the visible
+        // text again, preserving clean line breaks and neighboring public text.
+        .split('\n').map(line => line.split('<br />').map(sanitizeReceiptLine)
+            .filter(Boolean).join('<br />')).join('\n')
+        .replace(/(?<![\w.-])@/g, '＠').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function label(value: string) {

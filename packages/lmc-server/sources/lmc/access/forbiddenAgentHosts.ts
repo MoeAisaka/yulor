@@ -52,7 +52,13 @@ export function collectServerLocalIps(): Set<string> {
  * laptops so cross-member LAN IP reuse does not cause false positives).
  */
 export async function collectRegisteredAgentHostTargets(actorUserId?: string): Promise<string[]> {
-    const targets = new Set<string>(['localhost', '127.0.0.1', '::1', '0.0.0.0']);
+    const targets = collectServerLocalIps();
+    if (process.env.LMC_PUBLIC_ORIGIN) {
+        try {
+            const host = normalizeBlockedTargetToken(new URL(process.env.LMC_PUBLIC_ORIGIN).hostname);
+            if (host) targets.add(host);
+        } catch { /* A malformed origin must not suppress the remaining protections. */ }
+    }
     for (const raw of (process.env.LMC_AGENT_HOST_BLOCKLIST ?? '').split(/[\s,;]+/)) {
         const clean = normalizeBlockedTargetToken(raw);
         if (clean) targets.add(clean);

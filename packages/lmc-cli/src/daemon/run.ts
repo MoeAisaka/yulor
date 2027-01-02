@@ -1,3 +1,4 @@
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import { archiveEmptyServerSession, fetchSessionMetadata } from './serverSessionMetadata';
 import { confirmExistingSessionResume } from './existingSessionResume';
 import { assertSessionOwnerAvailable } from './sessionOwnership';
@@ -1530,15 +1531,19 @@ export async function startDaemon(): Promise<void> {
     for (const job of await refreshJournal.list()) {
       if (job.state === 'waiting') watchRefreshJob(job);
     }
+    // Scope misses to this daemon's tracked session. Explicit resumes and
+    // ownership checks must always read the authoritative version immediately.
+    const refreshBackoffs = new WeakMap<object, MissingSessionBackoff>();
     const recoverLateRefreshJobs = () => recoverLateRefreshes({
       journal: refreshJournal,
       alive: isProcessAlive,
       inFlight: id => refreshJobs.has(id),
       metadata: async id => {
         const tracked = findTrackedSessionById(id);
-        return tracked?.encryption
-          ? fetchServerSessionMetadata(id, tracked.encryption.encryptionKey, tracked.encryption.encryptionVariant)
-          : null;
+        if (!tracked?.encryption) return null;
+        const backoff = refreshBackoffs.get(tracked) ?? new MissingSessionBackoff();
+        refreshBackoffs.set(tracked, backoff);
+        return fetchSessionMetadata(id, tracked.encryption.encryptionKey, tracked.encryption.encryptionVariant, credentials.token, backoff);
       },
       watch: watchRefreshJob,
     })

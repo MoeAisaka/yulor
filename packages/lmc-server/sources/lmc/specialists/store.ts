@@ -134,6 +134,7 @@ interface StoredSpecialistsFile {
     specialists: DigitalSpecialist[];
     runs: SpecialistRun[];
     /** Dedicated idempotency registry for external runs (`${specialistId}:${externalKey}` -> runId) surviving run list rotation. */
+    lastEvictedCreation?: number;
     externalRunKeys?: Record<string, string>;
 }
 
@@ -323,18 +324,18 @@ function recordProgress(run: SpecialistRun, note: string, transient = false) {
 const UNCONFIRMED_CONTINUATION = '续跑指令结果未确认，请先打开专员会话核验是否已执行，切勿盲目重跑';
 
 function salvage(run: SpecialistRun) {
-    if (run.progressNoteTransient) {
-        clearTransientProgress(run);
-        if (!run.summary && !hasSalvageableProgress(run)) {
-            run.error = safeProgress(run.error, 500) || '执行中断';
-            delete run.retryAt;
-            return;
-        }
-    }
+    clearTransientProgress(run);
     // This warning belongs in the failure receipt, never in the list of completed steps.
     if (run.progressNote?.startsWith(UNCONFIRMED_CONTINUATION)) {
         run.error = [run.progressNote, run.error].filter(Boolean).join('。');
-    } else if (!run.progressTrail?.length && run.progressNote) recordProgress(run, run.progressNote);
+    }
+    if (!run.summary && !hasSalvageableProgress(run)) {
+        run.error = safeProgress(run.error, 500) || '执行中断';
+        delete run.retryAt;
+        delete run.partialResult;
+        return;
+    }
+    if (!run.progressTrail?.length && run.progressNote && !run.progressNote.startsWith(UNCONFIRMED_CONTINUATION)) recordProgress(run, run.progressNote);
     if (run.summary && !run.partialResult) recordProgress(run, run.summary);
     const notes = run.progressTrail?.slice(-3) ?? [];
     const files = run.deliverables.filter(d => d.kind === 'file').slice(0, 4).map(d => safeProgress(d.label, 40));
@@ -691,6 +692,7 @@ function sanitizeStoredRun(raw: unknown, specialists: DigitalSpecialist[]): Spec
             return parsed.success ? [parsed.data] : [];
         }))] } : {}),
         ...(typeof obj.recoveredDispatch === 'boolean' ? { recoveredDispatch: obj.recoveredDispatch } : {}),
+        ...(typeof obj.resumeProgress === 'string' ? { resumeProgress: scrubSpecialistText(obj.resumeProgress, 700, true) } : {}),
         ...(obj.progressNoteTransient === true ? { progressNoteTransient: true as const } : {}),
         ...(Array.isArray(obj.progressTrail) ? { progressTrail: trail(obj.progressTrail.slice(-8)) } : {}),
         ...(obj.partialResult === true && status === 'failed' ? { partialResult: true } : {}),
@@ -799,9 +801,12 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
             updatedAt,
             nextBadgeNumber,
             specialists,
-            runs: trimRunsTerminalFirst(runs, updatedAt),
+            runs,
+            ...(typeof parsed.lastEvictedCreation === 'number' && Number.isSafeInteger(parsed.lastEvictedCreation)
+                ? { lastEvictedCreation: parsed.lastEvictedCreation } : {}),
             ...(Object.keys(externalRunKeys).length > 0 ? { externalRunKeys } : {}),
         };
+        applyRunRetention(data);
         cached = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, data, hadMalformed };
         return data;
     } catch (err) {
@@ -813,10 +818,21 @@ function readFileState(strict: boolean): StoredSpecialistsFile {
     }
 }
 
+function applyRunRetention(data: StoredSpecialistsFile, previous?: readonly SpecialistRun[]) {
+    const retained = trimRunsTerminalFirst(data.runs, data.updatedAt, previous);
+    if (retained.length < data.runs.length) {
+        const keep = new Set(retained);
+        for (const run of data.runs) {
+            if (!keep.has(run)) data.lastEvictedCreation = Math.max(data.lastEvictedCreation ?? 0, run.createdAt);
+        }
+    }
+    data.runs = retained;
+}
+
 function writeFileState(data: StoredSpecialistsFile): void {
     // Apply the same window to every transition, including cancellation and offline recovery.
     const filePath = storeFilePath();
-    data.runs = trimRunsTerminalFirst(data.runs, data.updatedAt, cached?.filePath === filePath ? cached.data.runs : undefined);
+    applyRunRetention(data, cached?.filePath === filePath ? cached.data.runs : undefined);
     const dir = dirname(filePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const tmpPath = `${filePath}.${randomUUID()}.tmp`;
@@ -841,6 +857,7 @@ function cloneFileState(src: StoredSpecialistsFile): StoredSpecialistsFile {
         nextBadgeNumber: src.nextBadgeNumber,
         specialists: src.specialists.map(cloneSpecialist),
         runs: src.runs.map(cloneRun),
+        lastEvictedCreation: src.lastEvictedCreation,
         ...(src.externalRunKeys && Object.keys(src.externalRunKeys).length > 0
             ? { externalRunKeys: { ...src.externalRunKeys } }
             : {}),
@@ -854,8 +871,8 @@ function trimRunsTerminalFirst(runs: SpecialistRun[], nowMs: number, previous?: 
     const slots = Math.max(0, MAX_SPECIALIST_RUNS - activeCount);
     // Select by completion time under pressure: the oldest dispatch may have just finished.
     // Use the ledger's write timestamp on reload so the same snapshot selects the same IDs.
-    const recent = slots <= TERMINAL_GRACE_LIMIT ? terminal.filter(r =>
-        r.completedAt != null && r.completedAt <= nowMs && nowMs - r.completedAt < TERMINAL_GRACE_MS) : [];
+    const recent = terminal.filter(r =>
+        r.completedAt != null && r.completedAt <= nowMs && nowMs - r.completedAt < TERMINAL_GRACE_MS);
     if (recent.length > TERMINAL_GRACE_LIMIT) {
         // Several completions can share a millisecond. Break ties in favor of this write.
         const wasActive = new Set(previous?.filter(r => ACTIVE_STATUSES.has(r.status)).map(r => r.id));
@@ -1028,6 +1045,7 @@ export function computeSpecialistStats(
 
 interface CreateRunInput {
     reuseRunId?: string;
+    resumeProgress?: string;
     requestedAgent?: SpecialistAgent;
     retryOf?: string;
     specialistId: string;
@@ -1110,6 +1128,9 @@ function createRunInDraft(state: StoredSpecialistsFile, input: CreateRunInput, n
         updatedAt: nowMs,
         completedAt: null,
     };
+    // Only the authorized resume action supplies this untrusted, display-safe history.
+    // Policy changes invalidate structured recovery, not the reminder to check prior work.
+    if (input.resumeProgress) run.resumeProgress = scrubSpecialistText(input.resumeProgress, 700, true);
     // Continuity of recorded work does not depend on being able to resume the native process.
     const prior = input.reuseRunId && state.runs.find(r => r.id === input.reuseRunId);
     if (prior && !roomRun && prior.specialistId === spec.id && (prior.status === 'failed' || prior.status === 'cancelled')
@@ -1290,11 +1311,12 @@ export const specialistStore = {
         return readFileState(false).runs.some((run) => run.sessionId === sessionId);
     },
 
-    readSnapshot(): { specialists: DigitalSpecialist[]; runs: SpecialistRun[] } {
+    readSnapshot(): { specialists: DigitalSpecialist[]; runs: SpecialistRun[]; lastEvictedCreation?: number } {
         const data = readFileState(false);
         return {
             specialists: data.specialists.map(cloneSpecialist),
             runs: data.runs.map(cloneRun),
+            lastEvictedCreation: data.lastEvictedCreation,
         };
     },
 
@@ -1908,7 +1930,7 @@ export const specialistStore = {
         if (!trimmed.some((r) => r.id === run.id)) {
             throw new AccessError(409, 'external_run_outside_retention', '该历史补录时间早于当前台账保留窗口，无法写入');
         }
-        state.runs = trimmed;
+        state.runs = nextRuns; // writeFileState records the eviction timestamp.
         if (compositeKey) {
             const keysMap = { ...(state.externalRunKeys ?? {}), [compositeKey]: run.id };
             const allKeys = Object.keys(keysMap);

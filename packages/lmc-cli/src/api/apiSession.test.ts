@@ -1720,6 +1720,22 @@ describe('ApiSessionClient v3 messages API migration', () => {
         await client.close();
     });
 
+    it('does not probe a missing session on every reconnect or mistake a 404 for revocation', async () => {
+        vi.useFakeTimers();
+        mockSocket.connected = false;
+        const client = new ApiSessionClient('token', session);
+        const lost = vi.fn();
+        client.on('ownership-lost', lost);
+        mockAxiosGet.mockRejectedValueOnce({ response: { status: 404 } });
+        for (let i = 0; i < 12; i++) {
+            emitSocketEvent('connect_error', new Error('Invalid authentication token'));
+            await vi.advanceTimersByTimeAsync(10);
+        }
+        expect(mockAxiosGet).toHaveBeenCalledOnce();
+        expect(lost).not.toHaveBeenCalled();
+        await client.close();
+    });
+
     it('detaches with ownership-lost only after HTTP probe confirms 401 Invalid token, while keeping close() cleanup intact', async () => {
         vi.useFakeTimers();
         mockSocket.connected = false;

@@ -315,6 +315,7 @@ export function buildSpecialistDispatchPrompt(
             [
                 `任务标题：${run.inputTitle}`,
                 `发起人：${run.triggeredByName}`,
+                ...(run.resumeProgress ? ['历史进度（先核对后续跑，避免重复操作）：' + run.resumeProgress] : []),
                 ...(run.contextSummary ? [`补充背景：${run.contextSummary}`] : []),
                 '',
                 '任务详情：',
@@ -432,7 +433,7 @@ function toClientRun(
         || canApprove
         || run.triggeredByAccountId === actor.id
         || (actor.scopedSessionId !== null && run.sessionId === actor.scopedSessionId);
-    const { progressNoteTransient: _transient, effectKeys: _keys, checkpoints: _checkpoints, recoveredDispatch: _recovered, pendingSteer: _steer, retryOf: _retry, externalKey: _externalKey, dingtalkGroupReplyTarget: _target, groupPublicAtDispatch: _public, ...publicRun } = run;
+    const { resumeProgress: _resumeProgress, progressNoteTransient: _transient, effectKeys: _keys, checkpoints: _checkpoints, recoveredDispatch: _recovered, pendingSteer: _steer, retryOf: _retry, externalKey: _externalKey, dingtalkGroupReplyTarget: _target, groupPublicAtDispatch: _public, ...publicRun } = run;
     // A partial result may quote intermediate child work. Only participants
     // may read it, even when successful reports are visible to the audience.
     if (!canSeePrivatePrompt) {

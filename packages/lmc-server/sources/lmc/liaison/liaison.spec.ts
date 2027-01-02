@@ -227,6 +227,25 @@ describe('Team Colleague AI Liaison & Executive Global Intelligence', () => {
         expect(cleaned).toContain('请确认密码是否需要重置');
     });
 
+    it('idempotently withdraws only the caller digest even for a bodyless legacy JSON delete', async () => {
+        const { app } = createHarness();
+        const url = '/v1/lmc/liaison/directory';
+        const headers = { authorization: 'Bearer sess:bob-open' };
+        teamLiaisonStore.patchPrefs('acct-bob', { enabled: true, shareWorkDigest: true });
+        const put = await app.inject({ method: 'PUT', url, headers, payload: { sessionId: 'sess-bob-open', title: 'test' } });
+        expect(put.json().published).toBe(true);
+        const withdraw = (authorization: string) => app.inject({ method: 'DELETE', url: url + '/sess-bob-open',
+            headers: { authorization, 'content-type': 'application/json', 'content-length': '0' } });
+        expect((await withdraw('')).statusCode).toBe(401);
+        expect((await withdraw('Bearer sess:bob-other')).statusCode).toBe(403);
+        expect((await withdraw('Bearer sess:alice')).statusCode).toBe(403);
+        expect((await withdraw(headers.authorization)).json()).toMatchObject({ revoked: true, removed: true });
+        const again = await withdraw(headers.authorization);
+        expect(again.statusCode).toBe(200);
+        expect(again.json()).toMatchObject({ revoked: false });
+        await app.close();
+    });
+
     it('refuses confidential topics but routes operations, ambiguous requests and format matches to the owner', async () => {
         const { app, liveSessions } = createHarness();
         liveSessions.delete('sess-bob-open');

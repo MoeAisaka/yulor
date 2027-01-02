@@ -114,7 +114,7 @@ Gardez votre code, vos dépôts et vos abonnements **Claude Code, OpenAI Codex e
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.248` · `Agent 1.2.385`** — Les cartes et les accusés de réception des groupes DingTalk masquent davantage de chemins de dossiers. Toutes les tâches en cours des spécialistes sont conservées, même au-delà de 300 entrées.
+> **`v2.10.249` · `Agent 1.2.386`** — En cas d’échec de l’envoi, les brouillons et les pièces jointes sont conservés. Les agents ayant terminé leur tâche ne sont plus marqués comme actifs. Les accusés de réception des groupes DingTalk masquent les notes internes et les adresses e-mail.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

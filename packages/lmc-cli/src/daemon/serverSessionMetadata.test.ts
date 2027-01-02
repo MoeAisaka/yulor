@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { MissingSessionBackoff } from '@/modules/common/missingSessionBackoff';
 import { archiveEmptyServerSession, fetchSessionMetadata } from './serverSessionMetadata';
 import { decrypt, encrypt } from '@/api/encryption';
 
@@ -104,4 +105,22 @@ describe('archiveEmptyServerSession', () => {
         vi.mocked(axios.get).mockRejectedValueOnce(new Error('timeout'));
         expect(await archiveEmptyServerSession('s5', key, 'dataKey', 'tok', { emitMetadataUpdate })).toBe(false);
     });
+});
+
+it('backs off only polling reads after a missing session, never explicit identity checks', async () => {
+    vi.useFakeTimers();
+    try {
+        const backoff = new MissingSessionBackoff();
+        const read = (guard?: MissingSessionBackoff) => fetchSessionMetadata('gone', new Uint8Array(), 'legacy', 'test-token', guard);
+        vi.mocked(axios.get).mockRejectedValueOnce({ response: { status: 404 } }).mockRejectedValueOnce(new Error('offline'));
+        await read(backoff);
+        await read(backoff);
+        expect(axios.get).toHaveBeenCalledOnce();
+        await read();
+        expect(axios.get).toHaveBeenCalledTimes(2);
+        vi.advanceTimersByTime(60_000);
+        vi.mocked(axios.get).mockRejectedValueOnce(new Error('offline'));
+        await read(backoff);
+        expect(backoff.paused).toBe(false);
+    } finally { vi.useRealTimers(); }
 });

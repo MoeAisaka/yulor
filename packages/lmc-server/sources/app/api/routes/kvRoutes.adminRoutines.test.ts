@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     policyList: vi.fn(),
 }));
 
+vi.mock('@/app/kv/kvGet', () => ({ kvGet: vi.fn(async () => null) }));
 vi.mock('@/storage/db', () => ({
     db: {
         account: {
@@ -244,4 +245,19 @@ describe('GET /v1/lmc/admin/routines', () => {
         });
         expect(parsed[1].agentIcon).toBeUndefined();
     });
+});
+
+it('supports empty routine polls without changing legacy missing-key or runtime access behavior', async () => {
+    const app = buildApp({ userId: 'member' });
+    const url = '/v1/kv/lmc%3Aroutines%3Av1';
+    expect((await app.inject({ url })).statusCode).toBe(404);
+    const result = await app.inject({ url: url + '?missing=empty' });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toBeNull();
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect((await app.inject({ url: '/v1/kv/other?missing=empty' })).statusCode).toBe(404);
+    const scoped = buildApp({ userId: 'member', runtimeScope: { sessionId: 's', machineId: 'm' } });
+    expect((await scoped.inject({ url: '/v1/kv/other?missing=empty' })).statusCode).toBe(403);
+    await app.close();
+    await scoped.close();
 });

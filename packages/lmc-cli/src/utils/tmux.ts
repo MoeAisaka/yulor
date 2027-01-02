@@ -472,7 +472,8 @@ export class TmuxUtilities {
                 command: cmd
             };
         } catch (error) {
-            logger.debug('[TMUX] Command execution failed:', error);
+            const code = (error as NodeJS.ErrnoException)?.code;
+            if (code !== 'ENOENT' && code !== 'EACCES') logger.debug('[TMUX] Command execution failed:', error);
             return null;
         }
     }

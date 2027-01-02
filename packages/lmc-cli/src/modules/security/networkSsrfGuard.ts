@@ -295,8 +295,9 @@ export function resetDohCacheForTest(): void {
 }
 
 const LITERAL_IP_DOH_PROVIDERS: ReadonlyArray<{ buildUrl: (hostname: string, rrType: 'A' | 'AAAA') => string }> = [
-    { buildUrl: (h, t) => `https://223.5.5.5/resolve?name=${encodeURIComponent(h)}&type=${t}` },
     { buildUrl: (h, t) => `https://1.1.1.1/dns-query?name=${encodeURIComponent(h)}&type=${t}` },
+    { buildUrl: (h, t) => `https://8.8.8.8/resolve?name=${encodeURIComponent(h)}&type=${t}` },
+    { buildUrl: (h, t) => `https://1.0.0.1/dns-query?name=${encodeURIComponent(h)}&type=${t}` },
 ];
 
 async function readResponseTextCapped(res: Response, maxBytes: number): Promise<string> {
@@ -385,7 +386,7 @@ async function queryLiteralIpDohProvider(
 }
 
 /**
- * Resolves a public FQDN via literal-IP DNS-over-HTTPS (`223.5.5.5` / `1.1.1.1`) so hosts
+ * Resolves a public FQDN via literal-IP DNS-over-HTTPS (Cloudflare and Google) so hosts
  * running TUN fake-ip DNS interception can still verify and pin the real authoritative public
  * IP addresses without ever connecting through an unverified `198.18.0.0/15` synthetic IP.
  *

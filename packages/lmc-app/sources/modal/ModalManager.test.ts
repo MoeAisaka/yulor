@@ -67,3 +67,17 @@ describe('ModalManager pre-init alert queue (web)', () => {
         expect(titles[9]).toBe('t-12');
     });
 });
+
+it('settles pending prompts and confirms on hideAll exactly once', async () => {
+    let n = 0;
+    Modal.setFunctions(() => String(++n), vi.fn(), vi.fn());
+    const pending = [Modal.confirm('test'), Modal.prompt('test'), Modal.confirm('already answered')];
+    Modal.resolveConfirm('3', true);
+    Modal.hideAll();
+    Modal.hideAll();
+    Modal.resolveConfirm('1', true);
+    Modal.resolvePrompt('2', 'late');
+    expect(await Promise.all(pending)).toEqual([false, null, true]);
+    expect(Modal).toMatchObject({ confirmResolvers: new Map(), promptResolvers: new Map() });
+    Modal.resetForTest();
+});

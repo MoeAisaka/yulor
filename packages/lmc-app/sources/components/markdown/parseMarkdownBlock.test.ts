@@ -399,3 +399,10 @@ describe('parseMarkdownBlock - rich inline & list image previews', () => {
         expect(list.items[0].spans.map((s) => s.text).join('')).toContain('<img src="https://img.example.com/list.png" />');
     });
 });
+
+it('starts a second table after a blank line without truncating its wider rows', () => {
+    const tables = parseMarkdown('|A|B|\n|-|-|\n|1|2|\n\n\n|C|D|E|\n|-|:-|-:|\n|3|4|5|').filter(b => b.type === 'table');
+    expect(tables).toHaveLength(2);
+    expect(tables[0].rows).toEqual([[spans('1'), spans('2')]]);
+    expect(tables[1].rows[0][2]).toEqual(spans('5'));
+});

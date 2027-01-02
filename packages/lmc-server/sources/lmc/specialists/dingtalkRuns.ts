@@ -1,6 +1,6 @@
 import { evaluatePromptGuardrails } from '../access/promptGuardrails';
 import { isGroupPublicSpecialist } from './groupAccess';
-import { cleanGroupSummary, containsGroupPath } from './groupReceipt';
+import { cleanGroupSummary } from './groupReceipt';
 import { bindGroupRun } from './inheritance';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import { dispatchEngines, executionDigest } from './leadPolicy';
@@ -36,7 +36,7 @@ export interface RunControl {
     canDisplay(actor: RunActor, id: string): boolean;
     /** Only for removing the controls of a previously delivered card. */
     closure?(actor: RunActor, id: string): 'disabled' | 'visibility' | 'ended' | null;
-    board?(actor: RunActor): Promise<{ rows: RunView[]; overview: ReturnType<typeof computeReliabilityOverview>; visible: () => boolean }>;
+    board?(actor: RunActor): Promise<{ rows: RunView[]; overview: ReturnType<typeof computeReliabilityOverview>; truncated?: boolean; visible: () => boolean }>;
     list(actor: RunActor): Promise<RunView[]>;
     view(actor: RunActor, id: string): Promise<RunView | null>;
     act(actor: RunActor, id: string, action: RunAction, text?: string): Promise<{ id: string; message?: string }>;
@@ -48,18 +48,19 @@ export function steerPrompt(text: string) {
         frameUntrustedSpecialistInput(text, 'supplement')].join('\n');
 }
 
+// Compact cards omit sensitive rows before taking the first two lines.
+// Ordinary replies and the final receipt retain the surrounding public prose.
+function cardSummary(value: string) {
+    return cleanGroupSummary(value).split('\n')
+        .filter(line => !/私有|私密|隐私|机密|保密|内部|记忆|私聊|单聊|其他群|他群|审批人|负责人|private|hidden|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\[链接或路径\]|[\w.+-][@＠][\w.-]/i.test(line))
+        .join('\n').trim();
+}
+
 function safeLine(value: string, group: boolean) {
-    let raw = scrubSpecialistText(value, 2000, true);
-    if (group && /私有|私密|隐私|机密|保密|内部|记忆|私聊|单聊|其他群|他群|审批人|负责人|private|hidden|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\bcid[\w-]{5,}|\/saved-files\/|\[链接或路径\]/i.test(raw)) return '';
-    if (group && containsGroupPath(raw)) return '';
-    // Keep the surrounding text, never the link or a dangling link instruction.
-    if (group && /https?:\/\//i.test(raw)) {
-        raw = raw.replace(/https?:\/\/[^\s，。；！？]+/gi, '').trim();
-        if (/^(?:查阅|查看|参见|见|链接)[：:]?$/.test(raw)) return '';
-    }
-    if (group && /(?::\/\/|www\.|[\w.+-]+[@＠][\w.-]+|[\w-]+\.[a-z]{2,}\b|1[3-9]\d{9})/i.test(raw)) return '';
-    // Group log filters depend on line boundaries. Apply them before safeProgress flattens text.
-    const clean = safeProgress(group ? cleanGroupSummary(raw) : raw, 2000);
+    const raw = scrubSpecialistText(value, 2000, true);
+    const visible = group ? cardSummary(raw) : raw;
+    if (group && /https?:\/\//i.test(raw) && /^(?:查阅|查看|参见|见|链接)[：:]?$/.test(visible)) return '';
+    const clean = safeProgress(visible, 2000);
     if (/\[已省略内部日志\]|eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(clean)) return '';
     if (group && /\[已脱敏\]|\[链接或路径\]/.test(clean)) return '';
     const content = clean.replace(/(?:原?运行单号[：:]?\s*)?\bsr_[a-z0-9_-]+/gi, '');
@@ -88,7 +89,7 @@ function taskOutcome(run: SpecialistRun, group: boolean) {
         ? run.error : run.summary?.trim() || run.error?.trim();
     if (!text) return '';
     // A cancellation can contain the approver's private comments.
-    const lines = text.split(/\r?\n/).filter(line => line.trim()).slice(0, 2);
+    const lines = (group ? cardSummary(text) : text).split(/\r?\n/).filter(line => line.trim()).slice(0, 2);
     const outcome = group && run.status === 'cancelled' ? '' : safeLine(lines.join('\n'), group);
     return !outcome && group ? '结论请到网页查看' : outcome;
 }
@@ -158,6 +159,7 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
         return {
             rows: selected.map(run => project(run, specs.get(run.specialistId)!)),
             overview: computeReliabilityOverview(orders, hooks.now()),
+            truncated: snapshot.lastEvictedCreation != null && snapshot.lastEvictedCreation >= hooks.now() - 7 * 86_400_000,
             visible: () => {
                 const current = new Map(specialistStore.listSpecialists().map(s => [s.id, s]));
                 return orders.every(run => {
@@ -233,15 +235,15 @@ export function createRunControl(deps: SpecialistRouteDeps, hooks: {
                 const target = run.dingtalkGroupReplyTarget;
                 if (target && !actor.hostId) throw invalid();
                 const progress = project(run, spec);
-                const context = action === 'resume'
-                    ? ['先核对已完成进展，避免重复执行有副作用的操作。', ...new Set([progress.note, ...progress.milestones.slice().reverse()]), run.contextSummary]
-                        .filter(Boolean).join('\n') : run.contextSummary;
+                const resumeProgress = action === 'resume'
+                    ? ['先核对已完成进展，避免重复执行有副作用的操作。', ...new Set([progress.note, ...progress.milestones.slice().reverse()])]
+                        .filter(Boolean).join('\n') : undefined;
                 const created = specialistStore.createRun({
                     ...(action === 'resume' ? { reuseRunId: run.id } : {}),
                     specialistId: spec.id, triggerKind: 'manual', retryOf: id, requestedAgent,
                     triggeredByAccountId: run.triggeredByAccountId, triggeredByName: run.triggeredByName,
                     sourceSessionId: run.sourceSessionId, dingtalkGroupReplyTarget: target,
-                    inputTitle: run.inputTitle, inputPrompt: run.inputPrompt, contextSummary: context,
+                    inputTitle: run.inputTitle, inputPrompt: run.inputPrompt, contextSummary: run.contextSummary, resumeProgress,
                 }, hooks.now());
                 if (target) bindGroupRun(created.run, { hostId: actor.hostId!, speakerId: run.triggeredByAccountId,
                     speakerStaffId: target.senderStaffId, conversationId: target.conversationId });

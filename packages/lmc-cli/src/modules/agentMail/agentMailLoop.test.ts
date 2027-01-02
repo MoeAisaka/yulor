@@ -1,12 +1,14 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mockGetSharedRuntime = vi.fn(() => null as any);
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/daemon/sharedRuntime', () => ({ getSharedRuntime: () => mockGetSharedRuntime() }));
 vi.mock('./agentMail', () => ({
-    AgentMailClient: class { supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(async () => true); listChecked = vi.fn(async () => ({ ok: true, entries: [{ sessionId: 'H' }] })); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
+    AgentMailClient: class { onReconnect = vi.fn(); supportsReceipts = vi.fn(async () => false); acknowledge = vi.fn(async () => true); publish = vi.fn(async () => true); listChecked = vi.fn(async () => ({ ok: true, entries: [{ sessionId: 'H' }] })); list = vi.fn(async () => [{ sessionId: 'H' }]); receive = vi.fn(async () => []); send = vi.fn(async () => ({ ok: true })); },
     formatIncomingMail: (mail: any) => mail.text,
 }));
+const mockLiaisonReconnect = vi.fn();
 const mockLiaisonPublish = vi.fn(async () => true);
 const mockLiaisonRevoke = vi.fn(async () => true);
 const mockLiaisonPoll = vi.fn(async () => ({ inboundTasks: [] as any[], outboundReplies: [] as any[], digestPresent: true as boolean | null, needsRepublish: false }));
@@ -16,6 +18,7 @@ vi.mock('@/modules/liaison/liaisonClient', () => ({
     formatInboundLiaisonTask: (t: any) => `[liaison-in:${t.id}]`,
     formatOutboundLiaisonReply: (t: any) => `[liaison-out:${t.id}]`,
     LiaisonClient: class {
+        onReconnect = mockLiaisonReconnect;
         publishDigest = mockLiaisonPublish;
         revokeDigest = mockLiaisonRevoke;
         pollInbox = mockLiaisonPoll;
@@ -660,4 +663,17 @@ describe('stale pre-boot review-accepted auto-archive guard', () => {
             expect(mockLiaisonRevoke).not.toHaveBeenCalled();
         }
     });
+});
+
+it('releases both 404 waits only on a successful connection and unsubscribes on stop', () => {
+    vi.useFakeTimers();
+    const session = Object.assign(new EventEmitter(), sessionWith({}));
+    const loop = startAgentMail(session, 'token', () => ({ machine: 'm', engine: 'codex', title: 'worker' }));
+    session.emit('disconnect');
+    expect(loop.mail.onReconnect).not.toHaveBeenCalled();
+    session.emit('socket-connected');
+    expect(loop.mail.onReconnect).toHaveBeenCalledOnce();
+    expect(mockLiaisonReconnect).toHaveBeenCalledOnce();
+    loop.stop();
+    expect(session.listenerCount('socket-connected')).toBe(0);
 });

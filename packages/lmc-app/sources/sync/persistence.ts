@@ -248,17 +248,43 @@ export function savePurchases(purchases: Purchases) {
     mmkv.set('purchases', JSON.stringify(purchases));
 }
 
-export function loadSessionDrafts(): Record<string, string> {
-    const drafts = mmkv.getString('session-drafts');
-    if (drafts) {
-        try {
-            return JSON.parse(drafts);
-        } catch (e) {
-            console.error('Failed to parse session drafts', e);
-            return {};
+// Pagehide can also mean bfcache. Keep each held send separate from live typing
+// so restoring the same page can discard exactly its own backup.
+const pendingKey = 'pending-mcp-drafts';
+function pendingDrafts(): Record<string, { sessionId: string; text: string }> {
+    try { return JSON.parse(mmkv.getString(pendingKey) || '{}') ?? {}; }
+    catch { return {}; }
+}
+
+export function holdPendingDraft(sessionId: string, id: string, text: string) {
+    mmkv.set(pendingKey, JSON.stringify({ ...pendingDrafts(), [id]: { sessionId, text } }));
+    return () => {
+        const remaining = pendingDrafts();
+        delete remaining[id];
+        mmkv.set(pendingKey, JSON.stringify(remaining));
+    };
+}
+
+function recoverSessionDrafts(drafts: Record<string, string>) {
+    const held = Object.values(pendingDrafts());
+    if (held.length) {
+        for (const { sessionId, text } of held.reverse()) {
+            drafts[sessionId] = [text, drafts[sessionId]].filter(Boolean).join('\n\n');
         }
+        saveSessionDrafts(drafts);
+        mmkv.delete(pendingKey);
     }
-    return {};
+    return drafts;
+}
+
+export function loadSessionDrafts(recoverPending = false): Record<string, string> {
+    let drafts: Record<string, string> = {};
+    try {
+        drafts = JSON.parse(mmkv.getString('session-drafts') || '{}') ?? {};
+    } catch (e) {
+        console.error('Failed to parse session drafts', e);
+    }
+    return recoverPending ? recoverSessionDrafts(drafts) : drafts;
 }
 
 export function saveSessionDrafts(drafts: Record<string, string>) {

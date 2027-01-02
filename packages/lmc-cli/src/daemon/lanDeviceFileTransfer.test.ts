@@ -1,9 +1,14 @@
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import { ensureSharedAccountSsh, writeSharedLanDevices } from './sharedUserEnv';
+
 import {
+    browseBoundLanDeviceDirectories,
     buildPosixBrowseCommand,
     buildPosixSaveCommand,
     buildWindowsBrowseScript,
@@ -11,6 +16,11 @@ import {
     encodePowerShellCommand,
     runSshCommand,
 } from './lanDeviceFileTransfer';
+
+vi.mock('node:child_process', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 describe('lanDeviceFileTransfer remote scripts', () => {
     it('browses POSIX subdirectories cleanly and skips hidden dot folders', async () => {
@@ -82,6 +92,29 @@ describe('lanDeviceFileTransfer remote scripts', () => {
         expect(encodePowerShellCommand(savePs).length).toBeLessThan(6000);
     });
 
+    it('pins the file transfer fallback and refuses subsequent lookups returning blocked addresses', async () => {
+        const lmcHomeDir = await mkdtemp(path.join(os.tmpdir(), 'ssh-pin-'));
+        const opts = { accountId: 'acct-transfer', lmcHomeDir, alias: 'test-pc' };
+        const lookup = vi.spyOn(dns as { lookup(host: string, options: { all: true }): Promise<LookupAddress[]> }, 'lookup')
+            .mockResolvedValueOnce([{ address: '192.0.2.24', family: 4 }])
+            .mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+        try {
+            const info = ensureSharedAccountSsh(opts);
+            writeSharedLanDevices(info.devicesPath, [{
+                alias: opts.alias, host: 'pc.example.test', port: 22, username: 'test', os: 'linux',
+            }]);
+            const child = vi.mocked(spawn).mockClear().mockImplementation(() => { throw new Error('fixture spawn'); });
+            await expect(browseBoundLanDeviceDirectories(opts)).rejects.toThrow('fixture spawn');
+            expect(child.mock.calls[0][1]).toEqual(expect.arrayContaining(['HostName=192.0.2.24', 'HostKeyAlias=pc.example.test']));
+            expect((await browseBoundLanDeviceDirectories(opts)).ok).toBe(false);
+            expect(child).toHaveBeenCalledOnce();
+        } finally {
+            vi.mocked(spawn).mockReset();
+            lookup.mockRestore();
+            await rm(lmcHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('absorbs stdin EPIPE without crashing when ssh exits before an 8 MiB payload drains', async () => {
         const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'yulor-ssh-epipe-'));
         const cfgPath = path.join(tmpDir, 'ssh_config');
@@ -99,6 +132,7 @@ describe('lanDeviceFileTransfer remote scripts', () => {
             const res = await runSshCommand({
                 configPath: cfgPath,
                 alias: 'epipe-dead-host',
+                target: { host: '127.0.0.1', port: 1, resolvedIp: '127.0.0.1' },
                 remoteCommand: 'true',
                 stdinText: bigPayload,
                 timeoutMs: 10_000,

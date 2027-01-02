@@ -313,14 +313,14 @@ describe('Digital Specialists (v2.10.160)', () => {
     }
 
     describe('bounded dispatch recovery', () => {
-        const launch = async (allowedEngines = ['agy', 'codex']) => {
+        const launch = async (allowedEngines = ['agy', 'codex'], contextSummary?: string) => {
             const result = await createSampleSpecialist({ triggers: { manualEnabled: true }, execution: {
                 agent: 'agy', machineId: 'mach_1', directory: '/work', permissionMode: 'read-only', allowedEngines,
             } });
             const id = result.json().specialist.id;
             return (await app.inject({ method: 'POST', url: '/v1/lmc/specialists/' + id + '/dispatch',
                 headers: { authorization: 'Bearer owner-web', origin: 'https://yulor.example.com' },
-                payload: { title: 'Verify', prompt: 'Inspect rules' } })).json().run;
+                payload: { title: 'Verify', prompt: 'Inspect rules', contextSummary } })).json().run;
         };
         const owner = { accountId: 'acct_owner', staffId: 'staff-A', current: async () => true, recognizes: () => true };
         it('accepts dotted business keys but rejects JWT-shaped tokens', () => {
@@ -377,7 +377,8 @@ describe('Digital Specialists (v2.10.160)', () => {
             ['核验进度', '产物位于 /文档/草稿', '核验进度', '结论请到网页查看'],
             ['联系 test@local', '文件：/123', '', '结论请到网页查看'],
             ['凭据 token=filtered', 'Authorization: Basic filtered', '', '结论请到网页查看'],
-            ['执行任务', '第一行\n私密结论', '执行任务', '结论请到网页查看'],
+            ['执行任务', '第一行\n私密结论', '执行任务', '第一行'],
+            ['联系人 test@example.invalid', '内部备注：仅供私聊查看\n邮箱 test＠example.invalid\n核验完成', '', '核验完成'],
         ])('projects safe public titles and outcomes for %s', async (inputTitle, summary, title, outcome) => {
             const { specialist } = (await createSampleSpecialist({ audience: { mode: 'all' } })).json();
             const actor = { ...owner, groupId: 'cidA', hostId: 'acct_admin' };
@@ -658,6 +659,46 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(steerSession).toHaveBeenCalledTimes(1);
             expect(specialistStore.getRun(run.id)?.pendingSteer).toBeFalsy();
         });
+        it('carries the progress reminder but no structured recovery across a policy edit', async () => {
+            const context = 'Original requirements';
+            const run = await launch(undefined, context);
+            const input = { runId: run.id, sessionId: run.sessionId };
+            for (let i = 0; i < 4; i++) {
+                specialistStore.reportFromSession({ ...input, action: 'progress', note: 'step ' + i,
+                    ...(i === 0 ? { checkpoint: { id: 'stage-a', stage: 'Check', summary: 'Prior checkpoint' },
+                        effectKey: 'mail:once' } : {}) }, nowMs);
+            }
+            specialistStore.reportFromSession({ ...input, action: 'fail', automatic: true, error: 'timeout' }, nowMs);
+            expect(specialistStore.getRun(run.id)?.effectKeys).toEqual(['mail:once']);
+            specialistStore.updateSpecialist(run.specialistId, { execution: { allowedEngines: ['agy'] } }, ++nowMs);
+            const next = await control.act(owner, run.id, 'resume');
+            specialistStore.resetCacheForTests();
+            const created = specialistStore.getRun(next.id)!;
+            expect(created).toMatchObject({ recoveredDispatch: false, contextSummary: context });
+            expect(created.checkpoints).toBeUndefined();
+            expect(created.effectKeys).toBeUndefined();
+            expect(created.resumeProgress).toContain('step 3');
+            const prompt = dispatchedPayloads.at(-1)?.prompt;
+            expect(prompt).toContain(context);
+            expect(prompt).toContain('step 3');
+            expect(prompt).toContain('避免重复执行有副作用的操作');
+            expect(prompt).not.toContain('Prior checkpoint');
+        });
+        it('preserves all 600 characters of context across two cold resumes with long progress', async () => {
+            const context = 'x'.repeat(590) + 'KEEP_LIMIT';
+            let run = await launch(undefined, context);
+            for (let n = 0; n < 2; n++) {
+                const input = { runId: run.id, sessionId: run.sessionId };
+                for (let i = 0; i < 4; i++) specialistStore.reportFromSession({ ...input, action: 'progress', note: 'step ' + i + 'x'.repeat(160) }, nowMs);
+                specialistStore.reportFromSession({ ...input, action: 'fail', automatic: true, error: 'timeout' }, nowMs);
+                const next = await control.act(owner, run.id, 'resume');
+                specialistStore.resetCacheForTests();
+                run = specialistStore.getRun(next.id)!;
+                expect(run.contextSummary).toBe(context);
+                expect(dispatchedPayloads.at(-1)?.prompt).toContain(context);
+                expect(dispatchedPayloads.at(-1)?.prompt).toContain('step 3');
+            }
+        });
         it.each(['restart', 'resume', 'switch'] as const)('creates one authorized %s and preserves task identity on replay', async action => {
             const run = await launch();
             const input = { runId: run.id, sessionId: run.sessionId };
@@ -673,7 +714,10 @@ describe('Digital Specialists (v2.10.160)', () => {
             expect(specialistStore.getRun(next.id)?.recoveredDispatch).toBe(action === 'resume');
             expect(created.effectKeys).toEqual(action === 'resume' ? ['mail:once'] : undefined);
             if (action === 'resume') expect(dispatchedPayloads.at(-1)?.prompt).toContain('Checked first file');
-            if (action === 'resume') expect(created.contextSummary).toContain('completed step A');
+            if (action === 'resume') {
+                expect(created.resumeProgress).toContain('completed step A');
+                expect(dispatchedPayloads.at(-1)?.prompt).toContain('completed step A');
+            }
             else expect(created.contextSummary).toBeFalsy();
             expect(created.executionSnapshot?.dispatchedAgent).toBe(action === 'switch' ? 'codex' : 'agy');
             await expect(control.act(owner, run.id, 'restart')).rejects.toThrow();
@@ -892,7 +936,11 @@ describe('Digital Specialists (v2.10.160)', () => {
                 expect((await scheduler.tick()).triggered).toBe(0);
             }
             expect(launched).toHaveLength(4);
-            expect(specialistStore.getRun(run.id)).toMatchObject({ status: 'failed', partialResult: true, summary: expect.stringContaining(run.id) });
+            const failed = specialistStore.getRun(run.id)!;
+            expect(failed.status).toBe('failed');
+            expect(failed.partialResult).toBeUndefined();
+            expect(failed.summary).toBeNull();
+            expect(computeReliabilityOverview([failed], nowMs).salvagedCount).toBe(0);
         });
         it('refuses a pending retry after the execution policy changes', async () => {
             launchErrors = ['host offline'];
@@ -902,7 +950,8 @@ describe('Digital Specialists (v2.10.160)', () => {
             await scheduler.tick();
             await new Promise(resolve => setImmediate(resolve));
             expect(launched).toEqual(['agy']);
-            expect(specialistStore.getRun(run.id)).toMatchObject({ status: 'failed', partialResult: true });
+            expect(specialistStore.getRun(run.id)?.status).toBe('failed');
+            expect(specialistStore.getRun(run.id)?.partialResult).toBeUndefined();
         });
         it('rechecks live eligibility during preparation before binding the session', async () => {
             beforePrepare = () => { liveEngines = []; };
@@ -3184,6 +3233,44 @@ describe('Digital Specialists (v2.10.160)', () => {
         }
         return { seed, enqueue, ids };
     }
+
+    it('records load-time evictions for the seven-day truncation notice and persists the watermark', async () => {
+        const { ids } = await seedActiveRuns(1);
+        specialistStore.cancelRun({ runId: ids[0], actorId: 'acct_admin', actorName: 'Admin' }, nowMs);
+        const saved = JSON.parse(readFileSync(storePath, 'utf8'));
+        const template = saved.runs[0];
+        saved.runs = Array.from({ length: 302 }, (_, i) => ({
+            ...template, id: 'sr_' + String(i).padStart(16, '0'), createdAt: nowMs - i,
+        }));
+        nowMs += 301_000;
+        saved.updatedAt = nowMs;
+        writeFileSync(storePath, JSON.stringify(saved));
+        specialistStore.resetCacheForTests();
+        const snapshot = specialistStore.readSnapshot();
+        expect(snapshot.runs).toHaveLength(300);
+        expect(snapshot.lastEvictedCreation).toBe(template.createdAt - 300);
+        const actor = { accountId: 'acct_eng', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        expect((await control.board!(actor)).truncated).toBe(true);
+        specialistStore.updateSpecialist(template.specialistId, { name: 'Updated' }, ++nowMs);
+        expect(JSON.parse(readFileSync(storePath, 'utf8')).lastEvictedCreation).toBe(snapshot.lastEvictedCreation);
+    });
+
+    it.each([1, 239, 240])('keeps a freshly completed old dispatch with %i other active orders', async active => {
+        const { ids, enqueue, seed } = await seedActiveRuns(300);
+        for (const runId of ids.slice(active)) specialistStore.cancelRun({ runId, actorId: 'acct_admin', actorName: 'Admin' }, ++nowMs);
+        nowMs += 301_000;
+        specialistStore.cancelRun({ runId: ids[0], actorId: 'acct_admin', actorName: 'Admin' }, ++nowMs);
+        enqueue(seed.id);
+        specialistStore.resetCacheForTests();
+        expect(specialistStore.getRun(ids[0])?.status).toBe('cancelled');
+        expect(specialistStore.readSnapshot().runs).toHaveLength(300);
+        const lastEviction = specialistStore.readSnapshot().lastEvictedCreation!;
+        expect(lastEviction).toBeDefined();
+        const actor = { accountId: 'acct_eng', staffId: 'staff-A', current: async () => true, recognizes: () => true };
+        expect((await control.board!(actor)).truncated).toBe(true);
+        nowMs = lastEviction + 7 * 86_400_000 + 1;
+        expect((await control.board!(actor)).truncated).toBe(false);
+    }, 30_000);
 
     it('keeps the oldest dispatch finishing at the 241 active / 60 recent boundary', async () => {
         const { ids } = await seedActiveRuns(301);

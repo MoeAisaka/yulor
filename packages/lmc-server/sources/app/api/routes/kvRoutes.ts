@@ -313,6 +313,7 @@ export function kvRoutes(app: Fastify) {
             params: z.object({
                 key: z.string()
             }),
+            querystring: z.object({ missing: z.literal('empty').optional() }),
             response: {
                 200: z.object({
                     key: z.string(),
@@ -341,6 +342,9 @@ export function kvRoutes(app: Fastify) {
             const result = await kvGet({ uid: userId }, key);
 
             if (!result) {
+                if (key === ROUTINES_KV_KEY && request.query.missing === 'empty') {
+                    return reply.header('Cache-Control', 'no-store').code(200).send(null);
+                }
                 return reply.code(404).send({ error: 'Key not found' });
             }
 

@@ -247,11 +247,13 @@ describe('resolveAndPinHost', () => {
 
     it('resolvePublicHostViaDoh races literal-IP providers, aborts the loser, caps body size, caches, and fails closed on non-zero status', async () => {
         resetDohCacheForTest();
+        const providers = new Set<string>();
         let loserAborted = false;
         let fetchCount = 0;
         const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
             fetchCount += 1;
             const url = String(input);
+            providers.add(url.split('?')[0]);
             if (url.startsWith('https://1.1.1.1/')) {
                 return await new Promise<Response>((_resolve, reject) => {
                     init?.signal?.addEventListener('abort', () => {
@@ -274,6 +276,7 @@ describe('resolveAndPinHost', () => {
 
         const first = await resolvePublicHostViaDoh('api.example.com', { fetchImpl: mockFetch, useCache: true, timeoutMs: 2000 });
         expect(first).toEqual([{ address: '203.0.113.10', family: 4 }]);
+        expect(providers).toEqual(new Set(['https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve', 'https://1.0.0.1/dns-query']));
         expect(loserAborted).toBe(true);
         const countAfterFirst = fetchCount;
         // Cached hit skips network calls

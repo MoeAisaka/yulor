@@ -87,9 +87,11 @@ import { EmptyMessages } from '@/components/EmptyMessages';
 import { Avatar } from '@/components/Avatar';
 import { VoiceAssistantStatusBar, VOICE_PILL_TOTAL_HEIGHT } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
-import { useImagePicker } from '@/hooks/useImagePicker';
+import { holdPendingDraft } from '@/sync/persistence';
+import { MAX_IMAGES_PER_MESSAGE, restoreAttachmentDraft, useImagePicker } from '@/hooks/useImagePicker';
 import { Modal } from '@/modal';
 import { applyPendingEngineModel, switchSessionEngine } from '@/sync/sessionConfiguration';
+import { finishComposerSend } from '@/sync/composerDelivery';
 import { sendAfterMcpSync } from '@/sync/autoMcpReload';
 import { fetchMarketplaceRevisions, refreshMarketplaceStore } from '@/sync/apiMarketplace';
 import { describeMcpSyncFailure } from '@/utils/lmc/mcpSyncNotice';
@@ -2007,7 +2009,7 @@ export function SessionViewLoaded({
         : getResumeCommandBlock(session);
 
     // Attachment availability is capability-driven by the active session.
-    const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages } = useImagePicker(sessionId);
+    const { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages, restoreImages } = useImagePicker(sessionId);
 
     const resolvedCaps = sessionCapabilities(session.metadata);
     const canUseAttachments = isRigMetadataV1(session.metadata)
@@ -2312,6 +2314,10 @@ export function SessionViewLoaded({
                 }
                 throw error;
             }
+            if (selectedImages.length > MAX_IMAGES_PER_MESSAGE) {
+                Modal.alert(t('imageUpload.limitTitle'), t('imageUpload.limitMessage', { max: MAX_IMAGES_PER_MESSAGE }));
+                return;
+            }
             const attachments = selectedImages.length > 0 ? selectedImages : undefined;
             const hasAttachments = Boolean(attachments && attachments.length > 0);
             const communicationsToDismiss = [...pendingCommunications];
@@ -2332,29 +2338,20 @@ export function SessionViewLoaded({
 
             composerHandleRef.current?.clearMessage();
             clearImages();
-            // Gives the whole message back if it never reached the server. Skipped
-            // once the reader has moved on or typed something new.
-            const restoreDraft = (): boolean => {
-                if (!composerMountedRef.current || activeSessionIdRef.current !== sendSessionId) return false;
-                const composerHandle = composerHandleRef.current;
-                const bus = useWorkspaceBus.getState();
-                if (!composerHandle || composerHandle.getMessage().trim() || bus.quotesBySessionId[sendSessionId]?.length) return false;
-                if (liveMessage) composerHandle.restoreMessage(liveMessage);
-                if (attachments) addImages(attachments);
-                if (pendingQuotes.length > 0) bus.restoreComposerQuotes(sendSessionId, pendingQuotes);
-                if (sendSelectedMentions.length > 0) restoreSessionSelectedMentions(sendSessionId, sendSelectedMentions);
-                return true;
-            };
-            // A cancelled message always comes back, ahead of anything typed since.
+            // Both a permanent outbox rejection and the awaiting sender can observe the failure.
+            let restored = false;
             const takeBack = () => {
+                if (restored) return true;
+                restored = true;
                 const here = composerMountedRef.current && activeSessionIdRef.current === sendSessionId ? composerHandleRef.current : null;
                 const since = here ? here.getMessage() : storage.getState().sessions[sendSessionId]?.draft ?? '';
                 const text = [liveMessage, since].filter((part) => part.trim()).join('\n\n');
                 if (here) {
                     if (text) here.restoreMessage(text);
-                    if (attachments) addImages(attachments);
-                } else if (text) {
-                    storage.getState().updateSessionDraft(sendSessionId, text);
+                    if (attachments) restoreImages(attachments);
+                } else {
+                    if (attachments) restoreAttachmentDraft(sendSessionId, attachments);
+                    if (text) storage.getState().updateSessionDraft(sendSessionId, text);
                 }
                 if (pendingQuotes.length > 0) {
                     const bus = useWorkspaceBus.getState();
@@ -2363,6 +2360,7 @@ export function SessionViewLoaded({
                 if (sendSelectedMentions.length > 0) {
                     restoreSessionSelectedMentions(sendSessionId, sendSelectedMentions);
                 }
+                return true;
             };
             if (pendingQuotes.length > 0) {
                 useWorkspaceBus.getState().clearComposerQuotes(sessionId);
@@ -2432,37 +2430,38 @@ export function SessionViewLoaded({
                         ? `${withSkills}\n\n${expandedMentions.directiveBlock}`
                         : withSkills;
                     const cleanDisplayText = wireMessage !== finalMessage ? finalMessage : undefined;
+                    let delivered: import('@/sync/sync').SendOutcome;
                     const send = () => sync.sendMessage(sendSessionId, wireMessage, {
                         ...(cleanDisplayText ? { displayText: cleanDisplayText } : {}),
                         source: 'chat',
                         attachments,
-                        awaitDelivery: communicationsToDismiss.length > 0,
+                        awaitDelivery: true,
                         intent,
                         clientMessageId,
-                        onRejected: restoreDraft,
+                        onRejected: takeBack,
                     });
                     if (access.kind !== 'ok') {
                         // Moving the session relaunched it on the current configuration.
-                        await send();
+                        delivered = await send();
                     } else {
                         const controller = new AbortController();
                         const holds = mcpSyncAbortsRef.current.get(sendSessionId) ?? new Set<AbortController>();
                         mcpSyncAbortsRef.current.set(sendSessionId, holds.add(controller));
                         // Closing the page during the wait must not lose the words.
-                        let kept = false;
+                        let releaseDraft: (() => void) | undefined;
                         const keepDraft = () => {
-                            if (!liveMessage.trim()) return;
-                            kept = true;
-                            storage.getState().updateSessionDraft(sendSessionId, liveMessage);
+                            if (liveMessage.trim()) releaseDraft ??= holdPendingDraft(sendSessionId, clientMessageId, liveMessage);
                         };
                         const onWeb = Platform.OS === 'web' && typeof window !== 'undefined';
                         if (onWeb) window.addEventListener('pagehide', keepDraft);
                         const stopHolding = () => {
+                            releaseDraft?.();
+                            releaseDraft = undefined;
                             holds.delete(controller);
                             if (onWeb) window.removeEventListener('pagehide', keepDraft);
                         };
                         try {
-                            const delivered = await sendAfterMcpSync(sendSessionId, {
+                            delivered = await sendAfterMcpSync(sendSessionId, {
                                 waitingForUser: communicationsToDismiss.length > 0,
                                 signal: controller.signal,
                                 restore: takeBack,
@@ -2472,8 +2471,6 @@ export function SessionViewLoaded({
                                 },
                                 send: () => {
                                     stopHolding();
-                                    // The page came back from the browser's cache: what was kept is being sent after all.
-                                    if (kept && storage.getState().sessions[sendSessionId]?.draft === liveMessage) storage.getState().updateSessionDraft(sendSessionId, null);
                                     // The wait had its own limit; the send gets its full allowance.
                                     clearTimeout(sendLockValveTimer);
                                     sendTimersRef.current.delete(sendLockValveTimer);
@@ -2481,26 +2478,15 @@ export function SessionViewLoaded({
                                     return send();
                                 },
                             });
-                            if (delivered === 'cancelled') return;
                         } finally {
                             stopHolding();
                         }
                     }
-                    succeeded = true;
-                    const dismissals = await Promise.allSettled(communicationsToDismiss.map(communication => (
-                        sessionCancelCommunication(sendSessionId, communication.id, communication.kind)
-                    )));
-                    for (const dismissal of dismissals) {
-                        if (dismissal.status === 'rejected') {
-                            console.error('Failed to dismiss an agent question:', dismissal.reason);
-                        }
-                    }
+                    succeeded = await finishComposerSend(delivered, takeBack, communicationsToDismiss, communication =>
+                        sessionCancelCommunication(sendSessionId, communication.id, communication.kind));
                 } catch (error) {
                     console.error('Failed to send message while dismissing agent questions:', error);
-                    if (!restoreDraft() && liveMessage.trim() && !storage.getState().sessions[sendSessionId]?.draft?.trim()
-                        && activeSessionIdRef.current !== sendSessionId) {
-                        storage.getState().updateSessionDraft(sendSessionId, liveMessage);
-                    }
+                    if (!succeeded) takeBack();
                     if (activeSessionIdRef.current === sendSessionId) {
                         const message = error instanceof Error && error.message.trim()
                             ? error.message.trim()
@@ -2539,7 +2525,7 @@ export function SessionViewLoaded({
                 }
             })();
         }
-    }, [runAutopilotCommand, session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer, addImages, policySelection, continueWhereAllowed, memberPolicy, accountRole, isWorkerSession, modelMode?.name, effortLevel?.name]);
+    }, [runAutopilotCommand, session, sessionId, queueSupported, selectedImages, clearImages, pendingCommunications, sharedCanSend, catalogMachine?.metadata, sharedMachineFallbackMeta, scheduleSendTimer, restoreImages, policySelection, continueWhereAllowed, memberPolicy, accountRole, isWorkerSession, modelMode?.name, effortLevel?.name]);
 
     // Plain Send while the engine works is an explicit 'queue' so a CLI that
     // knows intents never steers it on its own; idle sends carry none.

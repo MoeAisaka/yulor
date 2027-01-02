@@ -1,3 +1,4 @@
+import { mobileAnswer, reportLink } from './botPresentation';
 import { progressPanel } from './runCards';
 import type { DeliveryJournal } from './durableQueue';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -1868,6 +1869,51 @@ describe('single chat: continuing a native session (v2.10.53)', () => {
         return { ...w, sender, own, last, key: `dm:${sender.accountId}` };
     };
 
+    const firstPick = (text: string) => decodeURIComponent(/content=(%2Fuse%201[^)]*)/.exec(text)![1]);
+    it.each([119, 120, 1740, 1800])('binds DM links to the original picker at %i seconds', async seconds => {
+        const w = chat();
+        await w.turn(dm('stashed question'));
+        const command = firstPick(w.last());
+        expect(command).toMatch(/^\/use 1:[a-f0-9]{24}:native-a$/);
+        w.advance(seconds * 1000);
+        await w.turn(dm(command));
+        expect(w.attach.asked.map(a => a.sessionId)).toEqual(seconds < 1800 ? ['native-a'] : []);
+        expect(w.posted.map(p => p.record.meta.displayText)).toEqual(seconds < 120 ? ['stashed question'] : []);
+        if (seconds === 1800) expect(w.last()).toContain('列表已过期');
+    });
+
+    it('never replays a stashed message when the attachment response names a different session', async () => {
+        const w = chat();
+        await w.turn(dm('stashed question'));
+        w.backend.attachOrResumeSession = async () => ({ sessionId: 'native-b', engine: 'codex' });
+        await w.turn(dm(firstPick(w.last())));
+        expect(w.posted).toHaveLength(0);
+        expect(w.last()).toContain('重新选择');
+    });
+
+    it.each(['reorder', 'tamper'])('rejects a stale picker link after %s', async scenario => {
+        const w = chat();
+        await w.turn(dm('stashed question'));
+        let command = firstPick(w.last());
+        if (scenario === 'reorder') {
+            w.recent.reverse();
+            await w.turn(dm('/sessions'));
+        } else command = command.replace('native-a', 'native-b');
+        await w.turn(dm(command));
+        expect(w.attach.asked).toHaveLength(0);
+        expect(w.posted).toHaveLength(0);
+        expect(w.last()).toContain('列表已过期');
+        await w.turn(dm(firstPick(w.last())));
+        expect(w.posted[0].sessionId).toBe(scenario === 'reorder' ? 'native-b' : 'native-a');
+    });
+
+    it.each([200, 202, 400, 408, 500, 0])('falls back for a definitely rejected or expired picker webhook only (%i)', async status => {
+        const w = chat({ dingtalk: { webhookStatus: status || 200 } });
+        await w.turn(dm('question', status ? {} : { sessionWebhookExpiredTime: w.now() }));
+        expect(w.proactive()).toHaveLength(status === 400 || !status ? 1 : 0);
+        expect(w.http.filter(call => call.url === WEBHOOK)).toHaveLength(status ? 1 : 0);
+    });
+
     it('asks first, keeps the message, and runs it in the chosen session without retyping', async () => {
         const w = chat();
         await w.turn(dm('帮我看看进度'));
@@ -2837,13 +2883,13 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
     it.each([0, 2])('shows scoped seven-day counts with %i recoveries', async selfHealedCount => {
         const { w, view, act, list } = runWorld();
         w.backend.runControl = () => ({ list, act, view: async () => view, canDisplay: () => true,
-            board: async () => ({ rows: [view], visible: () => true, overview: {
+            board: async () => ({ rows: [view], truncated: !!selfHealedCount, visible: () => true, overview: {
                 totalRuns7d: 12, completed7d: 11, overallCompletionRate: 11/12, firstPassSuccessRate: 9/12,
                 selfHealedCount, salvagedCount: 1, avgDurationMs: 123, topFailureCategories: [],
             } }) });
         await w.turn(dm('/runs'));
         const params = lastParams(w);
-        expect(params.body.split('\n')[0]).toBe('近 7 日共 12 单 · 完成率 92%' + (selfHealedCount ? ' · 自动自愈 2 次' : ''));
+        expect(params.body.split('\n')[0]).toBe('近 7 日台账内 12 单' + (selfHealedCount ? '（台账超出留存上限已截断）' : '') + ' · 完成率 92%' + (selfHealedCount ? ' · 自动自愈 2 次' : ''));
         expect(params.b0).toBe('1. Report · 核对本周汇总');
         expect(params.body).toContain('1. 🚀 Report · 核对本周汇总');
         expect(params.body).toContain('执行中 · 用时 0秒 · 刚刚');
@@ -2946,18 +2992,22 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(lastParams(w)).toMatchObject({ title: '专员可见范围已变更，任务状态请到网页查看', b0: '', b1: '', b2: '', f0: '' });
         expect(JSON.stringify(lastParams(w))).not.toContain(view.name);
     });
-    it.each([false, true])('allows only a live group admin to replace a departed card owner (board=%s)', async board => {
+    it.each(['command', 'board', 'refresh'])('allows only a live group admin to replace a departed card owner (%s)', async channel => {
         const { w, view, update, act } = runWorld();
         const admin = 'staff003';
         w.member(admin, { role: 'admin' });
         w.member('staff002');
         const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', turnId: 'turn' };
+        const board = channel === 'board';
         if (board) view.groupInitiator = { staffId: 'staff001', accountId: 'acct-staff001' };
         else await update(undefined, target);
         w.member('staff001', board ? { enabled: false } : { offboardedAt: new Date(1) });
         const press = (userId: string, slot: string) => w.bridge.handleCardCallback(click({ slot },
             { outTrackId: cards(w).at(-1)!.body.outTrackId, spaceType: 'IM_GROUP', spaceId: target.conversationId, userId }));
-        await w.turn(group(board ? '/runs' : '/run ' + view.id, { senderStaffId: admin }));
+        if (channel === 'refresh') {
+            w.advance(4000);
+            await press(admin, 'b0');
+        } else await w.turn(group(board ? '/runs' : '/run ' + view.id, { senderStaffId: admin }));
         if (board) await press(admin, 'b0');
         expect(cards(w)).toHaveLength(2);
         await press('staff002', 'b2');
@@ -3337,6 +3387,27 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         expect(cards(w)).toHaveLength(1);
         await w.turn(dm('q'));
         expect(w.posted.at(-1)!.record.meta.model).toBe('gemini-test-11');
+    });
+
+    it('does not reinterpret stale control slots and permits a busy retry on the live picker', async () => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        const sender = w.member('staff001');
+        for (const sessionId of ['a', 'b']) w.recent.push({ sessionId, title: sessionId, active: true, engine: 'agy',
+            updatedAt: w.now(), accountId: sender.accountId } as BotRecentSession);
+        await w.turn(dm('/sessions'));
+        const old = cards(w)[0].body.outTrackId;
+        w.recent.reverse();
+        await w.bridge.handleCardCallback(click({ slot: 'f3' }, { outTrackId: old }));
+        await w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId: old }));
+        expect(w.attach.asked).toHaveLength(0);
+        expect(lastParams(w).body).toContain('列表已过期');
+        const live = cards(w).at(-1)!.body.outTrackId;
+        w.attach.errors.set('b', new AccessError(409, 'session_busy', 'busy'));
+        await w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId: live }));
+        w.attach.errors.clear();
+        await w.bridge.handleCardCallback(click({ slot: 'b1' }, { outTrackId: live }));
+        expect(w.attach.asked.map(a => a.sessionId)).toEqual(['b', 'b']);
+        expect(lastParams(w).title).toBe('已切换会话');
     });
 
     it('switches sessions from the picker card and starts a new session', async () => {
@@ -4037,6 +4108,20 @@ describe('AI reply card and native delivery', () => {
     const actions = (w: ReturnType<typeof world>) => w.http.filter(call => call.url === DINGTALK_CARD_UPDATE_URL)
         .map(call => call.body.cardData.cardParamMap);
     const runtime = { ...unifiedRuntime, botCardTemplateId: 'tpl-reply.schema' };
+
+    it.each(['follow', 'summon'])('expires a %s action when the same session has a newer answer', async action => {
+        const w = world({ runtime: { ...runtime, botUserCooldownSec: 0 } });
+        w.member('staff001');
+        await w.turn(dm('first'));
+        const outTrackId = w.http.find(call => call.url === DINGTALK_CARD_CREATE_URL)!.body.outTrackId;
+        const footer = actions(w).at(-1);
+        const replyToken = action === 'follow' ? footer.replyFollowToken : footer.replySummonToken;
+        await w.turn(dm('second'));
+        await w.bridge.handleCardCallback({ outTrackId, userId: 'staff001', corpId: CORP, spaceType: 'IM_ROBOT', spaceId: 'staff001',
+            content: JSON.stringify({ cardPrivateData: { params: { replyAction: action, replyToken } } }) });
+        expect(w.posted).toHaveLength(2);
+        expect(w.proactive().at(-1)?.msgParam).toContain('已过期');
+    });
 
     it('streams phases, removes the header at finalization and binds the footer to the sender and session', async () => {
         const w = world({ runtime });
@@ -4855,6 +4940,29 @@ describe('DingTalk turn boundaries and recovery', () => {
         expect(restored.http).toHaveLength(1);
     });
 
+    it('filters private lines on both group webhook and proactive receipts', async () => {
+        const sessionFile = join(dataDir, 'filtered-receipts.json');
+        const w = world({ runtime: unifiedRuntime, sessionFile });
+        w.member('staff001');
+        const first = w.bridge.handleMessage(group('查报告'));
+        await settle();
+        const target = w.bridge.resolveDingtalkGroupReplyTarget('sess-1')!;
+        expect(w.bridge.registerDingtalkGroupReceipt('sess-1', target)).toBe(true);
+        w.emit('sess-1', turnEnd);
+        await first;
+        const restored = world({ runtime: unifiedRuntime, sessionFile });
+        restored.member('staff001');
+        for (const client of [w, restored]) {
+            const body = '可见结论<br>内部备注：仅供私聊查看\nx@example.invalid\ny＠example.invalid\n公开进展';
+            expect(await client.bridge.sendGroupMarkdown(target, '完成', body)).toBe(true);
+            const sent = client.http.at(-1)!.body;
+            const text = client === w ? sent.markdown.text : JSON.parse(sent.msgParam).text;
+            expect(text).toContain('可见结论');
+            expect(text).toContain('公开进展');
+            expect(text).not.toMatch(/内部|私聊|example/);
+        }
+    });
+
     it('retains only the original group recipient across idle /new, another speaker and a reload', async () => {
         const sessionFile = join(dataDir, 'reset-receipts.json');
         const w = world({ runtime: unifiedRuntime, sessionFile });
@@ -5302,6 +5410,9 @@ describe('admitted group voice, quotes, and user-visible errors', () => {
         w.emit('sess-1', turnEnd);
         await settle();
         expect(replied).toHaveBeenCalledTimes(1);
+        expect(w.backend.readTurnAsset).toHaveBeenCalledWith(expect.objectContaining({
+            id: '11111111-2222-3333-4444-555555555555', sessionId: 'sess-1',
+        }));
         // Trigger /stop while post-reply attachment delivery is still pending.
         await w.bridge.handleMessage(group('/stop'));
         releaseAsset();
@@ -5311,5 +5422,36 @@ describe('admitted group voice, quotes, and user-visible errors', () => {
         expect(w.replies().some(t => t.includes('本轮回复已停止'))).toBe(false);
         expect(w.bridge.resolveDingtalkGroupReplyTarget('sess-1')).toBeNull();
         w.bridge.stop();
+    });
+});
+
+describe('public mobile answers', () => {
+    it.each(['GET /api/v1/users', '/new', '/runs', '[周报](/resources/r_weekly)', '| /api/users | 用户列表 |',
+        'import a from "./a";', 'fetch("/api/users");', 'location /api {', '/var/log/nginx', '~/.zshrc', '\\d+',
+        'Token: 用于鉴权的凭证,有效期 2 小时。', 'const token = await getToken();', '密码: 请联系管理员重置',
+        'session_id: 主键', 'token=abcdefgh', 'cookie=abcd123', 'Bearer abcd1234567',
+    ])('retains public examples: %s', line => {
+        expect(mobileAnswer(line, { isGroup: true })).toBe(line);
+    });
+
+    it.each(['/Users/demo/report', '输出：/home/demo', '/Volumes/disk/report', 'C:\\Users\\demo', 'D:\\Work\\report',
+        'token=abc12345', 'Cookie: session=abc123', 'password: ab123456', '密码：abcd1234', '令牌=abc12345', '密钥: abc12345',
+        'Bearer abcdef123456', 'eyJexample.abc.def', 'sk-' + 'example123', 'ghp_' + 'example123',
+        'session_id: cmabcdefghijklmnop', 'runId=abc123456789', 'account_id: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    ])('blocks only the sensitive line: %s', line => {
+        expect(mobileAnswer('完成\n' + line, { isGroup: true })).toBe('完成');
+        expect(mobileAnswer(line)).toBe(line);
+    });
+
+    it('preserves report navigation and numeric URL segments while masking adjacent phone numbers', () => {
+        const body = mobileAnswer(
+            '[周报](/resources/r_weekly)\nhttps://example.com/p/13812345678/detail 13812345678\n[周报](https://example.com/p/13812345678/detail)，联系13812345678\n见https://example.com/a，手机号13812345678\nGET /users/123 返回 200',
+            { isGroup: true },
+        );
+        expect(reportLink(body, 'https://example.com')).toBe('https://example.com/resources/r_weekly');
+        expect(body).toContain('https://example.com/p/13812345678/detail [已脱敏]');
+        expect(body).toContain('[周报](https://example.com/p/13812345678/detail)，联系[已脱敏]');
+        expect(body).toContain('见https://example.com/a，手机号[已脱敏]');
+        expect(body).toContain('GET /users/123 返回 200');
     });
 });

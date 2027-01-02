@@ -1293,6 +1293,18 @@ async function sessionUpdateAgentModesMetadata(
                 sid: sessionId,
                 metadata: encrypted,
                 expectedVersion: currentVersion
+            }, 15_000).catch(async (error) => {
+                if (!/timeout|timed out/i.test(String(error))) throw error;
+                // A lost ACK may follow a committed write. Reconcile through
+                // the normal version-conflict path before retrying the patch.
+                const response = await apiSocket.request(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+                    signal: AbortSignal.timeout(15_000),
+                });
+                if (!response.ok) throw error;
+                const remote = (await response.json()).session;
+                if (remote?.id !== sessionId || !Number.isSafeInteger(remote.metadataVersion)
+                    || remote.metadataVersion < currentVersion || typeof remote.metadata !== 'string') throw error;
+                return { result: 'version-mismatch' as const, version: remote.metadataVersion, metadata: remote.metadata };
             });
 
             if (result.result === 'success') {

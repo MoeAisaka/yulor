@@ -1634,7 +1634,8 @@ export async function runCodex(opts: {
     const reliability = new TurnReliability({
         metadata: () => session.getMetadata(),
         headless: () => !!specialistBirth || isBackgroundWorker(session.getMetadata()?.orchestration),
-        waiting: () => shouldExit || ownershipLost || refreshHandoff || turnCancellation.requested || messageQueue.size() > 0
+        queued: () => messageQueue.size() > 0,
+        waiting: () => shouldExit || ownershipLost || refreshHandoff || turnCancellation.requested
             || permissionHandler.hasPendingRequests() || !!Object.keys(session.getAgentState()?.requests ?? {}).length
             || codexActiveSubagents.size > 0,
         nudge: text => { void client.steerTurn(text).catch(() => {}); },
@@ -1700,7 +1701,7 @@ export async function runCodex(opts: {
         }
         // Add messages to the ink UI buffer based on message type
         if (msg.type === 'agent_message') {
-            if (!isSubagentScopedEvent && typeof (msg as any).message === 'string') {
+            if (!isSubagentScopedEvent && (msg as any).phase !== 'commentary' && typeof (msg as any).message === 'string') {
                 lastTurnAssistantText = ((msg as any).message as string).slice(-8000);
             }
             messageBuffer.addMessage((msg as any).message, 'assistant');

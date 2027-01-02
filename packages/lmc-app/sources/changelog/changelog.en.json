@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.248 — DingTalk group privacy and specialist run retention",
+  "latestTitle": "Yulor 2.10.249 — Message confirmation and DingTalk receipts",
   "entries": [
+    {
+      "title": "Yulor 2.10.249 — Message confirmation and DingTalk receipts",
+      "summary": "2027-01-02 · Failed sends keep drafts and open questions. DingTalk checks the target session before switching.",
+      "markdown": "- **Sessions** Questions close only after message acceptance. Failed sends restore text and attachments. Tool reloads preserve newer drafts. Model settings are checked against the server after a timeout.\n- **DingTalk** Expired choices prompt a refresh. Group cards and receipts hide internal notes and email addresses. Long direct replies keep file links and flag delivery failures.\n- **Specialists** Recently finished runs stay available briefly. Resumed tasks keep their original requirements. Seven-day statistics note retention limits. Failed dispatches appear as tool errors.\n- **Interface** Mobile login controls have larger touch targets. Adjacent tables render separately. Closing all dialogs cancels pending prompts and confirmations.\n- **Security** DNS fallback uses only overseas DoH resolvers. Personal device SSH connections block server and agent addresses and pin the verified IP. Worktree actions validate Git branch names and base refs.\n- **Agent 1.2.386** Codex v2 updates marked `phase=commentary` appear in thinking and activity, separate from the final answer. Queued messages no longer mask stalled turns. Foreground tasks and progress updates are handled correctly at turn end. Idle cleanup resumes after scheduled work. Missing sessions trigger fewer polls and log entries."
+    },
     {
       "title": "Yulor 2.10.248 — DingTalk group privacy and specialist run retention",
       "summary": "2027-01-02 · Group cards hide more directory paths. All active specialist runs remain available even when there are more than 300.",

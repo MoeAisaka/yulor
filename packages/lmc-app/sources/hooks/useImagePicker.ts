@@ -34,6 +34,8 @@ type UseImagePickerResult = {
     removeImage: (id: string) => void;
     clearImages: () => void;
     addImages: (images: AttachmentPreview[]) => void;
+    /** Only for reclaiming a failed send alongside newer draft attachments. */
+    restoreImages: (images: AttachmentPreview[]) => void;
 };
 
 function withJpegExtension(fileName: string | null | undefined): string {
@@ -99,6 +101,16 @@ export async function normalizePickedAssetForUpload(asset: ImagePicker.ImagePick
  * unloads, so a reload still starts empty.
  */
 const attachmentDrafts = new Map<string, AttachmentPreview[]>();
+
+// Restoring a failed send must not discard files picked while it was in flight.
+// Apply the per-message limit when sending, not while recovering a draft.
+function mergeRecovered(images: AttachmentPreview[], current: AttachmentPreview[]) {
+    return [...images.filter(image => !current.some(item => item.id === image.id)), ...current];
+}
+
+export function restoreAttachmentDraft(key: string, images: AttachmentPreview[]) {
+    attachmentDrafts.set(key, mergeRecovered(images, attachmentDrafts.get(key) ?? []));
+}
 
 /** How many picked files are waiting unsent in session composers; a reload loses them. */
 export function countAttachmentDrafts(): number {
@@ -198,6 +210,21 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
         return true;
     }, []);
 
+    const addImages = useCallback((images: AttachmentPreview[]) => {
+        setSelectedImages(prev => {
+            if (prev.length >= MAX_IMAGES_PER_MESSAGE) return prev;
+            const ids = new Set(prev.map(item => item.id));
+            const next = [...prev];
+            for (const image of images) {
+                if (ids.has(image.id)) continue;
+                ids.add(image.id);
+                next.push(image);
+                if (next.length === MAX_IMAGES_PER_MESSAGE) break;
+            }
+            return next;
+        });
+    }, []);
+
     const pickImages = useCallback(async () => {
         const hasPermission = await requestPermission();
         if (!hasPermission) return;
@@ -289,14 +316,12 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
             });
         }
 
-        if (previews.length > 0) {
-            setSelectedImages(prev => [...prev, ...previews].slice(0, MAX_IMAGES_PER_MESSAGE));
-        }
+        if (previews.length > 0) addImages(previews);
         if (unreadableCount > 0) {
             const copy = getAttachmentUploadCopy();
             Modal.alert(copy.unreadableTitle, copy.unreadableMessage(unreadableCount), [{ text: t('common.ok') }]);
         }
-    }, [requestPermission]);
+    }, [addImages, requestPermission]);
 
     /**
      * Any file, not just images. Files are uploaded through the same encrypted
@@ -380,12 +405,12 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
                 ...(webBlob ? { webBlob } : {}),
             });
         }
-        if (previews.length > 0) setSelectedImages(prev => [...prev, ...previews].slice(0, MAX_IMAGES_PER_MESSAGE));
+        if (previews.length > 0) addImages(previews);
         if (unreadableCount > 0) {
             const copy = getAttachmentUploadCopy();
             Modal.alert(copy.unreadableTitle, copy.unreadableMessage(unreadableCount), [{ text: t('common.ok') }]);
         }
-    }, []);
+    }, [addImages]);
 
     const removeImage = useCallback((id: string) => {
         setSelectedImages((prev) => {
@@ -403,13 +428,9 @@ export function useImagePicker(draftKey?: string): UseImagePickerResult {
         setSelectedImages([]);
     }, []);
 
-    const addImages = useCallback((images: AttachmentPreview[]) => {
-        setSelectedImages(prev => {
-            const remaining = MAX_IMAGES_PER_MESSAGE - prev.length;
-            if (remaining <= 0) return prev;
-            return [...prev, ...images.slice(0, remaining)];
-        });
+    const restoreImages = useCallback((images: AttachmentPreview[]) => {
+        setSelectedImages(prev => mergeRecovered(images, prev));
     }, []);
 
-    return { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages };
+    return { selectedImages, pickImages, pickFiles, removeImage, clearImages, addImages, restoreImages };
 }

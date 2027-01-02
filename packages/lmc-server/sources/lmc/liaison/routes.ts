@@ -726,14 +726,22 @@ export function registerLiaisonAndExecutiveRoutes(
             return { published: true, digest };
         });
 
-        scope.delete<{ Params: { sessionId: string } }>('/v1/lmc/liaison/directory/:sessionId', async (req) => {
+        scope.delete<{ Params: { sessionId: string } }>('/v1/lmc/liaison/directory/:sessionId', {
+            // Older agents sent JSON headers with no body. Fastify rejects empty
+            // JSON before reaching authentication or the idempotent delete.
+            onRequest: async req => {
+                if (!req.headers['transfer-encoding'] && (!req.headers['content-length'] || req.headers['content-length'] === '0')) {
+                    delete req.headers['content-type'];
+                }
+            },
+        }, async (req) => {
             const actor = await requireActor(req);
             const sessionId = parseInput(SAFE_ID, req.params.sessionId);
             if (actor.scopedSessionId && sessionId !== actor.scopedSessionId) {
                 throw new AccessError(403, 'forbidden', '会话凭证只能撤销自身工作摘要');
             }
             const removed = store.deleteDigest(sessionId, actor.id, now());
-            return { removed };
+            return { revoked: removed, removed }; // Preserve the legacy response field.
         });
 
         // 4. Create colleague liaison request (`readonly_query` vs `coordinate`)

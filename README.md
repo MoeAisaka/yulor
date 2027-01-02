@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.248` · `Agent 1.2.385`** — DingTalk group cards and receipts hide more directory paths. All active specialist runs are kept even when the list exceeds 300 entries.
+> **`v2.10.249` · `Agent 1.2.386`** — Failed sends keep drafts and attachments. Finished workers no longer appear active. DingTalk group receipts hide internal notes and email addresses.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

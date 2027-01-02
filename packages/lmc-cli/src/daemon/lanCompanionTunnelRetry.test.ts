@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -43,6 +45,9 @@ vi.mock('node:child_process', async (importOriginal) => {
 import {
     closeCompanionSshTunnel,
     checkLanCompanionStatus,
+    invokeLanCompanionAction,
+    uninstallLanCompanionViaSsh,
+    installLanCompanionViaSsh,
 } from './lanCompanion';
 import {
     ensureSharedAccountSsh,
@@ -95,6 +100,7 @@ describe('LAN SSH & Companion transient handshake retry and stale tunnel recover
             const k = openTunnelKeys.pop()!;
             closeCompanionSshTunnel(k.sshDir, k.alias);
         }
+        vi.restoreAllMocks();
         while (httpServers.length > 0) {
             const s = httpServers.pop()!;
             await new Promise<void>((resolve) => s.close(() => resolve()));
@@ -273,6 +279,71 @@ describe('LAN SSH & Companion transient handshake retry and stale tunnel recover
         expect(emptyStderrRes.detail).toBeUndefined();
     });
 
+    it.each(['install', 'uninstall'])('pins both SSH and SCP to the initial DNS answer for %s', async operation => {
+        const accountId = 'acct-pin';
+        const { lmcHomeDir, hostHomeDir, info } = setupAccount(accountId);
+        const opts = { accountId, accountUsername: 'tester', lmcHomeDir, hostHomeDir, alias: 'test-pc' };
+        writeSharedLanDevices(info.devicesPath, [{
+            alias: opts.alias, host: 'pc.example.test', port: 2222, username: 'test', os: 'linux',
+            verifiedAt: new Date().toISOString(), lastTestStatus: 'ok',
+        }]);
+        const lookup = vi.spyOn(dns as { lookup(host: string, options: { all: true }): Promise<LookupAddress[]> }, 'lookup')
+            .mockResolvedValueOnce([{ address: '192.0.2.20', family: 4 }])
+            .mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+        childProcessMock.execFile.mockImplementation((_bin, _args, _opts, cb) => {
+            // Stop before the install health check.
+            cb(operation === 'install' && childProcessMock.execFile.mock.calls.length >= 3 ? new Error('fixture') : null, '', '');
+        });
+        const run = operation === 'install' ? installLanCompanionViaSsh : uninstallLanCompanionViaSsh;
+        await run(opts);
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(childProcessMock.execFile.mock.calls.some(([bin]) => bin.includes('scp'))).toBe(true);
+        expect(childProcessMock.execFile.mock.calls.some(([bin]) => bin.includes('ssh'))).toBe(true);
+        for (const [, args] of childProcessMock.execFile.mock.calls) {
+            expect(args).toEqual(expect.arrayContaining(['HostName=192.0.2.20', 'HostKeyAlias=[pc.example.test]:2222']));
+        }
+        childProcessMock.execFile.mockClear();
+        expect((await run(opts)).ok).toBe(false);
+        expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    });
+
+    it('never opens a tunnel for a loopback device, including in test mode', async () => {
+        const accountId = 'acct-loopback';
+        const { lmcHomeDir, info } = setupAccount(accountId);
+        writeSharedLanDevices(info.devicesPath, [{
+            alias: 'pc', host: '127.0.0.1', port: 22, username: 'test', os: 'linux',
+            companion: { installed: true, version: '1.10.0', port: 39197, authToken: 'a'.repeat(64),
+                transport: 'ssh_tunnel', installedAt: new Date().toISOString() },
+        }]);
+        const result = await invokeLanCompanionAction({ userSshDir: info.sshDir, accountId, lmcHomeDir, alias: 'pc', action: 'health' });
+        expect(result.ok).toBe(false);
+        expect(childProcessMock.spawn).not.toHaveBeenCalled();
+        expect(childProcessMock.execFile).not.toHaveBeenCalled();
+    });
+
+    it('pins recovery tunnels and the auto-restart command to the same validated address', async () => {
+        const accountId = 'acct-restart';
+        const { lmcHomeDir, info } = setupAccount(accountId);
+        writeSharedLanDevices(info.devicesPath, [{
+            alias: 'pc', host: 'pc.example.test', port: 22, username: 'test', os: 'linux',
+            companion: { installed: true, version: '1.10.0', port: 39197, authToken: 'a'.repeat(64),
+                transport: 'ssh_tunnel', installedAt: new Date().toISOString() },
+        }]);
+        const lookup = vi.spyOn(dns as { lookup(host: string, options: { all: true }): Promise<LookupAddress[]> }, 'lookup')
+            .mockResolvedValueOnce([{ address: '192.0.2.26', family: 4 }])
+            .mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+        childProcessMock.spawn.mockImplementation(() => { throw new Error('offline fixture'); });
+        childProcessMock.execFile.mockImplementation((_bin, _args, _opts, cb) => cb(null, '', ''));
+        const result = await invokeLanCompanionAction({ userSshDir: info.sshDir, accountId, lmcHomeDir, alias: 'pc', action: 'health' });
+        expect(result.ok).toBe(false);
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(childProcessMock.spawn).toHaveBeenCalledTimes(2);
+        expect(childProcessMock.execFile).toHaveBeenCalledOnce();
+        for (const [, args] of [...childProcessMock.spawn.mock.calls, ...childProcessMock.execFile.mock.calls]) {
+            expect(args).toEqual(expect.arrayContaining(['HostName=192.0.2.26', 'HostKeyAlias=pc.example.test']));
+        }
+    });
+
     it('retries transient Connection closed during SSH tunnel startup and heals stale cached tunnels in checkLanCompanionStatus', async () => {
         const { lmcHomeDir, hostHomeDir, info } = setupAccount('acct-tunnel-heal');
         const authToken = 'a'.repeat(64);
@@ -349,6 +420,7 @@ describe('LAN SSH & Companion transient handshake retry and stale tunnel recover
             alias: 'my-pc',
         });
         expect(spawnCalls).toBe(2);
+        expect(childProcessMock.spawn.mock.calls[0][1]).toContain('HostName=192.168.0.12');
         expect(firstStatus.ok).toBe(true);
         expect(firstStatus.online).toBe(true);
         expect(firstStatus.device?.companion?.version).toBe('1.10.0');

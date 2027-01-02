@@ -154,7 +154,8 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
         if (!formatted) return;
         setSendingComments(true);
         try {
-            await sync.sendMessage(sessionId, formatted);
+            const outcome = await sync.sendMessage(sessionId, formatted);
+            if (outcome === 'rejected' || outcome === 'cancelled') return;
             setComments([]);
             showToast(t('lmc.workspace.diffSentDirectToast'), 'info');
             onAfterSendComments?.();

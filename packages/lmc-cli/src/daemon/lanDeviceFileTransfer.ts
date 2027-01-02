@@ -25,6 +25,8 @@ export interface MachineBrowseQuickDir {
 import {
     ensureSharedAccountSsh,
     resolveSystemOpenSshBinary,
+    pinnedSshHostArgs,
+    validateLanSshTarget,
     type SharedAccountSshInfo,
     type SharedLanDeviceEntry,
 } from './sharedUserEnv';
@@ -145,7 +147,20 @@ function parseMarkedJson(stdout: string): Record<string, unknown> | null {
     return null;
 }
 
+async function runDeviceSshCommand(
+    account: { accountId: string; lmcHomeDir: string },
+    device: SharedLanDeviceEntry,
+    command: Omit<Parameters<typeof runSshCommand>[0], 'target' | 'alias'>,
+) {
+    const check = await validateLanSshTarget({ ...device, accountId: account.accountId, lmcHomeDir: account.lmcHomeDir });
+    if (!check.ok || !check.resolvedIp) {
+        return { code: 255, stdout: '', stderr: check.ok ? 'Missing verified SSH address' : check.error, timedOut: false };
+    }
+    return runSshCommand({ ...command, alias: check.alias, target: { host: check.host, port: check.port, resolvedIp: check.resolvedIp } });
+}
+
 export function runSshCommand(opts: {
+    target: { host: string; port: number; resolvedIp: string };
     configPath: string;
     alias: string;
     remoteCommand: string;
@@ -158,6 +173,7 @@ export function runSshCommand(opts: {
             '-T',
             '-F',
             opts.configPath,
+            ...pinnedSshHostArgs(opts.target, opts.target.resolvedIp),
             '-o',
             'BatchMode=yes',
             '-o',
@@ -708,9 +724,8 @@ export async function browseBoundLanDeviceDirectories(opts: {
         ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(buildWindowsBrowseScript({ targetPath: requestedPath || undefined, defaultDownloadDir: customDefault }))}`
         : buildPosixBrowseCommand({ targetPath: requestedPath || undefined, defaultDownloadDir: customDefault });
 
-    const sshRes = await runSshCommand({
+    const sshRes = await runDeviceSshCommand(opts, device, {
         configPath: sshInfo.configPath,
-        alias: device.alias,
         remoteCommand,
         timeoutMs: 15_000,
     });
@@ -934,9 +949,8 @@ export async function saveFileToBoundLanDevice(opts: {
         ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(buildWindowsSaveScript({ safeName, targetDir: rawTargetDir, defaultDownloadDir: rawDefaultDir }))}`
         : buildPosixSaveCommand({ safeName, targetDir: rawTargetDir, defaultDownloadDir: rawDefaultDir });
 
-    const sshRes = await runSshCommand({
+    const sshRes = await runDeviceSshCommand(opts, device, {
         configPath: sshInfo.configPath,
-        alias: device.alias,
         remoteCommand,
         stdinText: contentBase64,
         timeoutMs: 120_000,
@@ -978,9 +992,8 @@ export async function saveFileToBoundLanDevice(opts: {
         } else if (device.os === 'macos') {
             const escaped = `'${finalPath.replace(/'/g, `'\\''`)}'`;
             const openCmd = mode === 'reveal' ? `open -R ${escaped}` : `open ${escaped}`;
-            const openRes = await runSshCommand({
+            const openRes = await runDeviceSshCommand(opts, device, {
                 configPath: sshInfo.configPath,
-                alias: device.alias,
                 remoteCommand: openCmd,
                 timeoutMs: 10_000,
             });
@@ -1268,9 +1281,8 @@ export async function scanBoundLanDeviceWorkspaceSkills(opts: {
         ? `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodePowerShellCommand(buildWindowsSkillScanScript({ workspacePath: rawPath, maxSkills }))}`
         : buildPosixSkillScanCommand({ workspacePath: rawPath, maxSkills });
 
-    const sshRes = await runSshCommand({
+    const sshRes = await runDeviceSshCommand(opts, device, {
         configPath: sshInfo.configPath,
-        alias: device.alias,
         remoteCommand,
         timeoutMs: 20_000,
     });

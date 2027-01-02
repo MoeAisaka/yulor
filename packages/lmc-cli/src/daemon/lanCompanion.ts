@@ -20,6 +20,7 @@ import {
     sanitizeLanDeviceForClient,
     sanitizeLanDevicesForClient,
     updateSharedLanDeviceCompanionMeta,
+    pinnedSshHostArgs,
     validateLanSshTarget,
     type LanCompanionAuditEntry,
     type LanCompanionSecurityPolicy,
@@ -9577,9 +9578,10 @@ function buildPosixUninstallSh(targetOs: 'macos' | 'linux', opts?: { removeFileN
     ].join('\n');
 }
 
-function buildIsolatedOpenSshBaseArgs(sshInfo: { privateKeyPath: string; knownHostsPath: string }, dev: SharedLanDeviceEntry): string[] {
+function buildIsolatedOpenSshBaseArgs(sshInfo: { privateKeyPath: string; knownHostsPath: string }, dev: SharedLanDeviceEntry, resolvedIp: string): string[] {
     return [
         '-F', os.devNull,
+        ...pinnedSshHostArgs(dev, resolvedIp),
         '-i', sshInfo.privateKeyPath,
         '-o', 'IdentitiesOnly=yes',
         '-o', 'IdentityAgent=none',
@@ -9703,6 +9705,7 @@ export function buildPosixAutoStartCompanionSh(targetOs: 'macos' | 'linux'): str
 }
 
 async function tryAutoRestartCompanionViaSsh(opts: {
+    resolvedHostIp: string;
     userSshDir: string;
     device: SharedLanDeviceEntry;
     platform?: NodeJS.Platform;
@@ -9723,7 +9726,7 @@ async function tryAutoRestartCompanionViaSsh(opts: {
             const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
             const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
             const knownHostsPath = join(opts.userSshDir, 'known_hosts');
-            const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device);
+            const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device, opts.resolvedHostIp);
             const remoteTarget = `${opts.device.username}@${opts.device.host}`;
             const remoteCmd = opts.device.os === 'windows'
                 ? buildWindowsEncodedPsCommand(buildWindowsAutoStartCompanionPs1())
@@ -9962,14 +9965,14 @@ async function ensureCompanionSshTunnel(opts: {
     userSshDir: string;
     device: SharedLanDeviceEntry;
     remoteCompanionPort: number;
-    resolvedHostIp?: string;
+    resolvedHostIp: string;
     keyFingerprint?: string;
     deadlineMs?: number;
     platform?: NodeJS.Platform;
 }): Promise<{ ok: true; localPort: number; tunnel: ActiveCompanionTunnel; reused: boolean; keyFingerprint: string } | { ok: false; error: string }> {
     registerTunnelExitHook();
     const keyFingerprint = resolveUserSshKeyFingerprint(opts.userSshDir, opts.keyFingerprint);
-    const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host, opts.device.port, opts.remoteCompanionPort, keyFingerprint);
+    const key = companionTunnelKey(opts.userSshDir, opts.device.alias, opts.device.host + '/' + opts.resolvedHostIp, opts.device.port, opts.remoteCompanionPort, keyFingerprint);
     const existing = activeCompanionTunnels.get(key);
     if (existing && !existing.closed && !existing.pendingClose && existing.child.exitCode === null && !existing.child.killed) {
         const probeBudget = opts.deadlineMs ? Math.max(50, Math.min(250, opts.deadlineMs - Date.now())) : 250;
@@ -10018,15 +10021,8 @@ async function ensureCompanionSshTunnel(opts: {
         const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
         const privateKeyPath = join(opts.userSshDir, 'id_ed25519');
         const knownHostsPath = join(opts.userSshDir, 'known_hosts');
-        const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device);
-        const dialHost = opts.resolvedHostIp?.trim() || opts.device.host;
-        const remoteTarget = `${opts.device.username}@${dialHost}`;
-        const hostKeyAlias = opts.device.port !== 22
-            ? `[${opts.device.host}]:${opts.device.port}`
-            : opts.device.host;
-        const hostKeyAliasArgs = opts.resolvedHostIp && opts.resolvedHostIp.trim() && opts.resolvedHostIp.trim() !== opts.device.host
-            ? ['-o', `HostKeyAlias=${hostKeyAlias}`]
-            : [];
+        const baseArgs = buildIsolatedOpenSshBaseArgs({ privateKeyPath, knownHostsPath }, opts.device, opts.resolvedHostIp);
+        const remoteTarget = opts.device.username + '@' + opts.device.host;
 
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const remainingForAttempt = overallDeadline - Date.now();
@@ -10040,7 +10036,6 @@ async function ensureCompanionSshTunnel(opts: {
             const localPort = await getLocalFreePort();
             const args = [
                 ...boundedBaseArgs,
-                ...hostKeyAliasArgs,
                 '-N',
                 '-T',
                 '-o', 'ExitOnForwardFailure=yes',
@@ -10151,16 +10146,25 @@ async function resolveCompanionBaseUrl(opts: {
     companionPort: number;
     transport?: 'ssh_tunnel' | 'direct';
     resolvedHostIp?: string;
+    accountId?: string;
+    lmcHomeDir?: string;
     keyFingerprint?: string;
     deadlineMs?: number;
     platform?: NodeJS.Platform;
 }): Promise<{ ok: true; baseUrl: string; viaTunnel: boolean; tunnel?: ActiveCompanionTunnel; reused?: boolean; keyFingerprint?: string } | { ok: false; error: string }> {
+    let resolvedHostIp = opts.resolvedHostIp;
+    if (!resolvedHostIp) {
+        const check = await validateLanSshTarget({ ...opts.device, accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir });
+        if (!check.ok) return check;
+        if (!check.resolvedIp) return { ok: false, error: 'Missing verified SSH address' };
+        resolvedHostIp = check.resolvedIp;
+    }
     if (opts.transport === 'ssh_tunnel') {
         const tunnel = await ensureCompanionSshTunnel({
             userSshDir: opts.userSshDir,
             device: opts.device,
             remoteCompanionPort: opts.companionPort,
-            resolvedHostIp: opts.resolvedHostIp,
+            resolvedHostIp,
             keyFingerprint: opts.keyFingerprint,
             deadlineMs: opts.deadlineMs,
             platform: opts.platform,
@@ -10168,7 +10172,7 @@ async function resolveCompanionBaseUrl(opts: {
         if (!tunnel.ok) return tunnel;
         return { ok: true, baseUrl: `http://127.0.0.1:${tunnel.localPort}`, viaTunnel: true, tunnel: tunnel.tunnel, reused: tunnel.reused, keyFingerprint: tunnel.keyFingerprint };
     }
-    const targetHost = opts.resolvedHostIp?.trim() || opts.device.host;
+    const targetHost = resolvedHostIp;
     const hostLiteral = targetHost.includes(':') ? `[${targetHost}]` : targetHost;
     return { ok: true, baseUrl: `http://${hostLiteral}:${opts.companionPort}`, viaTunnel: false, reused: false };
 }
@@ -10253,12 +10257,12 @@ export async function installLanCompanionViaSsh(opts: {
         lmcHomeDir: opts.lmcHomeDir,
         accountId: opts.accountId,
     });
-    if (!hostCheck.ok) {
+    if (!hostCheck.ok || !hostCheck.resolvedIp) {
         return {
             ok: false,
             alias: device.alias,
             devices: sanitizeLanDevicesForClient(sshInfo.devices),
-            error: hostCheck.error,
+            error: hostCheck.ok ? 'Missing verified SSH address' : hostCheck.error,
             latencyMs: Date.now() - startedAt,
         };
     }
@@ -10280,7 +10284,7 @@ export async function installLanCompanionViaSsh(opts: {
 
     const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
     const scpBin = resolveSystemOpenSshBinary('scp', opts.platform);
-    const baseArgs = buildIsolatedOpenSshBaseArgs(sshInfo, device);
+    const baseArgs = buildIsolatedOpenSshBaseArgs(sshInfo, device, hostCheck.resolvedIp);
     const remoteTarget = `${device.username}@${device.host}`;
     const env = cleanSshExecEnv();
     const targetOs: SharedLanDeviceOs = device.os;
@@ -10502,6 +10506,7 @@ export async function installLanCompanionViaSsh(opts: {
     let endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
+        resolvedHostIp: hostCheck.resolvedIp,
         companionPort,
         transport: 'ssh_tunnel',
         platform: opts.platform,
@@ -10529,6 +10534,7 @@ export async function installLanCompanionViaSsh(opts: {
             endpoint = await resolveCompanionBaseUrl({
                 userSshDir: sshInfo.sshDir,
                 device,
+                resolvedHostIp: hostCheck.resolvedIp,
                 companionPort,
                 transport: 'ssh_tunnel',
                 platform: opts.platform,
@@ -10695,6 +10701,7 @@ export async function checkLanCompanionStatus(opts: {
     const endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
+        accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir,
         companionPort: device.companion.port,
         transport: device.companion.transport,
         keyFingerprint: sshInfo.fingerprint,
@@ -10715,6 +10722,7 @@ export async function checkLanCompanionStatus(opts: {
             const freshEndpoint = await resolveCompanionBaseUrl({
                 userSshDir: sshInfo.sshDir,
                 device,
+                accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir,
                 companionPort: device.companion.port,
                 transport: device.companion.transport,
                 keyFingerprint: sshInfo.fingerprint,
@@ -10842,6 +10850,7 @@ export async function updateLanCompanionPolicyViaSsh(opts: {
     const endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
+        accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir,
         companionPort: device.companion.port,
         transport: device.companion.transport,
         platform: opts.platform,
@@ -10997,6 +11006,7 @@ export async function fetchLanCompanionAuditViaSsh(opts: {
     const endpoint = await resolveCompanionBaseUrl({
         userSshDir: sshInfo.sshDir,
         device,
+        accountId: opts.accountId, lmcHomeDir: opts.lmcHomeDir,
         companionPort: device.companion.port,
         transport: device.companion.transport,
         platform: opts.platform,
@@ -11081,9 +11091,13 @@ export async function uninstallLanCompanionViaSsh(opts: {
         };
     }
 
+    const hostCheck = await validateLanSshTarget({ ...device, lmcHomeDir: opts.lmcHomeDir, accountId: opts.accountId });
+    if (!hostCheck.ok || !hostCheck.resolvedIp) {
+        return { ok: false, alias: device.alias, removed: false, devices: sanitizeLanDevicesForClient(sshInfo.devices), error: hostCheck.ok ? 'Missing verified SSH address' : hostCheck.error };
+    }
     const sshBin = resolveSystemOpenSshBinary('ssh', opts.platform);
     const scpBin = resolveSystemOpenSshBinary('scp', opts.platform);
-    const baseArgs = buildIsolatedOpenSshBaseArgs(sshInfo, device);
+    const baseArgs = buildIsolatedOpenSshBaseArgs(sshInfo, device, hostCheck.resolvedIp);
     const remoteTarget = `${device.username}@${device.host}`;
     const env = cleanSshExecEnv();
     const stagingDir = mkdtempSync(join(os.tmpdir(), 'yulor-companion-uninst-'));
@@ -11371,27 +11385,14 @@ export async function invokeLanCompanionAction(opts: {
             error: `Yulor Companion is not installed on "${dev.alias}". Call manage_lan_ssh(action="install_companion", alias="${dev.alias}") first.`,
         };
     }
-    const isTestLoopback = Boolean(process.env.VITEST) && (dev.host === '127.0.0.1' || dev.host === '::1');
-    let validatedResolvedIp: string | undefined;
-    if (!isTestLoopback) {
-        const effectiveAccountId = opts.accountId?.trim() || process.env.LMC_SHARED_ACCOUNT_ID?.trim() || undefined;
-        const targetCheck = await validateLanSshTarget({
-            alias: dev.alias,
-            host: dev.host,
-            port: dev.port,
-            username: dev.username,
-            os: dev.os,
-            lmcHomeDir: opts.lmcHomeDir ?? (process.env.VITEST ? undefined : configuration.lmcHomeDir),
-            accountId: effectiveAccountId,
-        });
-        if (!targetCheck.ok) {
-            return {
-                ok: false,
-                error: targetCheck.error,
-            };
-        }
-        validatedResolvedIp = targetCheck.resolvedIp;
-    }
+    const targetCheck = await validateLanSshTarget({
+        ...dev,
+        lmcHomeDir: opts.lmcHomeDir ?? configuration.lmcHomeDir,
+        accountId: opts.accountId?.trim() || process.env.LMC_SHARED_ACCOUNT_ID?.trim() || undefined,
+    });
+    if (!targetCheck.ok) return targetCheck;
+    const validatedResolvedIp = targetCheck.resolvedIp;
+    if (!validatedResolvedIp) return { ok: false, error: 'Missing verified SSH address' };
 
     const validatedBatch = opts.action === 'batch' ? validateCompanionBatchParams(opts.params) : null;
     if (validatedBatch && !validatedBatch.ok) {
@@ -11705,6 +11706,7 @@ export async function invokeLanCompanionAction(opts: {
         }
         // SSH may still be reachable while the remote Companion daemon stopped (reboot/sleep/crash).
         const autoHeal = await tryAutoRestartCompanionViaSsh({
+            resolvedHostIp: validatedResolvedIp,
             userSshDir: opts.userSshDir,
             device: dev,
         });

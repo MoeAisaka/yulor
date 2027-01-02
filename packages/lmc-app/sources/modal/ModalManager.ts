@@ -141,6 +141,10 @@ class ModalManagerClass implements IModal {
     }
 
     hideAll(): void {
+        for (const resolve of this.confirmResolvers.values()) resolve(false);
+        for (const resolve of this.promptResolvers.values()) resolve(null);
+        this.confirmResolvers.clear();
+        this.promptResolvers.clear();
         if (!this.hideAllModalsFn) {
             console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
             return;

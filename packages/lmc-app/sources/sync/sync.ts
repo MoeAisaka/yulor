@@ -131,7 +131,10 @@ type V3PostSessionMessagesResponse = {
     }>;
 };
 
+export type SendOutcome = 'sent' | 'queued' | 'rejected' | 'cancelled';
+
 type OutboxMessage = {
+    settle?: (result: SendOutcome) => void;
     localId: string;
     content: string;
     draftText?: string;
@@ -154,7 +157,7 @@ type SendMessageOptions = {
     source?: MessageSentSource;
     /** Optional image attachments to send before the text message. */
     attachments?: AttachmentPreview[];
-    /** Wait until the outbox reaches the server before resolving. */
+    /** Wait for delivery and return typed rejections. Legacy shared sends throw on refusal. */
     awaitDelivery?: boolean;
     /**
      * What the engine should do if it is busy: wait ('queue'), add to the
@@ -745,6 +748,7 @@ class Sync {
             if (pending.length === 0) {
                 continue;
             }
+            for (const message of pending) message.settle?.('cancelled');
             pending.length = 0;
             this.pendingOutbox.delete(sessionId);
             sessionIds.push(sessionId);
@@ -916,7 +920,11 @@ class Sync {
         return { uploaded, failed, failedNonImage, reason };
     }
 
-    async sendMessage(sessionId: string, text: string, options?: SendMessageOptions) {
+    async sendMessage(sessionId: string, text: string, options?: SendMessageOptions): Promise<SendOutcome> {
+        const reject = (): SendOutcome => {
+            options?.onRejected?.();
+            return 'rejected';
+        };
         maybeRequestNotificationPermissionOnUserGesture(
             storage.getState().settings.sessionCompletionNotifications !== false,
         );
@@ -940,7 +948,17 @@ class Sync {
             session = storage.getState().sessions[sessionId];
         }
         if (session?.shared) {
-            if (!encryption || !session.accessActions?.includes('send')) throw new Error(t('lmc.sharing.sharedSendForbidden'));
+            // Legacy callers clear drafts on resolution and display thrown errors.
+            // Delivery-aware callers handle the typed outcome and need the alert here.
+            const rejectShared = (message?: string): SendOutcome => {
+                const outcome = reject();
+                if (!options?.awaitDelivery) throw new Error(message || t('lmc.sharing.sharedMessageFailed'));
+                if (message) Modal.alert(t('common.error'), message);
+                return outcome;
+            };
+            if (!encryption || !session.accessActions?.includes('send')) {
+                return rejectShared(t('lmc.sharing.sharedSendForbidden'));
+            }
             let uploadedAttachments: Array<{
                 ref: string;
                 parts?: string[];
@@ -964,7 +982,7 @@ class Sync {
                         [{ text: t('common.ok'), style: 'cancel' }],
                     );
                 }
-                if (uploaded.length === 0 && !text.trim()) return;
+                if (uploaded.length === 0 && !text.trim()) return rejectShared();
                 if (uploaded.length > 0) {
                     uploadedAttachments = uploaded.map((att) => ({
                         ref: att.ref,
@@ -1004,8 +1022,11 @@ class Sync {
                         ...(typeof resolved.fastMode === 'boolean' ? { fastMode: resolved.fastMode } : {}),
                         intent: intent === 'steer' ? 'steer' : 'queue',
                     };
-                } catch {
-                    // Fall back cleanly to session defaults if mode resolution fails.
+                } catch (error) {
+                    if (error instanceof UnsupportedPermissionModeError || error instanceof UnsupportedCodexEffortError) {
+                        return rejectShared(error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : getV21036Copy().errors.permissionModeUnsupported(error.mode));
+                    }
+                    throw error;
                 }
             }
             const payload = {
@@ -1018,18 +1039,20 @@ class Sync {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
                 body: JSON.stringify({ requestId: options?.sharedRequestId ?? options?.clientMessageId ?? randomUUID(), content: await encryption.encryptRaw(payload) }),
             });
-            if (!response.ok) { const body = await response.json(); throw new Error(translateLmcServerMessage(body.error, body.code) || t('lmc.sharing.sharedMessageFailed')); }
+            if (!response.ok) {
+                const body = await response.json().catch(() => ({}));
+                return rejectShared(translateLmcServerMessage(body?.error, body?.code) || t('lmc.sharing.sharedMessageFailed'));
+            }
             this.messagesSync.get(sessionId)?.invalidate();
-            return;
+            return 'sent';
         }
         if (!encryption || !session) {
             console.error(`Session ${sessionId} not found after sync`, {
                 hasEncryption: !!encryption,
                 hasSession: !!session,
             });
-            options?.onRejected?.();
             Modal.alert(t('common.error'), getV21036Copy().errors.sessionNotSynced);
-            return;
+            return reject();
         }
 
         let modeMeta: ReturnType<typeof resolveMessageModeMeta>;
@@ -1048,8 +1071,7 @@ class Sync {
                 // Refuse loudly instead of substituting a mode: swapping in a
                 // default would silently change what the agent may do.
                 Modal.alert(t('common.error'), error instanceof UnsupportedCodexEffortError ? error.localizedMessage(t) : getV21036Copy().errors.permissionModeUnsupported(error.mode));
-                options?.onRejected?.();
-                return;
+                return reject();
             }
             throw error;
         }
@@ -1085,11 +1107,15 @@ class Sync {
                 [{ text: t('common.ok'), style: 'cancel' }],
             );
             if (!attachmentPlan.shouldSendText || (!text.trim() && (effectiveAttachments?.length ?? 0) === 0)) {
-                return;
+                return reject();
             }
         }
 
         // Upload attachments and queue file events before the text message.
+        // Publish files and text to the outbox atomically: a concurrent flush
+        // must not reject an attachment-only batch before its text ACK arrives.
+        const files: OutboxMessage[] = [];
+        const previews: NormalizedMessage[] = [];
         if (effectiveAttachments && effectiveAttachments.length > 0) {
             const progress = beginAttachmentUpload(sessionId, effectiveAttachments);
             const { uploaded, failed, failedNonImage, reason } = await this.uploadAttachmentsForSession(sessionId, effectiveAttachments, progress)
@@ -1107,15 +1133,9 @@ class Sync {
             }
             // Nothing was uploaded and there are no words: an empty message
             // would only confuse the Agent. The draft is still there to retry.
-            if (uploaded.length === 0 && !text.trim()) return;
+            if (uploaded.length === 0 && !text.trim()) return reject();
 
             if (uploaded.length > 0) {
-                let pending = this.pendingOutbox.get(sessionId);
-                if (!pending) {
-                    pending = [];
-                    this.pendingOutbox.set(sessionId, pending);
-                }
-
                 for (const att of uploaded) {
                     const fileRecord: RawRecord = {
                         role: 'session',
@@ -1155,9 +1175,9 @@ class Sync {
                     const fileLocalId = randomUUID();
                     const fileNormalized = normalizeRawMessage(fileLocalId, fileLocalId, Date.now(), fileRecord);
                     if (fileNormalized) {
-                        this.enqueueMessages(sessionId, [fileNormalized]);
+                        previews.push(fileNormalized);
                     }
-                    pending.push({ localId: fileLocalId, content: encryptedFileRecord });
+                    files.push({ localId: fileLocalId, content: encryptedFileRecord });
                 }
             }
         }
@@ -1230,16 +1250,21 @@ class Sync {
         const createdAt = Date.now();
         const normalizedMessage = normalizeRawMessage(localId, localId, createdAt, content);
         if (normalizedMessage) {
-            this.enqueueMessages(sessionId, [normalizedMessage]);
+            previews.push(normalizedMessage);
         }
+        if (previews.length) this.enqueueMessages(sessionId, previews);
 
         let pending = this.pendingOutbox.get(sessionId);
         if (!pending) {
             pending = [];
             this.pendingOutbox.set(sessionId, pending);
         }
-        pending.push({
-            localId,
+        // The sync loop can finish after dropping a rejected batch. Settle this
+        // message only from its own batch, never from another flush's completion.
+        let settle: OutboxMessage['settle'];
+        const delivery = awaitDelivery ? new Promise<SendOutcome>(resolve => { settle = resolve; }) : undefined;
+        pending.push(...files, {
+            localId, settle,
             content: encryptedRawRecord,
             ...(text.trim() ? { draftText: text } : {}),
             ...(options?.onRejected ? { onRejected: options.onRejected } : {}),
@@ -1250,12 +1275,9 @@ class Sync {
         // up on user action only — not on background agent output.
         storage.getState().markSessionMessageSent(sessionId);
 
-        if (awaitDelivery) {
-            await this.getSendSync(sessionId).invalidateAndAwait();
-        } else {
-            this.getSendSync(sessionId).invalidate();
-        }
+        this.getSendSync(sessionId).invalidate();
         this.maybeStartBackgroundSendWatchdog();
+        return delivery ?? 'queued';
     }
 
     /** Server sent us settings — merge any pending local changes on top, then apply as one update. */
@@ -1703,6 +1725,7 @@ class Sync {
         this.sendSync.delete(sessionId);
         this.sendAbortControllers.get(sessionId)?.abort();
         this.sendAbortControllers.delete(sessionId);
+        for (const message of this.pendingOutbox.get(sessionId) ?? []) message.settle?.('cancelled');
         this.pendingOutbox.delete(sessionId);
         this.lastOutboxAutoResumeAt.delete(sessionId);
         this.sessionLastSeq.delete(sessionId);
@@ -2784,6 +2807,7 @@ class Sync {
         const dropPermanentOutboxBatch = async (errMessage?: string, errCode?: string, refreshSessions?: boolean) => {
             pending.splice(0, batch.length);
             storage.getState().removeLocalMessages(sessionId, batch.map((m) => m.localId));
+            for (const message of batch) message.settle?.('rejected');
             const restored = batch.filter((message) => message.onRejected?.() === true);
             const recoveredDraft = collectRecoverableOutboxDraft(batch.filter((message) => !restored.includes(message)));
             if (recoveredDraft && !storage.getState().sessions[sessionId]?.draft?.trim()) {
@@ -2925,6 +2949,7 @@ class Sync {
             await this.getSessionMessageLock(sessionId).inLock(() =>
                 this.applyFetchedMessages(sessionId, encryption, acknowledged));
             pending.splice(0, batch.length);
+            for (const message of batch) message.settle?.('sent');
             // A POST receipt only covers this batch, not intervening messages.
             // Leave the history cursor to socket/GET sync so it cannot skip a gap.
         } catch (error) {
