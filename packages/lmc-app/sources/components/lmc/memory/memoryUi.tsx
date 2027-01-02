@@ -9,7 +9,8 @@ import { Switch } from '@/components/Switch';
 import { BusySlot } from '@/components/ui/BusySlot';
 import { touchTarget, uiFont, uiHeight, uiRadius, uiSpace, uiTones, type UiTone } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
-import { isMemoryAborted } from '@/sync/apiMemory';
+import { Modal } from '@/modal';
+import { isMemoryAborted, isMemoryAccessLost } from '@/sync/apiMemory';
 import { t } from '@/text';
 import { lmcSurfaceBorder } from '../elevation';
 import { lmcColors } from '../lmcColors';
@@ -253,32 +254,53 @@ export async function copyText(text: string): Promise<void> {
     }
 }
 
+/** Tells the page that the server has closed something, so it asks again what is open. */
+export const MemoryAccessContext = React.createContext<(error: unknown) => void>(() => {});
+
 /**
  * Runs one action at a time: the name of the one under way, and what went wrong with the last. An answer that
- * arrives after the page is gone is dropped.
+ * arrives after the page is gone, or after `cancel`, is dropped. `signal` is for work that may be broken off.
  */
 export function useAction() {
     const [busy, setBusy] = React.useState<string | null>(null);
     const [error, setError] = React.useState<unknown>(null);
-    const live = React.useRef(true);
-    const running = React.useRef(false);
-    React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-    const run = React.useCallback(async <T,>(name: string, work: () => Promise<T>, done?: (value: T) => void): Promise<void> => {
-        if (running.current) return;
-        running.current = true;
+    const onAccess = React.useContext(MemoryAccessContext);
+    const current = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => { current.current?.abort(); current.current = null; }, []);
+    const run = React.useCallback(async <T,>(name: string, work: (signal: AbortSignal) => Promise<T>, done?: (value: T) => void): Promise<void> => {
+        if (current.current) return;
+        const own = new AbortController();
+        current.current = own;
         setBusy(name);
         setError(null);
         try {
-            const value = await work();
-            if (live.current) done?.(value);
+            const value = await work(own.signal);
+            if (current.current === own) done?.(value);
         } catch (failure) {
-            if (live.current && !isMemoryAborted(failure)) setError(failure);
+            if (isMemoryAccessLost(failure)) onAccess(failure);
+            if (current.current === own && !isMemoryAborted(failure)) setError(failure);
         } finally {
-            running.current = false;
-            if (live.current) setBusy(null);
+            if (current.current === own) {
+                current.current = null;
+                setBusy(null);
+            }
         }
+    }, [onAccess]);
+    const cancel = React.useCallback(() => {
+        current.current?.abort();
+        current.current = null;
+        setBusy(null);
+        setError(null);
     }, []);
-    return { busy, error, run, clearError: React.useCallback(() => setError(null), []) };
+    return { busy, error, run, cancel, clearError: React.useCallback(() => setError(null), []) };
+}
+
+/** What would be lost: nothing, typed text, or text on its way to the server. */
+export type DraftState = 'clean' | 'dirty' | 'saving';
+/** Asks before typed text is thrown away, and never lets go of text that is still being saved. True when it is fine to go on. */
+export async function mayLeaveDraft(...states: DraftState[]): Promise<boolean> {
+    if (states.includes('saving')) { Modal.alert(t('lmc.memory.savingTitle'), t('lmc.memory.savingBody')); return false; }
+    return !states.includes('dirty') || Modal.confirm(t('lmc.memory.discardTitle'), t('lmc.memory.discardBody'), { cancelText: t('lmc.memory.keepEditing'), confirmText: t('lmc.memory.discard'), destructive: true });
 }
 
 export const ErrorNotice = React.memo(function ErrorNotice({ error, onRetry, testID }: { error: unknown; onRetry?: () => void; testID?: string }) {

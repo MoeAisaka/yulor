@@ -115,7 +115,7 @@ export const MemorySpaceChips = React.memo(function MemorySpaceChips({ spaces, s
                     </>}
                 />
             ))}
-            <MemoryButton compact icon="add" label={t('lmc.memory.newSubspace')} onPress={onCreateSubspace} />
+            <MemoryButton compact testID="memory-new-subspace" icon="add" label={t('lmc.memory.newSubspace')} onPress={onCreateSubspace} />
         </ScrollView>
     );
 });

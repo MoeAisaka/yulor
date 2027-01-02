@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { Platform, ScrollView, View } from 'react-native';
-import { uiSpace } from '@/components/ui/tokens';
+import { Ionicons } from '@expo/vector-icons';
+import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
+import { touchTarget, uiHeight, uiRadius, uiSpace } from '@/components/ui/tokens';
 import { addMemory, evolveMemory, updateMemory, type MemoryApiError, type MemoryItem, type MemoryRelation, type MemorySpace } from '@/sync/apiMemory';
 import { t } from '@/text';
-import { checkDraft, draftFields, draftOf, draftPatch, emptyDraft, spaceLabel, UNIT_TYPES, unitTypeLabel, type DraftProblem, type MemoryDraft } from './memoryModel';
+import { addLabel, checkDraft, draftFields, draftOf, draftPatch, emptyDraft, spaceLabel, UNIT_TYPES, unitTypeLabel, type DraftProblem, type MemoryDraft } from './memoryModel';
 import { PrivacyNotice } from './PrivacyNotice';
-import { Chip, ErrorNotice, Field, Input, MemoryButton, MText, Notice, useAction, useMemoryTheme } from './memoryUi';
+import { Chip, ErrorNotice, Field, Input, MemoryButton, MText, Notice, useAction, useMemoryTheme, type DraftState } from './memoryUi';
 
 export type EditorTarget =
     | { mode: 'create'; spaceId: string }
@@ -41,16 +43,17 @@ const ImportanceSlider = React.memo(function ImportanceSlider({ value, onChange 
 const problemText = (problem: DraftProblem) => t(`lmc.memory.problem_${problem}` as const);
 
 /** Writes a new memory, changes one, or follows one with a successor. */
-export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, onSaved, onCancel, onDirty }: {
+export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, onSaved, onCancel, onState }: {
     target: EditorTarget;
     spaces: readonly MemorySpace[];
     onSaved: (item: MemoryItem) => void;
     onCancel: () => void;
-    onDirty: (dirty: boolean) => void;
+    onState: (state: DraftState) => void;
 }) {
     const initial = React.useMemo<MemoryDraft>(() => (target.mode === 'create' ? emptyDraft()
         : target.mode === 'edit' ? draftOf(target.item)
         : { ...draftOf(target.item), eventStart: '', eventEnd: '' }), [target]);
+    const { theme, colors } = useMemoryTheme();
     const [draft, setDraft] = React.useState(initial);
     const [spaceId, setSpaceId] = React.useState(target.mode === 'create' ? target.spaceId : target.item.spaceId);
     const [relation, setRelation] = React.useState<MemoryRelation>('replaces');
@@ -59,12 +62,16 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
     const writable = spaces.filter((space) => space.writable);
     const space = spaces.find(({ id }) => id === spaceId);
     const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
-    React.useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
-    React.useEffect(() => () => onDirty(false), [onDirty]);
+    const state: DraftState = busy ? 'saving' : dirty ? 'dirty' : 'clean';
+    React.useEffect(() => { onState(state); }, [state, onState]);
+    React.useEffect(() => () => onState('clean'), [onState]);
 
     const problem = checkDraft(draft);
     const shown = checked ? problem : null;
-    const change = (patch: Partial<MemoryDraft>) => { clearError(); setDraft((current) => ({ ...current, ...patch })); };
+    // What is typed after saving began would be lost when the editor closes, so the form waits.
+    const unlessSaving = (then: () => void) => { if (busy) return; clearError(); then(); };
+    const change = (patch: Partial<MemoryDraft>) => unlessSaving(() => setDraft((current) => ({ ...current, ...patch })));
+    const pushLabel = () => change({ labels: addLabel(draft.labels, draft.newLabel), newLabel: '' });
     const submit = () => {
         setChecked(true);
         if (problem) return;
@@ -81,18 +88,18 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
 
     return (
         <View testID="memory-editor" style={{ flex: 1, minHeight: 0 }}>
-            <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: uiSpace.lg, gap: uiSpace.lg }}>
+            <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: uiSpace.lg, gap: uiSpace.lg, opacity: busy ? 0.6 : 1 }}>
                 {target.mode === 'create' && writable.length > 1 ? (
                     <Field label={t('lmc.memory.space')}>
                         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                            {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => { clearError(); setSpaceId(option.id); }} />)}
+                            {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => unlessSaving(() => setSpaceId(option.id))} />)}
                         </View>
                     </Field>
                 ) : null}
                 {target.mode === 'evolve' ? (
                     <Field label={t('lmc.memory.relation')} hint={t(`lmc.memory.relationHint_${relation}` as const)}>
                         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                            {RELATIONS.map((option) => <Chip key={option} testID={`memory-relation-${option}`} label={t(`lmc.memory.relation_${option}` as const)} selected={option === relation} onPress={() => { clearError(); setRelation(option); }} />)}
+                            {RELATIONS.map((option) => <Chip key={option} testID={`memory-relation-${option}`} label={t(`lmc.memory.relation_${option}` as const)} selected={option === relation} onPress={() => unlessSaving(() => setRelation(option))} />)}
                         </View>
                     </Field>
                 ) : null}
@@ -109,7 +116,30 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
                     </View>
                 </Field>
                 <Field label={t('lmc.memory.fieldLabels')} hint={t('lmc.memory.fieldLabelsHint')} error={shown === 'labels' ? problemText(shown) : null}>
-                    <Input testID="memory-field-labels" label={t('lmc.memory.fieldLabels')} value={draft.labels} invalid={shown === 'labels'} onChangeText={(labels) => change({ labels })} />
+                    {draft.labels.length ? (
+                        <View testID="memory-editor-labels" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {draft.labels.map((label, index) => (
+                                <Pressable
+                                    key={label}
+                                    {...touchTarget(uiHeight.sm, uiSpace.sm)}
+                                    testID={`memory-label-remove-${index}`}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t('lmc.memory.labelRemove', { name: label })}
+                                    onPress={() => change({ labels: draft.labels.filter((entry) => entry !== label) })}
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', height: uiHeight.sm, paddingHorizontal: 10, borderRadius: uiRadius.pill, borderWidth: 1, borderColor: colors.border }}
+                                >
+                                    <MText size="caption" lines={1} style={{ flexShrink: 1 }}>{label}</MText>
+                                    <Ionicons name="close" size={12} color={theme.colors.textSecondary} />
+                                </Pressable>
+                            ))}
+                        </View>
+                    ) : null}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                            <Input testID="memory-field-labels" label={t('lmc.memory.fieldLabels')} value={draft.newLabel} maxLength={128} invalid={shown === 'labels'} blurOnSubmit={false} onSubmitEditing={pushLabel} onChangeText={(newLabel) => change({ newLabel })} />
+                        </View>
+                        <MemoryButton compact testID="memory-label-add" icon="add" label={t('lmc.memory.labelAdd')} onPress={pushLabel} disabled={!draft.newLabel.trim() || busy !== null} />
+                    </View>
                 </Field>
                 <Field label={t('lmc.memory.importance')} hint={t('lmc.memory.importanceHint')}>
                     <ImportanceSlider value={draft.importance} onChange={(importance) => change({ importance })} />

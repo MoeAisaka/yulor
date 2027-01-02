@@ -9,6 +9,8 @@ import {
     browseMemories,
     createMemorySubspace,
     isMemoryAborted,
+    isMemoryAccessLost,
+    listMemorySpaces,
     searchMemories,
     type MemoryBrowseItem,
     type MemoryItem,
@@ -24,7 +26,7 @@ import { showToast } from '../Toast';
 import { MemoryEditor, type EditorTarget } from './MemoryEditor';
 import { MemoryInspector } from './MemoryInspector';
 import { defaultSpace, isDirectoryOnly, memoryErrorText, memoryPreview, mergeMemories, RESOURCE_UNIT_TYPE, spaceLabel, UNIT_TYPES, unitTypeLabel } from './memoryModel';
-import { Badge, Chip, ErrorNotice, Input, MemoryButton, MText, Notice, useMemoryTheme } from './memoryUi';
+import { Badge, Chip, ErrorNotice, Input, MemoryAccessContext, MemoryButton, mayLeaveDraft, MText, Notice, useMemoryTheme, type DraftState } from './memoryUi';
 import { MemorySpaceChips, MemorySpaceRail } from './MemorySpaceRail';
 import { WorkingMemoryBanner } from './WorkingMemoryBanner';
 
@@ -33,13 +35,15 @@ const SEARCH_LIMIT = 100;
 const SEARCH_DELAY_MS = 260;
 const MAX_LABEL_CHIPS = 8;
 const PANE_WIDTH = 420;
+const NO_ITEMS: MemoryItem[] = [];
 
 interface Filters { query: string; type: string | null; labels: readonly string[]; history: boolean }
 const NO_FILTERS: Filters = { query: '', type: null, labels: [], history: false };
 interface Results { key: string; items: MemoryItem[]; mode: MemorySearchMode; ms: number }
 
 /** One answer at a time: the newest question wins, whatever order the answers come in. */
-function useMemorySearch(spaceId: string | null, filters: Filters, enabled: boolean, revision: number) {
+function useMemorySearch(spaceId: string | null, filters: Filters, enabled: boolean, revision: string) {
+    const onAccess = React.useContext(MemoryAccessContext);
     const key = JSON.stringify([spaceId, filters]);
     const [results, setResults] = React.useState<Results | null>(null);
     const [error, setError] = React.useState<{ key: string; error: unknown } | null>(null);
@@ -69,6 +73,8 @@ function useMemorySearch(spaceId: string | null, filters: Filters, enabled: bool
                 setPending(false);
             }, (failure) => {
                 if (controller.signal.aborted || isMemoryAborted(failure)) return;
+                // What was found before may be closed by now.
+                if (isMemoryAccessLost(failure)) { setResults(null); onAccess(failure); }
                 setError({ key, error: failure });
                 setPending(false);
             });
@@ -79,7 +85,8 @@ function useMemorySearch(spaceId: string | null, filters: Filters, enabled: bool
     }, [key, enabled, revision]);
     // While typing the last answer stays; another space never shows this one's.
     const sameSpace = results && JSON.parse(results.key)[0] === spaceId;
-    return { results: sameSpace ? results : null, error: error?.key === key ? error.error : null, pending };
+    const forget = React.useCallback((id: string) => setResults((current) => current && { ...current, items: current.items.filter((item) => item.id !== id) }), []);
+    return { forget, results: sameSpace ? results : null, error: error?.key === key ? error.error : null, pending };
 }
 
 const MemoryCard = React.memo(function MemoryCard({ item, spaceName, active, onPress }: { item: MemoryItem; spaceName: string | null; active: boolean; onPress: () => void }) {
@@ -122,6 +129,7 @@ const BrowseAll = React.memo(function BrowseAll({ spaceId, activeId, onOpen, onB
     const { theme, tones } = useMemoryTheme();
     const [state, setState] = React.useState<{ items: MemoryBrowseItem[]; cursor: string | null; error: unknown; loading: boolean }>({ items: [], cursor: null, error: null, loading: true });
     const controller = React.useRef<AbortController | null>(null);
+    const onAccess = React.useContext(MemoryAccessContext);
     const load = React.useCallback((cursor: string | null) => {
         controller.current?.abort();
         const own = new AbortController();
@@ -129,9 +137,14 @@ const BrowseAll = React.memo(function BrowseAll({ spaceId, activeId, onOpen, onB
         setState((current) => ({ ...current, error: null, loading: true }));
         browseMemories({ spaceId, limit: 100, ...(cursor ? { cursor } : {}) }, own.signal).then(
             (page) => setState((current) => ({ items: cursor ? [...current.items, ...page.items] : page.items, cursor: page.nextCursor, error: null, loading: false })),
-            (error) => { if (!isMemoryAborted(error)) setState((current) => ({ ...current, error, loading: false })); },
+            (error) => {
+                if (isMemoryAborted(error)) return;
+                const lost = isMemoryAccessLost(error);
+                setState((current) => ({ items: lost ? [] : current.items, cursor: lost ? null : current.cursor, error, loading: false }));
+                if (lost) onAccess(error);
+            },
         );
-    }, [spaceId]);
+    }, [spaceId, onAccess]);
     React.useEffect(() => { load(null); return () => controller.current?.abort(); }, [load]);
     return (
         <View testID="memory-browse" style={{ gap: uiSpace.sm }}>
@@ -154,8 +167,11 @@ const BrowseAll = React.memo(function BrowseAll({ spaceId, activeId, onOpen, onB
     );
 });
 
-/** Comes in from the right over the list where there is no room beside it. */
-const Sheet = React.memo(function Sheet({ children, onClose, fullWidth }: { children: React.ReactNode; onClose: () => void; fullWidth: boolean }) {
+/**
+ * Beside the list where there is room, over it from the right where there is not. One element either way, so what is
+ * typed in it, or being saved from it, lives on when the window changes size.
+ */
+const PaneFrame = React.memo(function PaneFrame({ split, fullWidth, children, onClose }: { split: boolean; fullWidth: boolean; children: React.ReactNode; onClose: () => void }) {
     const { theme } = useMemoryTheme();
     const duration = motionDuration(usePersonalizationMotion(), 220);
     const [shown, setShown] = React.useState(Platform.OS !== 'web' || duration === 0);
@@ -166,20 +182,26 @@ const Sheet = React.memo(function Sheet({ children, onClose, fullWidth }: { chil
     }, []);
     const moving = (property: string) => (Platform.OS === 'web' ? { transitionProperty: property, transitionDuration: `${duration}ms`, transitionTimingFunction: uiEasing.emphasized } : {}) as object;
     return (
-        <View testID="memory-sheet" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, overflow: 'hidden' }}>
-            <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.memory.close')} onPress={onClose} style={[{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.28)', opacity: shown ? 1 : 0 }, moving('opacity')]} />
-            <View style={[{ position: 'absolute', top: 0, right: 0, bottom: 0, width: fullWidth ? '100%' : 460, maxWidth: '100%', backgroundColor: theme.colors.surface, transform: [{ translateX: shown ? 0 : 48 }], opacity: shown ? 1 : 0, ...(fullWidth ? { borderTopWidth: 1, borderTopColor: theme.colors.divider } : lmcElevation(theme, 4)) }, moving('transform, opacity')]}>
+        <View testID={split ? 'memory-pane' : 'memory-sheet'} style={split ? { width: PANE_WIDTH, flexShrink: 0, minHeight: 0, marginBottom: uiSpace.lg } : { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, overflow: 'hidden' }}>
+            {split ? null : <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.memory.close')} onPress={onClose} style={[{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,0.28)', opacity: shown ? 1 : 0 }, moving('opacity')]} />}
+            <View style={split
+                ? [{ flex: 1, minHeight: 0, borderRadius: 14, overflow: 'hidden', backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme)]
+                : [{ position: 'absolute', top: 0, right: 0, bottom: 0, width: fullWidth ? '100%' : 460, maxWidth: '100%', backgroundColor: theme.colors.surface, transform: [{ translateX: shown ? 0 : 48 }], opacity: shown ? 1 : 0, ...(fullWidth ? { borderTopWidth: 1, borderTopColor: theme.colors.divider } : lmcElevation(theme, 4)) }, moving('transform, opacity')]}>
                 {children}
             </View>
         </View>
     );
 });
 
-export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snapshots, width, desktop, onSpaces, onSnapshot, onRefreshSnapshots, onOpenTokens }: {
+export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snapshots, width, desktop, readable, active, onSpaces, onSnapshot, onRefreshSnapshots, onOpenTokens }: {
     spaces: readonly MemorySpace[];
     snapshots: ReadonlyMap<string, MemorySnapshot>;
     width: number;
     desktop: boolean;
+    /** Off while the server keeps memories closed: nothing read earlier stays on screen, only what is being typed. */
+    readable: boolean;
+    /** Off while another tab is in front. */
+    active: boolean;
     onSpaces: (spaces: MemorySpace[]) => void;
     onSnapshot: (snapshot: MemorySnapshot) => void;
     /** Reads the summary of one space again; changes make the old one void. */
@@ -187,47 +209,61 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
     onOpenTokens: () => void;
 }) {
     const { theme } = useMemoryTheme();
+    const onAccess = React.useContext(MemoryAccessContext);
     const [selected, setSelected] = React.useState<string | null>(() => defaultSpace(spaces)?.id ?? null);
     const [filters, setFilters] = React.useState<Filters>(NO_FILTERS);
     const [revision, setRevision] = React.useState(0);
     const [open, setOpen] = React.useState<{ id: string; spaceId: string } | null>(null);
     const [editor, setEditor] = React.useState<EditorTarget | null>(null);
     const [browsing, setBrowsing] = React.useState(false);
-    const dirty = React.useRef(false);
+    const [working, setWorking] = React.useState<DraftState>('clean');
+    const drafts = React.useRef<{ editor: DraftState; working: DraftState }>({ editor: 'clean', working: 'clean' });
 
     const space = spaces.find((entry) => entry.id === selected) ?? null;
     // A space that was taken away meanwhile leaves the merged view, never a request that is refused.
     const spaceId = space?.id ?? null;
+    const current = React.useRef(spaceId);
+    current.current = spaceId;
     const sealed = space ? isDirectoryOnly(space) : false;
-    const { results, error, pending } = useMemorySearch(spaceId, filters, !sealed, revision);
-    const items = results?.items ?? [];
+    const { results, error, pending, forget } = useMemorySearch(spaceId, filters, active && readable && !sealed, `${revision}:${spaceId ? '' : spaces.map(({ id }) => id).join(' ')}`);
+    const items = readable && results ? results.items : NO_ITEMS;
     const filtered = Boolean(filters.query.trim() || filters.type || filters.labels.length || filters.history);
     const rail = width >= 860;
     const split = width >= 1080;
     const target = (space?.writable ? space : defaultSpace(spaces.filter((entry) => entry.writable))) ?? null;
 
-    React.useEffect(() => { if (spaceId && !sealed) onRefreshSnapshots(spaceId); }, [spaceId, sealed, onRefreshSnapshots]);
+    React.useEffect(() => { if (spaceId && readable && !sealed) onRefreshSnapshots(spaceId); }, [spaceId, readable, sealed, onRefreshSnapshots]);
 
     /** Runs `then` unless the person wants to keep what they have typed. */
     const leaveEditor = React.useCallback(async (then: () => void) => {
-        if (dirty.current && !await Modal.confirm(t('lmc.memory.discardTitle'), t('lmc.memory.discardBody'), { cancelText: t('lmc.memory.keepEditing'), confirmText: t('lmc.memory.discard'), destructive: true })) return;
-        dirty.current = false;
+        if (!await mayLeaveDraft(drafts.current.editor)) return;
         setEditor(null);
         then();
     }, []);
-    const markDirty = React.useCallback((value: boolean) => { dirty.current = value; }, []);
+    const markEditor = React.useCallback((state: DraftState) => { drafts.current.editor = state; }, []);
+    const markWorking = React.useCallback((state: DraftState) => { drafts.current.working = state; setWorking(state); }, []);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const onUnload = (event: BeforeUnloadEvent) => { if (Object.values(drafts.current).some((state) => state !== 'clean')) event.preventDefault(); };
+        window.addEventListener('beforeunload', onUnload);
+        return () => window.removeEventListener('beforeunload', onUnload);
+    }, []);
     const openMemory = React.useCallback((id: string, from: string) => void leaveEditor(() => setOpen({ id, spaceId: from })), [leaveEditor]);
     const closePane = React.useCallback(() => void leaveEditor(() => setOpen(null)), [leaveEditor]);
-    const selectSpace = React.useCallback((next: string | null) => void leaveEditor(() => {
+    /** Another space has its own working memory too, so both drafts are asked about, once. */
+    const selectSpace = React.useCallback(async (next: string | null) => {
+        if (next === current.current) return;
+        if (!await mayLeaveDraft(drafts.current.editor, drafts.current.working)) return;
+        setEditor(null);
         setSelected(next);
         setOpen(null);
         setBrowsing(false);
         setFilters((current) => ({ ...current, labels: [] }));
-    }), [leaveEditor]);
+    }, []);
 
     const paneOpen = open !== null || editor !== null;
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || !paneOpen || typeof document === 'undefined') return;
+        if (Platform.OS !== 'web' || !active || !paneOpen || typeof document === 'undefined') return;
         let armed = false;
         const onDown = (event: KeyboardEvent) => {
             // A dialog on top closes itself first, and an input method takes its own Escape.
@@ -246,10 +282,9 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
             document.removeEventListener('keydown', onDown, true);
             document.removeEventListener('keyup', onUp, true);
         };
-    }, [paneOpen, closePane]);
+    }, [active, paneOpen, closePane]);
 
     const changed = React.useCallback((item: MemoryItem) => {
-        dirty.current = false;
         setEditor(null);
         setOpen({ id: item.id, spaceId: item.spaceId });
         setRevision((count) => count + 1);
@@ -262,14 +297,18 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
         if (!name) return;
         if (!/^[\w-]{1,60}$/.test(name)) { Modal.alert(t('lmc.memory.newSubspace'), t('lmc.memory.newSubspaceInvalid')); return; }
         try {
-            const next = await createMemorySubspace(name);
-            onSpaces(next);
-            const made = next.find((entry) => entry.kind === 'personal' && entry.id.endsWith(`:${name}`));
-            if (made) selectSpace(made.id);
+            const own = await createMemorySubspace(name);
+            const root = own.find((entry) => entry.kind === 'personal' && !entry.explicit);
+            const made = own.find(({ id }) => id === `${root?.id}:${name}`);
+            // That answer leaves out the service spaces an administrator sees, so the full list is read again.
+            const next = await listMemorySpaces().catch((failure) => { if (isMemoryAccessLost(failure)) throw failure; return made ? [...spaces.filter(({ id }) => id !== made.id), made] : null; });
+            if (next) onSpaces(next);
+            if (made) await selectSpace(made.id);
         } catch (failure) {
+            if (isMemoryAccessLost(failure)) onAccess(failure);
             if (!isMemoryAborted(failure)) Modal.alert(t('lmc.memory.newSubspace'), memoryErrorText(failure));
         }
-    }, [onSpaces, selectSpace]);
+    }, [spaces, onSpaces, selectSpace, onAccess]);
 
     const labelChips = React.useMemo(() => {
         const counts = new Map<string, number>();
@@ -292,17 +331,19 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                 spaces={spaces}
                 onSaved={saved}
                 onCancel={() => void leaveEditor(() => {})}
-                onDirty={markDirty}
+                onState={markEditor}
             />
         </View>
-    ) : open ? (
+    ) : open && readable ? (
         <MemoryInspector
+            active={active}
             id={open.id}
             spaceId={open.spaceId}
             initial={items.find((item) => item.id === open.id) ?? null}
             known={items}
             spaces={spaces}
             revision={revision}
+            onLost={forget}
             onOpen={openMemory}
             onEdit={(item) => setEditor({ mode: 'edit', item })}
             onEvolve={(item) => setEditor({ mode: 'evolve', item })}
@@ -312,12 +353,13 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
         />
     ) : null;
 
-    const railProps = { spaces, snapshots, selected: spaceId, onSelect: selectSpace, onCreateSubspace: () => void newSubspace() };
+    const railProps = { spaces, snapshots, selected: spaceId, onSelect: (next: string | null) => void selectSpace(next), onCreateSubspace: () => void newSubspace() };
     return (
-        <View testID="memory-explorer" style={{ flex: 1, minHeight: 0 }}>
-            {rail ? null : <MemorySpaceChips {...railProps} />}
-            <View style={{ flex: 1, minHeight: 0, flexDirection: 'row', gap: uiSpace.lg, paddingHorizontal: desktop ? uiSpace.xl : uiSpace.md }}>
-                {rail ? <MemorySpaceRail {...railProps} /> : null}
+        <View testID="memory-explorer" style={readable || editor || working !== 'clean' ? { flex: 1, minHeight: 0 } : { display: 'none' }}>
+            {rail || !readable ? null : <MemorySpaceChips {...railProps} />}
+            {/* Out of the way of positioning while the pane covers everything here, the chips above included. */}
+            <View style={{ flex: 1, minHeight: 0, flexDirection: 'row', gap: uiSpace.lg, paddingHorizontal: desktop ? uiSpace.xl : uiSpace.md, position: split ? 'relative' : 'static' }}>
+                {rail && readable ? <MemorySpaceRail {...railProps} /> : null}
                 <View style={{ flex: 1, minWidth: 0, minHeight: 0, gap: uiSpace.sm }}>
                     {space && sealed ? (
                         <Notice testID="memory-service-sealed" icon="lock-closed-outline" title={space.id} body={t('lmc.memory.serviceSealed')}>
@@ -325,7 +367,7 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                         </Notice>
                     ) : (
                         <>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
+                            {!readable ? null : <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm }}>
                                 <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>
                                     <Input testID="memory-search" label={t('lmc.memory.search')} placeholder={t('lmc.memory.search')} inputMode="search" maxLength={1024} value={filters.query} onChangeText={(query) => { setBrowsing(false); setFilters((current) => ({ ...current, query })); }} style={{ paddingLeft: 32, paddingRight: filters.query ? 34 : 10 }} />
                                     <View pointerEvents="none" style={{ position: 'absolute', left: 10 }}>
@@ -339,22 +381,22 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                                 </View>
                                 {/* In a read-only space a new memory would land somewhere else, so none is offered. */}
                                 {target && (space === null || space.writable) ? <MemoryButton testID="memory-new" kind="primary" icon="add" compact={!desktop} label={t('lmc.memory.newMemory')} onPress={() => void leaveEditor(() => setEditor({ mode: 'create', spaceId: target.id }))} /> : null}
-                            </View>
-                            <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="memory-filters" style={{ flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ gap: 6, alignItems: 'center', paddingVertical: 2 }}>
+                            </View>}
+                            {!readable ? null : <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="memory-filters" style={{ flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ gap: 6, alignItems: 'center', paddingVertical: 2 }}>
                                 <Chip label={t('lmc.memory.typeAll')} selected={filters.type === null} onPress={() => setFilters((current) => ({ ...current, type: null }))} />
                                 {[...UNIT_TYPES, RESOURCE_UNIT_TYPE].map((type) => <Chip key={type} testID={`memory-type-${type}`} label={unitTypeLabel(type)} selected={filters.type === type} onPress={() => { setBrowsing(false); setFilters((current) => ({ ...current, type: current.type === type ? null : type })); }} />)}
                                 <View style={{ width: 1, height: 16, backgroundColor: theme.colors.divider, marginHorizontal: 4 }} />
                                 <Chip testID="memory-history" role="checkbox" icon="time-outline" label={t('lmc.memory.includeHistory')} selected={filters.history} onPress={() => { setBrowsing(false); setFilters((current) => ({ ...current, history: !current.history })); }} />
-                            </ScrollView>
+                            </ScrollView>}
                             {labelChips.length ? (
                                 <ScrollView horizontal showsHorizontalScrollIndicator={false} testID="memory-labels" style={{ flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ gap: 6, alignItems: 'center', paddingVertical: 2 }}>
                                     {labelChips.map((label) => <Chip key={label} role="checkbox" icon="pricetag-outline" label={label} selected={filters.labels.includes(label)} onPress={() => { setBrowsing(false); toggleLabel(label); }} />)}
                                 </ScrollView>
                             ) : null}
                             <ScrollView testID="memory-list" style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: uiSpace.sm, paddingBottom: uiSpace.xl, paddingTop: 2 }}>
-                                {space ? <WorkingMemoryBanner key={space.id} space={space} snapshot={snapshots.get(space.id)} onChanged={onSnapshot} onOpenMemory={openMemory} /> : null}
+                                {space ? <WorkingMemoryBanner key={space.id} space={space} snapshot={snapshots.get(space.id)} onChanged={onSnapshot} onOpenMemory={openMemory} onState={markWorking} /> : null}
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 22 }}>
-                                    {results ? (
+                                    {results && readable ? (
                                         <>
                                             <MText testID="memory-count" size="caption" tone="sub">{t('lmc.memory.resultCount', { count: items.length })}</MText>
                                             <Badge testID="memory-search-mode" icon={results.mode === 'hybrid' ? 'git-merge-outline' : 'text-outline'} tone={results.mode === 'hybrid' ? 'success' : 'neutral'} label={t(results.mode === 'hybrid' ? 'lmc.memory.modeHybrid' : 'lmc.memory.modeLexical')} />
@@ -362,8 +404,8 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                                         </>
                                     ) : null}
                                 </View>
-                                <ErrorNotice testID="memory-list-error" error={error} onRetry={() => setRevision((count) => count + 1)} />
-                                {browsing && spaceId ? (
+                                <ErrorNotice testID="memory-list-error" error={readable ? error : null} onRetry={() => setRevision((count) => count + 1)} />
+                                {!readable ? null : browsing && spaceId ? (
                                     <BrowseAll key={`${spaceId}:${revision}`} spaceId={spaceId} activeId={open?.id ?? null} onOpen={(id) => openMemory(id, spaceId)} onBack={() => setBrowsing(false)} />
                                 ) : (
                                     <>
@@ -391,9 +433,8 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                         </>
                     )}
                 </View>
-                {split && pane ? <View testID="memory-pane" style={[{ width: PANE_WIDTH, flexShrink: 0, minHeight: 0, marginBottom: uiSpace.lg, borderRadius: 14, overflow: 'hidden', backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme)]}>{pane}</View> : null}
+                {pane ? <PaneFrame split={split} fullWidth={width < 620} onClose={closePane}>{pane}</PaneFrame> : null}
             </View>
-            {!split && pane ? <Sheet fullWidth={width < 620} onClose={closePane}>{pane}</Sheet> : null}
         </View>
     );
 });

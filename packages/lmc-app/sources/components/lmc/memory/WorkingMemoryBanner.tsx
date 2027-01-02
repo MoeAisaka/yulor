@@ -8,18 +8,19 @@ import { t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
 import { parseHighlights } from './memoryModel';
 import { PrivacyNotice } from './PrivacyNotice';
-import { Card, ErrorNotice, Field, Input, MemoryButton, MText, useAction, useMemoryTheme } from './memoryUi';
+import { Card, ErrorNotice, Field, Input, MemoryButton, MText, mayLeaveDraft, useAction, useMemoryTheme, type DraftState } from './memoryUi';
 
 const SUMMARY_LIMIT = 8192;
 const HIGHLIGHTS_LIMIT = 16;
 const HIGHLIGHT_LIMIT = 512;
 
 /** What an agent reads first about a space: the summary in effect and its points. */
-export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ space, snapshot, onChanged, onOpenMemory }: {
+export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ space, snapshot, onChanged, onOpenMemory, onState }: {
     space: MemorySpace;
     snapshot: MemorySnapshot | undefined;
     onChanged: (snapshot: MemorySnapshot) => void;
     onOpenMemory: (id: string, spaceId: string) => void;
+    onState: (state: DraftState) => void;
 }) {
     const { theme } = useMemoryTheme();
     const [open, setOpen] = React.useState(false);
@@ -28,11 +29,19 @@ export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ spa
     const highlights = React.useMemo(() => parseHighlights(snapshot?.highlightsJson ?? '[]'), [snapshot]);
     const lines = draft ? draft.highlights.split('\n').map((line) => line.trim()).filter(Boolean) : [];
     const valid = Boolean(draft?.summary.trim()) && draft!.summary.trim().length <= SUMMARY_LIMIT && lines.length <= HIGHLIGHTS_LIMIT && lines.every((line) => line.length <= HIGHLIGHT_LIMIT);
+    const started = React.useRef('');
+    const state: DraftState = busy ? 'saving' : draft && JSON.stringify(draft) !== started.current ? 'dirty' : 'clean';
+    React.useEffect(() => { onState(state); }, [state, onState]);
+    React.useEffect(() => () => onState('clean'), [onState]);
     const edit = () => {
         clearError();
         setOpen(true);
-        setDraft({ summary: snapshot?.summary ?? '', highlights: highlights.map(({ text }) => text).join('\n') });
+        const next = { summary: snapshot?.summary ?? '', highlights: highlights.map(({ text }) => text).join('\n') };
+        started.current = JSON.stringify(next);
+        setDraft(next);
     };
+    const change = (patch: Partial<NonNullable<typeof draft>>) => { if (!busy) setDraft((current) => (current ? { ...current, ...patch } : current)); };
+    const cancel = async () => { if (await mayLeaveDraft(state)) setDraft(null); };
     const save = () => void run('save', () => updateWorkingMemory(space.id, { summary: draft!.summary.trim(), highlights: lines }), (next) => { setDraft(null); onChanged(next); });
 
     return (
@@ -62,14 +71,14 @@ export const WorkingMemoryBanner = React.memo(function WorkingMemoryBanner({ spa
             {!open ? null : draft ? (
                 <View style={{ gap: uiSpace.md }}>
                     <Field label={t('lmc.memory.workingSummary')} hint={t('lmc.memory.workingHint')}>
-                        <Input testID="memory-working-summary" label={t('lmc.memory.workingSummary')} rows={5} maxLength={SUMMARY_LIMIT} value={draft.summary} onChangeText={(summary) => setDraft({ ...draft, summary })} />
+                        <Input testID="memory-working-summary" label={t('lmc.memory.workingSummary')} rows={5} maxLength={SUMMARY_LIMIT} value={draft.summary} onChangeText={(summary) => change({ summary })} />
                     </Field>
                     <Field label={t('lmc.memory.workingHighlights')} hint={t('lmc.memory.workingHighlightsHint', { max: HIGHLIGHTS_LIMIT })}>
-                        <Input testID="memory-working-highlights" label={t('lmc.memory.workingHighlights')} rows={4} value={draft.highlights} invalid={lines.length > HIGHLIGHTS_LIMIT || lines.some((line) => line.length > HIGHLIGHT_LIMIT)} onChangeText={(text) => setDraft({ ...draft, highlights: text })} />
+                        <Input testID="memory-working-highlights" label={t('lmc.memory.workingHighlights')} rows={4} value={draft.highlights} invalid={lines.length > HIGHLIGHTS_LIMIT || lines.some((line) => line.length > HIGHLIGHT_LIMIT)} onChangeText={(text) => change({ highlights: text })} />
                     </Field>
                     {(error as MemoryApiError | null)?.code === 'memory_privacy_blocked' ? <PrivacyNotice reasons={(error as MemoryApiError).reasons} /> : <ErrorNotice error={error} />}
                     <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: uiSpace.sm }}>
-                        <MemoryButton label={t('common.cancel')} onPress={() => setDraft(null)} disabled={busy !== null} />
+                        <MemoryButton label={t('common.cancel')} onPress={() => void cancel()} disabled={busy !== null} />
                         <MemoryButton testID="memory-working-save" kind="primary" label={t('common.save')} onPress={save} disabled={!valid} busy={busy !== null} />
                     </View>
                 </View>

@@ -5,10 +5,10 @@ import { InteractionPressable as Pressable } from '@/components/InteractionPress
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { uiRadius, uiSpace } from '@/components/ui/tokens';
 import { Modal } from '@/modal';
-import { archiveMemory, getMemoryById, isMemoryAborted, MemoryApiError, restoreArchivedMemory, type MemoryItem, type MemorySpace } from '@/sync/apiMemory';
+import { archiveMemory, getMemoryById, isMemoryAborted, isMemoryAccessLost, MemoryApiError, restoreArchivedMemory, type MemoryItem, type MemorySpace } from '@/sync/apiMemory';
 import { getDateLocale, t } from '@/text';
 import { canEditMemory, spaceLabel, unitTypeLabel } from './memoryModel';
-import { Badge, copyText, ErrorNotice, MemoryButton, MText, Notice, useAction, useMemoryTheme } from './memoryUi';
+import { Badge, copyText, ErrorNotice, MemoryAccessContext, MemoryButton, MText, Notice, useAction, useMemoryTheme } from './memoryUi';
 
 /** Nobody reads further back, and a damaged chain must end somewhere. */
 const MAX_ANCESTORS = 20;
@@ -85,7 +85,7 @@ const Meta = ({ label, value }: { label: string; value: string }) => (
 );
 
 /** One memory in full, with where it came from and what may be done with it. */
-export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId, initial, known, spaces, revision, onOpen, onEdit, onEvolve, onChanged, onPickLabel, onClose }: {
+export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId, initial, known, spaces, revision, active, onLost, onOpen, onEdit, onEvolve, onChanged, onPickLabel, onClose }: {
     id: string;
     spaceId: string;
     /** The list's copy, shown until the server's own arrives. */
@@ -95,6 +95,10 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
     spaces: readonly MemorySpace[];
     /** Changes after an edit, so the memory is read again. */
     revision: number;
+    /** Off while another tab is in front; read again on the way back. */
+    active: boolean;
+    /** The server has closed this memory, so the list's copy has to go too. */
+    onLost: (id: string) => void;
     onOpen: (id: string, spaceId: string) => void;
     onEdit: (item: MemoryItem) => void;
     onEvolve: (item: MemoryItem) => void;
@@ -107,18 +111,28 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
     const [failure, setFailure] = React.useState<{ id: string; error: unknown } | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const { busy, error, run, clearError } = useAction();
+    const onAccess = React.useContext(MemoryAccessContext);
     React.useEffect(() => {
+        if (!active) return;
         const controller = new AbortController();
-        setFailure(null);
+        // A refusal stands until the server says otherwise, so asking again never brings the old text back.
+        setFailure((current) => (current?.id === id && isMemoryAccessLost(current.error) ? current : null));
         getMemoryById({ id, spaceId }, controller.signal).then(
-            (item) => setLoaded(item),
-            (reason) => { if (!isMemoryAborted(reason)) setFailure({ id, error: reason }); },
+            (item) => { if (!controller.signal.aborted) { setLoaded(item); setFailure(null); } },
+            (reason) => {
+                if (controller.signal.aborted || isMemoryAborted(reason)) return;
+                setFailure({ id, error: reason });
+                if (isMemoryAccessLost(reason)) { setLoaded(null); onLost(id); onAccess(reason); }
+            },
         );
         return () => controller.abort();
-    }, [id, spaceId, revision, attempt]);
+    }, [id, spaceId, revision, attempt, active, onLost, onAccess]);
+    // A refused change may mean the memory itself is closed by now; reading it again tells.
+    React.useEffect(() => { if (isMemoryAccessLost(error)) setAttempt((count) => count + 1); }, [error]);
     React.useEffect(clearError, [id, clearError]);
 
-    const gone = failure?.id === id && failure.error instanceof MemoryApiError && failure.error.status === 404;
+    const problem = failure?.id === id ? failure.error : null;
+    const gone = (problem instanceof MemoryApiError && problem.status === 404) || isMemoryAccessLost(problem);
     const item = gone ? null : loaded?.id === id ? loaded : initial?.id === id ? initial : null;
     const ancestors = useAncestors(item);
     const successors = React.useMemo(() => known.filter((entry) => entry.evolvesFromId === id && entry.id !== id), [known, id]);
@@ -140,11 +154,13 @@ export const MemoryInspector = React.memo(function MemoryInspector({ id, spaceId
             </View>
             {!item ? (
                 <View style={{ padding: uiSpace.lg }}>
-                    {failure?.id === id ? <ErrorNotice error={failure.error} onRetry={gone ? undefined : () => setAttempt((count) => count + 1)} /> : <ActivityIndicator color={theme.colors.textSecondary} />}
+                    {problem ? <ErrorNotice testID="memory-inspector-error" error={problem} onRetry={gone ? undefined : () => setAttempt((count) => count + 1)} /> : <ActivityIndicator color={theme.colors.textSecondary} />}
                 </View>
             ) : (
                 <>
                     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: uiSpace.lg, paddingTop: 0, gap: uiSpace.lg }}>
+                        {/* What is below may be out of date. */}
+                        <ErrorNotice testID="memory-inspector-error" error={problem} onRetry={() => setAttempt((count) => count + 1)} />
                         <View style={{ gap: uiSpace.sm }}>
                             <MText size="title" strong header testID="memory-inspector-title">{item.title}</MText>
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>

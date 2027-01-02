@@ -49,14 +49,20 @@ describe('a memory', () => {
         expect(m.checkDraft(draft)).toBeNull();
         expect(m.checkDraft({ ...draft, title: ' ' })).toBe('title');
         expect(m.checkDraft({ ...draft, content: '' })).toBe('content');
-        expect(m.checkDraft({ ...draft, labels: 'x'.repeat(129) })).toBe('labels');
+        expect(m.checkDraft({ ...draft, labels: ['x'.repeat(129)] })).toBe('labels');
         expect(m.checkDraft({ ...draft, eventStart: '2027-02-30' })).toBe('date');
         expect(m.checkDraft({ ...draft, eventStart: '2027-02-02', eventEnd: '2027-02-01' })).toBe('dateOrder');
     });
     it('sends only what an edit changed', () => {
         expect(m.draftPatch(item(), m.draftOf(item()))).toBeNull();
-        expect(m.draftPatch(item(), { ...m.draftOf(item()), title: 'N', labels: 'x，y' })).toEqual({ title: 'N', labels: ['x', 'y'] });
+        expect(m.draftPatch(item(), { ...m.draftOf(item()), title: 'N', newLabel: ' y ' })).toEqual({ title: 'N', labels: ['x', 'y'] });
         expect(m.draftPatch(item({ eventStart: '2027-01-01' }), { ...m.draftOf(item()), eventStart: '' })).toEqual({ eventStart: null });
+    });
+    it('never takes a label with a comma in it apart', () => {
+        const own = item({ labels: ['a,b', 'c，d'] });
+        expect(m.draftPatch(own, { ...m.draftOf(own), title: 'N' })).toEqual({ title: 'N' });
+        expect(m.draftPatch(own, { ...m.draftOf(own), newLabel: 'e, f' })).toEqual({ labels: ['a,b', 'c，d', 'e, f'] });
+        expect(m.addLabel(['a'], ' a ')).toEqual(['a']);
     });
     it('keeps one of each when two lists meet', () => {
         expect(m.mergeMemories([item()], [item(), item({ id: 'm2', lifecycleState: 'archived' })]).map(({ id }) => id).sort()).toEqual(['m1', 'm2']);
@@ -70,6 +76,11 @@ describe('a memory', () => {
 });
 
 describe('tokens', () => {
+    it('says where a token writes and what it only reads, as the server has it', () => {
+        const text = (pinned: string | null, readOnly: boolean, admin: boolean) => m.tokenScopeText({ pinned, readOnly, admin });
+        expect([text('Lab', false, false), text('Lab', false, true), text('Lab', true, true)]).toEqual(['scopePinned{"name":"Lab"}', 'scopePinned{"name":"Lab"}', 'scopePinnedReadOnly{"name":"Lab"}']);
+        expect([text(null, false, false), text(null, false, true), text(null, true, true)]).toEqual(['scopeOwn', 'scopeOwnAdmin', 'scopeOwnReadOnly']);
+    });
     it('knows what still works', () => {
         const now = Date.parse('2027-01-02T00:00:00Z');
         expect(m.tokenState({ revokedAt: null, expiresAt: null }, now)).toBe('active');
@@ -106,13 +117,27 @@ describe('bringing memories over', () => {
         expect(m.importSources(space('shared-all', 'company')).options).toEqual(['shared-all']);
         expect(m.importSources(space('personal:a', 'personal'))).toEqual({ options: [], suggested: 'default' });
     });
-    it('takes a conflict over together with the one it follows, and lets both go', () => {
-        const records = [record('a'), record('b', { evolves_from: 'a' }), record('c')];
-        const conflicts = ['a', 'b', 'c'].map((recordId) => ({ recordId, reason: 'local_modified' }));
-        const both = m.toggleConflict(records, conflicts, new Set(), 'b');
-        expect([...both].sort()).toEqual(['a', 'b']);
-        expect([...m.toggleConflict(records, conflicts, both, 'a')]).toEqual([]);
-        expect(m.overwriteRecords(records, conflicts, both).map(({ id, lifecycle_state }) => [id, lifecycle_state])).toEqual([['a', 'superseded'], ['b', undefined]]);
+    it('ties a conflict to an earlier version only when that is what holds it back', () => {
+        const records = [record('a'), record('b', { evolves_from: 'a' }), record('c', { evolves_from: 'b' }), record('d', { evolves_from: 'a' }), record('e', { evolves_from: 'gone' })];
+        const choices = m.conflictChoices([
+            { recordId: 'a', reason: 'local_modified' }, { recordId: 'b', reason: 'parent_conflict' }, { recordId: '#3', reason: 'parent_conflict' },
+            { recordId: 'd', reason: 'local_modified' }, { recordId: 'e', reason: 'parent_conflict' },
+        ], records);
+        expect(Object.fromEntries(choices)).toEqual({
+            a: { kind: 'own', overwriteId: 'a' }, b: { kind: 'follows', root: 'a' }, '#3': { kind: 'follows', root: 'a' }, d: { kind: 'own', overwriteId: 'd' }, e: { kind: 'parent_missing' },
+        });
+        const taken = (...approved: string[]) => [...choices].filter(([, choice]) => m.isConflictTaken(choice, new Set(approved))).map(([id]) => id);
+        // Both were edited here: agreeing to the child says nothing about its parent.
+        expect(taken('d')).toEqual(['d']);
+        expect(taken('a')).toEqual(['a', 'b', '#3']);
+    });
+    it('survives records that follow each other in a circle', () => {
+        const records = [record('a', { evolves_from: 'b' }), record('b', { evolves_from: 'a' })];
+        expect(m.conflictChoices([{ recordId: 'a', reason: 'parent_conflict' }, { recordId: 'b', reason: 'parent_conflict' }], records).get('a')).toEqual({ kind: 'parent_missing' });
+    });
+    it('offers of a remote import only what can be named', () => {
+        const choices = m.conflictChoices([{ recordId: 'a', reason: 'local_modified' }, { recordId: 'b', reason: 'parent_conflict' }, { recordId: '#3', reason: 'local_modified' }], null);
+        expect([...choices.values()].map(({ kind }) => kind)).toEqual(['own', 'follows_unknown', 'withheld']);
     });
     it('finds a record by its place when its id was withheld', () => {
         expect(m.recordIndex([record('a'), record('b')], '#2')).toBe(1);

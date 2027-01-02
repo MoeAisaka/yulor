@@ -109,22 +109,26 @@ export function memoryPreview(content: string, max = 220): string {
     return letters.length > max ? `${letters.slice(0, max).join('')}…` : text;
 }
 
-/** Commas, Chinese commas and new lines all part labels. */
-export const parseLabels = (text: string): string[] =>
-    [...new Set(text.split(/[,，、\n]/).map((label) => label.trim()).filter(Boolean))];
+/** Labels stay a list all the way: one may hold a comma, so none is ever put together or taken apart again. */
+export function addLabel(labels: readonly string[], typed: string): string[] {
+    const label = typed.trim();
+    return label && !labels.includes(label) ? [...labels, label] : [...labels];
+}
 
 export interface MemoryDraft {
     title: string;
     content: string;
     unitType: string;
-    labels: string;
+    labels: string[];
+    /** Typed but not added yet; saving adds it. */
+    newLabel: string;
     importance: number;
     eventStart: string;
     eventEnd: string;
 }
-export const emptyDraft = (): MemoryDraft => ({ title: '', content: '', unitType: 'fact', labels: '', importance: 0.5, eventStart: '', eventEnd: '' });
+export const emptyDraft = (): MemoryDraft => ({ title: '', content: '', unitType: 'fact', labels: [], newLabel: '', importance: 0.5, eventStart: '', eventEnd: '' });
 export const draftOf = (item: MemoryItem): MemoryDraft => ({
-    title: item.title, content: item.content, unitType: item.unitType, labels: item.labels.join(', '),
+    title: item.title, content: item.content, unitType: item.unitType, labels: [...item.labels], newLabel: '',
     importance: item.importance, eventStart: item.eventStart ?? '', eventEnd: item.eventEnd ?? '',
 });
 
@@ -143,7 +147,7 @@ export function checkDraft(draft: MemoryDraft): DraftProblem | null {
     if (draft.title.trim().length > 240) return 'titleLong';
     if (!draft.content.trim()) return 'content';
     if (draft.content.length > 1_000_000) return 'contentLong';
-    const labels = parseLabels(draft.labels);
+    const labels = addLabel(draft.labels, draft.newLabel);
     if (labels.length > 64 || labels.join(' ').length > 512 || labels.some((label) => label.length > 128)) return 'labels';
     const [start, end] = [draft.eventStart.trim(), draft.eventEnd.trim()];
     if ((start && !isEventDate(start)) || (end && !isEventDate(end))) return 'date';
@@ -154,7 +158,7 @@ export function checkDraft(draft: MemoryDraft): DraftProblem | null {
 export function draftFields(draft: MemoryDraft): MemoryFields {
     const [start, end] = [draft.eventStart.trim(), draft.eventEnd.trim()];
     return {
-        title: draft.title.trim(), content: draft.content, unitType: draft.unitType, labels: parseLabels(draft.labels), importance: draft.importance,
+        title: draft.title.trim(), content: draft.content, unitType: draft.unitType, labels: addLabel(draft.labels, draft.newLabel), importance: draft.importance,
         ...(start ? { eventStart: start } : {}), ...(end ? { eventEnd: end } : {}),
     };
 }
@@ -188,7 +192,7 @@ export const privacyReasonLabel = (reason: string): string =>
     ((REASONS as readonly string[]).includes(reason) ? t(`lmc.memory.reason_${reason as (typeof REASONS)[number]}`) : reason);
 
 const ERRORS = [
-    'network', 'unauthorized', 'memory_forbidden', 'memory_disabled', 'native_memory_disabled', 'memory_not_found', 'memory_conflict',
+    'network', 'unauthorized', 'memory_forbidden', 'memory_disabled', 'native_memory_disabled', 'memory_not_found', 'memory_conflict', 'memory_import_stale_preview',
     'memory_privacy_blocked', 'invalid_memory_input', 'memory_payload_too_large', 'restricted_endpoint', 'memory_timeout',
     'memory_upstream_failed', 'import_too_large', 'invalid_import_page', 'invalid_import_lineage', 'import_source_conflict',
     'invalid_backup', 'restore_target_not_empty', 'memory_backup_too_large', 'memory_token_not_found', 'reindex_stalled',
@@ -209,6 +213,12 @@ export type TokenState = 'active' | 'expired' | 'revoked';
 export function tokenState(token: Pick<MemoryMcpToken, 'revokedAt' | 'expiresAt'>, now: number): TokenState {
     if (token.revokedAt) return 'revoked';
     return token.expiresAt && Date.parse(token.expiresAt) <= now ? 'expired' : 'active';
+}
+
+/** What a personal token reaches, in the server's own terms: a pin limits writing, not the reading of shared spaces. */
+export function tokenScopeText({ pinned, readOnly, admin }: { pinned: string | null; readOnly: boolean; admin: boolean }): string {
+    if (pinned !== null) return t(readOnly ? 'lmc.memory.scopePinnedReadOnly' : 'lmc.memory.scopePinned', { name: pinned });
+    return t(readOnly ? 'lmc.memory.scopeOwnReadOnly' : admin ? 'lmc.memory.scopeOwnAdmin' : 'lmc.memory.scopeOwn');
 }
 
 /** Every reading tool under both of its names; the rest of them write. */
@@ -297,45 +307,48 @@ export function recordIndex(records: readonly NmemRecord[], recordId: string): n
 
 type Conflicts = NmemImportResult['conflicts'];
 /**
- * Choosing one conflict to take over. A record follows another that is in conflict too only together with it,
- * or it would retire a local edit nobody agreed to lose; letting one go lets go of what follows it.
+ * How one conflict can be settled. `own` records were changed here and are decided on their own. A `parent_conflict`
+ * record is new and waits for the earlier version it follows: overwriting that one (`root`) lets it in, nothing else does.
  */
-export function toggleConflict(records: readonly NmemRecord[], conflicts: Conflicts, chosen: ReadonlySet<string>, recordId: string): Set<string> {
-    const next = new Set(chosen);
-    const nameOf = new Map<string, string>();
-    for (const conflict of conflicts) {
-        const index = recordIndex(records, conflict.recordId);
-        if (index >= 0) nameOf.set(records[index].id, conflict.recordId);
-    }
-    const parentOf = (name: string): string | undefined => {
-        const index = recordIndex(records, name);
-        const parent = index >= 0 ? records[index].evolves_from : null;
-        return parent ? nameOf.get(parent) : undefined;
-    };
-    if (!next.has(recordId)) {
-        for (let name: string | undefined = recordId; name && !next.has(name); name = parentOf(name)) next.add(name);
-        return next;
-    }
-    next.delete(recordId);
-    for (let changed = true; changed;) {
-        changed = false;
-        for (const name of next) {
-            const parent = parentOf(name);
-            if (parent && !next.has(parent)) { next.delete(name); changed = true; }
+export type ConflictChoice =
+    | { kind: 'own'; overwriteId: string }
+    | { kind: 'follows'; root: string }
+    /** A remote answer does not say which record it follows. */
+    | { kind: 'follows_unknown' }
+    | { kind: 'parent_missing' }
+    /** The server withheld the id, so there is nothing to name in an approval. */
+    | { kind: 'withheld' };
+
+export function conflictChoices(conflicts: Conflicts, records: readonly NmemRecord[] | null): Map<string, ConflictChoice> {
+    const choices = new Map<string, ConflictChoice>();
+    const waiting = new Set(conflicts.filter(({ reason }) => reason === 'parent_conflict').map(({ recordId }) => recordId));
+    if (!records) {
+        for (const { recordId } of conflicts) {
+            choices.set(recordId, waiting.has(recordId) ? { kind: 'follows_unknown' } : recordId.startsWith('#') ? { kind: 'withheld' } : { kind: 'own', overwriteId: recordId });
         }
+        return choices;
     }
-    return next;
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const recordOf = (recordId: string) => byId.get(recordId) ?? records[recordIndex(records, recordId)];
+    const waitingIds = new Set([...waiting].map((recordId) => recordOf(recordId)?.id));
+    for (const { recordId } of conflicts) {
+        const own = recordOf(recordId);
+        if (!own) { choices.set(recordId, { kind: 'withheld' }); continue; }
+        if (!waiting.has(recordId)) { choices.set(recordId, { kind: 'own', overwriteId: own.id }); continue; }
+        const seen = new Set([own.id]);
+        let parent = own.evolves_from ? byId.get(own.evolves_from) : undefined;
+        while (parent && waitingIds.has(parent.id) && !seen.has(parent.id)) {
+            seen.add(parent.id);
+            parent = parent.evolves_from ? byId.get(parent.evolves_from) : undefined;
+        }
+        choices.set(recordId, parent && !seen.has(parent.id) ? { kind: 'follows', root: parent.id } : { kind: 'parent_missing' });
+    }
+    return choices;
 }
 
-/** The chosen records for a second, overwriting pass. Ones the file replaces keep that state without their successor beside them. */
-export function overwriteRecords(records: readonly NmemRecord[], conflicts: Conflicts, chosen: ReadonlySet<string>): NmemRecord[] {
-    const left = new Set(conflicts.filter(({ recordId }) => !chosen.has(recordId)).map(({ recordId }) => recordIndex(records, recordId)));
-    const replaced = new Set(records.flatMap((record, index) =>
-        (record.evolves_from && (record.evolves_relation ?? 'replaces') === 'replaces' && !left.has(index) ? [record.evolves_from] : [])));
-    const picked = new Set([...chosen].map((recordId) => recordIndex(records, recordId)));
-    return records.filter((_, index) => picked.has(index)).map((record) =>
-        (replaced.has(record.id) && !record.lifecycle_state ? { ...record, lifecycle_state: 'superseded' } : record));
-}
+/** Whether a conflict comes in with these approvals, by record id. */
+export const isConflictTaken = (choice: ConflictChoice | undefined, approved: ReadonlySet<string>) =>
+    (choice?.kind === 'own' && approved.has(choice.overwriteId)) || (choice?.kind === 'follows' && approved.has(choice.root));
 
 const IMPORT_REASONS = ['missing_baseline', 'local_archived', 'local_superseded', 'local_modified', 'local_newer', 'parent_conflict'] as const;
 export const conflictReasonLabel = (reason: string): string =>

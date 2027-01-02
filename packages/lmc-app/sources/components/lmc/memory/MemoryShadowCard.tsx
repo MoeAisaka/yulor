@@ -36,17 +36,19 @@ export const MemoryShadowCard = React.memo(function MemoryShadowCard({ spaces }:
     const [spaceId, setSpaceId] = React.useState(() => open.find(({ kind }) => kind === 'company')?.id ?? open[0]?.id ?? 'shared-all');
     const [text, setText] = React.useState('');
     const [result, setResult] = React.useState<ShadowCompareResult | null>(null);
-    const { busy, error, run } = useAction();
+    const { busy, error, run, cancel } = useAction();
+    // An answer belongs to the questions and the space it was asked for, so a change drops it, on its way or shown.
+    const ask = (change: () => void) => { cancel(); setResult(null); change(); };
     const queries = parseQueries(text);
     const tooMany = queries.length > MAX_QUERIES || queries.some((query) => query.length > 256);
-    const compare = () => void run('compare', () => runShadowCompare({ queries, spaceId, limit: 5 }), setResult);
+    const compare = () => void run('compare', (signal) => runShadowCompare({ queries, spaceId, limit: 5 }, signal), setResult);
     return (
         <Card testID="memory-shadow" icon="git-compare-outline" title={t('lmc.memory.shadowTitle')} hint={t('lmc.memory.shadowHint')}>
             <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {open.map((space) => <Chip key={space.id} label={spaceLabel(space, spaces)} selected={space.id === spaceId} onPress={() => { setSpaceId(space.id); setResult(null); }} />)}
+                {open.map((space) => <Chip key={space.id} testID={`memory-shadow-space-${space.id}`} label={spaceLabel(space, spaces)} selected={space.id === spaceId} onPress={() => ask(() => setSpaceId(space.id))} />)}
             </View>
             <Field label={t('lmc.memory.shadowQueries')} hint={tooMany ? undefined : t('lmc.memory.shadowQueriesHint', { max: MAX_QUERIES })} error={tooMany ? t('lmc.memory.shadowTooMany', { max: MAX_QUERIES }) : null}>
-                <Input testID="memory-shadow-queries" label={t('lmc.memory.shadowQueries')} rows={3} value={text} invalid={tooMany} onChangeText={setText} />
+                <Input testID="memory-shadow-queries" label={t('lmc.memory.shadowQueries')} rows={3} value={text} invalid={tooMany} onChangeText={(next) => ask(() => setText(next))} />
             </Field>
             <View style={{ flexDirection: 'row' }}><MemoryButton testID="memory-shadow-run" icon="play-outline" label={t('lmc.memory.shadowRun')} onPress={compare} disabled={!queries.length || tooMany} busy={busy !== null} /></View>
             <ErrorNotice error={error} />

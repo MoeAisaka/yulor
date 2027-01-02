@@ -14,10 +14,12 @@ import {
 } from '@/sync/apiMemory';
 import { getDateLocale, t } from '@/text';
 import { formatRelativeShort } from '@/utils/lmc/sessionStatusLine';
-import { configSnippets, isReadOnlyToken, isServiceSpaceId, READ_ONLY_TOOLS, spaceLabel, tokenState, type ConfigSnippet } from './memoryModel';
-import { Badge, Card, Chip, CodeBlock, copyText, ErrorNotice, Field, Input, MemoryButton, MText, Notice, ToggleRow, useAction, useMemoryTheme } from './memoryUi';
+import { configSnippets, isReadOnlyToken, isServiceSpaceId, READ_ONLY_TOOLS, spaceLabel, tokenScopeText, tokenState, type ConfigSnippet } from './memoryModel';
+import { Badge, Card, Chip, CodeBlock, copyText, ErrorNotice, Field, Input, MemoryAccessContext, MemoryButton, MText, Notice, ToggleRow, useAction, useMemoryTheme } from './memoryUi';
 
 type Kind = MemoryMcpToken['tokenKind'];
+/** Why no token can be made right now. The server lists and revokes them all the same. */
+export type TokensPaused = 'external' | 'disabled' | 'unavailable' | null;
 const EXPIRY_DAYS = [30, 90, 365, 0] as const;
 const day = (iso: string) => new Date(iso).toLocaleDateString(getDateLocale(), { dateStyle: 'medium' });
 
@@ -49,11 +51,13 @@ const IssuedToken = React.memo(function IssuedToken({ issued, onDone }: { issued
     );
 });
 
-const TokenRow = React.memo(function TokenRow({ token, first, spaces, busy, onRevoke }: { token: MemoryMcpToken; first: boolean; spaces: readonly MemorySpace[]; busy: boolean; onRevoke: () => void }) {
+const TokenRow = React.memo(function TokenRow({ token, first, spaces, admin, busy, onRevoke }: { token: MemoryMcpToken; first: boolean; spaces: readonly MemorySpace[]; admin: boolean; busy: boolean; onRevoke: () => void }) {
     const { theme } = useMemoryTheme();
     const now = Date.now();
     const state = tokenState(token, now);
-    const pinned = token.pinnedSpaceId ? spaces.find(({ id }) => id === token.pinnedSpaceId) : undefined;
+    // Only a person's own space can be pinned, so it has its name even while the list of spaces is out of reach.
+    const pinned: MemorySpace | null = token.pinnedSpaceId
+        ? spaces.find(({ id }) => id === token.pinnedSpaceId) ?? { id: token.pinnedSpaceId, kind: 'personal', writable: true, explicit: token.pinnedSpaceId.split(':').length > 2 } : null;
     const times = [
         t('lmc.memory.tokenCreated', { time: day(token.createdAt) }),
         token.lastUsedAt ? t('lmc.memory.tokenUsed', { time: formatRelativeShort(Date.parse(token.lastUsedAt), now) }) : t('lmc.memory.tokenUnused'),
@@ -69,7 +73,7 @@ const TokenRow = React.memo(function TokenRow({ token, first, spaces, busy, onRe
                 </View>
                 <MText size="caption" mono tone="sub" lines={1}>{token.tokenPrefix}…</MText>
                 {token.ownSpaceId ? <MText size="caption" tone="sub">{[t('lmc.memory.tokenOwn', { name: token.ownSpaceId }), token.readOnlySpaceIds?.length ? t('lmc.memory.tokenReads', { name: token.readOnlySpaceIds.join(', ') }) : null].filter(Boolean).join(' · ')}</MText> : null}
-                {token.pinnedSpaceId ? <MText size="caption" tone="sub">{t('lmc.memory.tokenPinned', { name: pinned ? spaceLabel(pinned, spaces) : token.pinnedSpaceId })}</MText> : null}
+                {token.tokenKind === 'personal' ? <MText testID={`memory-token-scope-${token.id}`} size="caption" tone="sub">{tokenScopeText({ pinned: pinned && spaceLabel(pinned, spaces), readOnly: isReadOnlyToken(token), admin })}</MText> : null}
                 <MText size="micro" tone="sub">{times.join(' · ')}</MText>
             </View>
             {state === 'revoked' ? null : <MemoryButton testID={`memory-token-revoke-${token.id}`} kind="danger" label={t('lmc.memory.revoke')} onPress={onRevoke} busy={busy} />}
@@ -77,9 +81,11 @@ const TokenRow = React.memo(function TokenRow({ token, first, spaces, busy, onRe
     );
 });
 
-const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }: { kind: Kind; spaces: readonly MemorySpace[]; canIssue: boolean }) {
+const TokenSection = React.memo(function TokenSection({ kind, spaces, admin, paused }: { kind: Kind; spaces: readonly MemorySpace[]; admin: boolean; paused: TokensPaused }) {
     const { theme } = useMemoryTheme();
     const service = kind === 'service';
+    const onAccess = React.useContext(MemoryAccessContext);
+    const canIssue = paused === null;
     const [tokens, setTokens] = React.useState<MemoryMcpToken[] | null>(null);
     const [loadError, setLoadError] = React.useState<unknown>(null);
     const [attempt, setAttempt] = React.useState(0);
@@ -97,14 +103,15 @@ const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }
     React.useEffect(() => {
         const controller = new AbortController();
         setLoadError(null);
-        listMcpTokens(kind, controller.signal).then(setTokens, (failure) => { if (!isMemoryAborted(failure)) setLoadError(failure); });
+        listMcpTokens(kind, controller.signal).then(setTokens, (failure) => { if (!isMemoryAborted(failure)) { setLoadError(failure); onAccess(failure); } });
         return () => controller.abort();
-    }, [kind, attempt]);
+    }, [kind, attempt, onAccess]);
 
     const now = Date.now();
     const active = tokens?.filter((token) => tokenState(token, now) === 'active') ?? [];
     const old = tokens?.filter((token) => tokenState(token, now) !== 'active') ?? [];
     const personalSpaces = spaces.filter((space) => space.kind === 'personal' && space.writable);
+    const pinnedSpace = personalSpaces.find(({ id }) => id === pinned);
     const valid = Boolean(name.trim()) && (!service || isServiceSpaceId(ownSpace.trim()));
     const issue = () => {
         const common = { name: name.trim(), ...(days ? { expiresInDays: days } : {}), ...(readOnly ? { allowedTools: READ_ONLY_TOOLS } : {}) };
@@ -126,7 +133,7 @@ const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }
             setAttempt((count) => count + 1);
         });
     };
-    const row = (token: MemoryMcpToken, index: number) => <TokenRow key={token.id} token={token} first={index === 0} spaces={spaces} busy={busy === token.id} onRevoke={() => void revoke(token)} />;
+    const row = (token: MemoryMcpToken, index: number) => <TokenRow key={token.id} token={token} first={index === 0} spaces={spaces} admin={admin} busy={busy === token.id} onRevoke={() => void revoke(token)} />;
 
     return (
         <Card
@@ -137,7 +144,7 @@ const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }
             right={canIssue && !creating && !issued ? <MemoryButton testID={`memory-token-new-${kind}`} kind="primary" icon="add" label={t(service ? 'lmc.memory.newServiceToken' : 'lmc.memory.newPersonalToken')} onPress={() => { clearError(); setCreating(true); }} /> : null}
         >
             {service ? <View style={{ flexDirection: 'row' }}><Badge icon="shield-checkmark-outline" tone="success" label={t('lmc.memory.serviceIsolation')} /></View> : null}
-            {canIssue ? null : <Notice icon="pause-circle-outline" body={t('lmc.memory.tokensPaused')} />}
+            {paused === 'external' || paused === 'disabled' ? <Notice testID={`memory-tokens-paused-${kind}`} icon="pause-circle-outline" body={t(paused === 'disabled' ? 'lmc.memory.tokensPausedDisabled' : 'lmc.memory.tokensPaused')} /> : null}
             {issued ? <IssuedToken issued={issued} onDone={() => setIssued(null)} /> : null}
             {creating && canIssue ? (
                 <View testID={`memory-token-form-${kind}`} style={{ gap: uiSpace.md }}>
@@ -151,14 +158,15 @@ const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }
                             </Field>
                             <ToggleRow testID="memory-token-shared" label={t('lmc.memory.serviceShared')} hint={t('lmc.memory.serviceSharedHint')} value={shared} onChange={setShared} />
                         </>
-                    ) : personalSpaces.length > 1 ? (
-                        <Field label={t('lmc.memory.tokenScope')} hint={t(pinned ? 'lmc.memory.tokenScopePinned' : 'lmc.memory.tokenScopeAll')}>
+                    ) : (
+                        <Field label={t('lmc.memory.tokenScope')}>
                             <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                                <Chip label={t('lmc.memory.tokenScopeMine')} selected={pinned === null} onPress={() => setPinned(null)} />
-                                {personalSpaces.map((space) => <Chip key={space.id} label={spaceLabel(space, spaces)} selected={pinned === space.id} onPress={() => setPinned(space.id)} />)}
+                                <Chip testID="memory-token-scope-own" label={t('lmc.memory.tokenScopeMine')} selected={pinned === null} onPress={() => setPinned(null)} />
+                                {personalSpaces.map((space) => <Chip key={space.id} testID={`memory-token-scope-${space.id}`} label={spaceLabel(space, spaces)} selected={pinned === space.id} onPress={() => setPinned(space.id)} />)}
                             </View>
+                            <MText testID="memory-token-scope-text" size="caption" tone="sub">{tokenScopeText({ pinned: pinnedSpace ? spaceLabel(pinnedSpace, spaces) : pinned, readOnly, admin })}</MText>
                         </Field>
-                    ) : null}
+                    )}
                     <Field label={t('lmc.memory.tokenExpiry')}>
                         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                             {EXPIRY_DAYS.map((count) => <Chip key={count} label={count ? t('lmc.memory.expiryDays', { count }) : t('lmc.memory.tokenNoExpiry')} selected={days === count} onPress={() => setDays(count)} />)}
@@ -186,16 +194,17 @@ const TokenSection = React.memo(function TokenSection({ kind, spaces, canIssue }
 });
 
 /** Access for command-line agents and bots: who holds a token, and the configuration to paste for a new one. */
-export const MemoryMcpTokensPanel = React.memo(function MemoryMcpTokensPanel({ spaces, canIssue, canManageServices }: {
+export const MemoryMcpTokensPanel = React.memo(function MemoryMcpTokensPanel({ spaces, paused, admin, canManageServices }: {
     spaces: readonly MemorySpace[];
-    /** Off while another backend is active: the server then only lists and revokes. */
-    canIssue: boolean;
+    paused: TokensPaused;
+    /** A full administrator's own token may write to shared spaces as well. */
+    admin: boolean;
     canManageServices: boolean;
 }) {
     return (
         <View testID="memory-tokens" style={{ gap: uiSpace.lg }}>
-            <TokenSection kind="personal" spaces={spaces} canIssue={canIssue} />
-            {canManageServices ? <TokenSection kind="service" spaces={spaces} canIssue={canIssue} /> : null}
+            <TokenSection kind="personal" spaces={spaces} admin={admin} paused={paused} />
+            {canManageServices ? <TokenSection kind="service" spaces={spaces} admin={admin} paused={paused} /> : null}
         </View>
     );
 });

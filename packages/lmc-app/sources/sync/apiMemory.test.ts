@@ -86,11 +86,40 @@ describe('the memory client', () => {
         vi.useFakeTimers();
         answer({ queued: 2, nextCursor: 'b' }); answer({ queued: 0, nextCursor: 'b' }); answer({ queued: 1, nextCursor: null });
         const progress = vi.fn();
-        const total = api.reindexMemoryEmbeddings('s', progress);
+        const total = api.reindexMemoryEmbeddings(['s'], { onProgress: progress });
         await vi.advanceTimersByTimeAsync(1_100);
         expect(await total).toBe(3);
         expect(sent()).toEqual(['POST', 'reindex-embeddings', { spaceId: 's', cursor: 'b' }]);
         expect(progress.mock.calls.flat()).toEqual([2, 2, 3]);
+    });
+
+    it('stops indexing at once when nobody waits or another account signs in', async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        answer({ queued: 0, nextCursor: 'b' });
+        const left = api.reindexMemoryEmbeddings(['s', 't'], { signal: controller.signal }).catch((error) => error);
+        await vi.advanceTimersByTimeAsync(10);
+        controller.abort();
+        expect(isMemoryAborted(await left)).toBe(true);
+        answer({ queued: 0, nextCursor: 'b' });
+        const switched = api.reindexMemoryEmbeddings(['s', 't']).catch((error) => error);
+        await vi.advanceTimersByTimeAsync(10);
+        session.token = 'someone-else';
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(isMemoryAborted(await switched)).toBe(true);
+        expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it('commits a remote preview by its token, for the named records, without a key', async () => {
+        answer({});
+        await api.importFromNmem({ spaceId: 's', sourceSpaceId: 'default', dryRun: false, remote: { baseUrl: 'https://old.test' }, previewToken: 'tok', previewDigest: 'd'.repeat(64), overwriteRecordIds: ['a'] });
+        expect(sent()[2]).toEqual({ spaceId: 's', sourceSpaceId: 'default', dryRun: false, remote: { baseUrl: 'https://old.test' }, previewToken: 'tok', previewDigest: 'd'.repeat(64), overwriteRecordIds: ['a'] });
+    });
+
+    it('knows a closed door from a passing failure', () => {
+        const lost = (status: number, code: string) => api.isMemoryAccessLost(new MemoryApiError(status, code));
+        expect([lost(401, 'unauthorized'), lost(403, 'memory_forbidden'), lost(409, 'native_memory_disabled')]).toEqual([true, true, true]);
+        expect([lost(409, 'memory_conflict'), lost(404, 'memory_not_found'), lost(0, 'network'), lost(500, 'unknown')]).toEqual([false, false, false, false]);
     });
 
     it('is an error of its own kind', () => expect(new MemoryApiError(409, 'memory_conflict')).toBeInstanceOf(Error));

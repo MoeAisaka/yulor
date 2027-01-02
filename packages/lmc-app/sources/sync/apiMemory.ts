@@ -151,14 +151,15 @@ export interface NmemRecord {
     evolves_from?: string | null;
     evolves_relation?: MemoryRelation | null;
 }
-export interface NmemImportInput {
-    spaceId: string;
-    sourceSpaceId: string;
-    dryRun?: boolean;
-    overwriteLocal?: boolean;
-    memories?: NmemRecord[];
-    remote?: { baseUrl: string; apiKey?: string; allowPrivateEndpoint?: boolean };
-}
+interface NmemImportPlace { spaceId: string; sourceSpaceId: string }
+/** Local edits give way only for the records named here, never for a whole batch. */
+interface NmemImportCommit { dryRun: false; overwriteRecordIds?: string[] }
+export type NmemFileImport = NmemImportPlace & { memories: NmemRecord[] } & ({ dryRun: true } | NmemImportCommit);
+/** The server keeps what it fetched for a few minutes and hands out a token for it. */
+export type NmemRemotePreview = NmemImportPlace & { dryRun: true; remote: { baseUrl: string; apiKey?: string; allowPrivateEndpoint?: boolean } };
+/** Writes the kept snapshot. Nothing is fetched again, so no key goes along; the token is good for one try. */
+export type NmemRemoteCommit = NmemImportPlace & NmemImportCommit & { remote: { baseUrl: string }; previewToken: string; previewDigest?: string };
+export type NmemImportInput = NmemFileImport | NmemRemotePreview | NmemRemoteCommit;
 export type NmemConflictReason = 'missing_baseline' | 'local_archived' | 'local_superseded' | 'local_modified' | 'local_newer' | 'parent_conflict';
 export interface NmemImportResult {
     dryRun: boolean;
@@ -169,6 +170,9 @@ export interface NmemImportResult {
     wouldUpdate: number;
     /** Everything not written, conflicts included. */
     skipped: number;
+    /** Only with the preview of a remote import. */
+    previewToken?: string;
+    previewDigest?: string;
 }
 
 export interface MemoryBackup {
@@ -232,6 +236,9 @@ export class MemoryApiError extends Error {
 }
 /** The caller moved on, or another account signed in: nobody is waiting for this answer. */
 export const isMemoryAborted = (error: unknown) => error instanceof MemoryApiError && error.code === 'aborted';
+/** The server has closed this to the caller, so a copy already on screen must go as well. */
+export const isMemoryAccessLost = (error: unknown) => error instanceof MemoryApiError
+    && (error.status === 401 || error.status === 403 || error.code === 'native_memory_disabled');
 
 type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; query?: Record<string, string>; signal?: AbortSignal; timeoutMs?: number };
 
@@ -355,8 +362,9 @@ export const getMemoryConfig = (signal?: AbortSignal) => memoryRequest<MemoryCon
 export const updateMemoryConfig = (input: MemoryConfigInput) =>
     memoryRequest<MemoryConfig>('config', { method: 'PUT', body: input });
 
-export const importFromNmem = (input: NmemImportInput) =>
-    memoryRequest<NmemImportResult>('import', { method: 'POST', body: input, timeoutMs: LONG_TIMEOUT_MS });
+/** Only a preview takes a signal: a write that was sent runs to its end. */
+export const importFromNmem = (input: NmemImportInput, signal?: AbortSignal) =>
+    memoryRequest<NmemImportResult>('import', { method: 'POST', body: input, signal, timeoutMs: LONG_TIMEOUT_MS });
 
 /** The file as the server wrote it, ready to be saved. */
 export const exportMemoryBackup = (spaceId: string) => memoryText('export', { query: { spaceId }, timeoutMs: LONG_TIMEOUT_MS });
@@ -371,27 +379,41 @@ export const resyncResourceHubToMemory = (dryRun = false) =>
 export const listDistillRuns = async (limit = 20, signal?: AbortSignal) =>
     (await memoryRequest<{ runs: MemoryDistillRun[] }>('distill/runs', { query: { limit: String(limit) }, signal })).runs;
 
-export const runShadowCompare = (input: { queries: string[]; spaceId?: string; limit?: number }) =>
-    memoryRequest<ShadowCompareResult>('shadow-compare', { method: 'POST', body: input, timeoutMs: LONG_TIMEOUT_MS });
+export const runShadowCompare = (input: { queries: string[]; spaceId?: string; limit?: number }, signal?: AbortSignal) =>
+    memoryRequest<ShadowCompareResult>('shadow-compare', { method: 'POST', body: input, signal, timeoutMs: LONG_TIMEOUT_MS });
 
 const REINDEX_WAIT_MS = 1_000;
 const REINDEX_MAX_WAITS = 60;
 
-/** Queues every active memory of a space for a new vector, waiting whenever the server's queue is full. */
-export async function reindexMemoryEmbeddings(spaceId: string, onProgress?: (queued: number) => void): Promise<number> {
-    let cursor: string | undefined;
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); }
+    signal?.addEventListener('abort', done);
+});
+
+/**
+ * Queues every active memory of these spaces for a new vector, waiting whenever the server's queue is full.
+ * Ends with `aborted` at the next page once nobody waits for it or another account has signed in.
+ */
+export async function reindexMemoryEmbeddings(spaceIds: readonly string[], { onProgress, signal }: { onProgress?: (queued: number) => void; signal?: AbortSignal } = {}): Promise<number> {
+    const identity = sync.getCredentials()?.token;
     let total = 0;
-    let waits = 0;
-    for (;;) {
-        const page: { queued: number; nextCursor: string | null } = await memoryRequest('reindex-embeddings', { method: 'POST', body: { spaceId, ...(cursor ? { cursor } : {}) } });
-        total += page.queued;
-        onProgress?.(total);
-        if (page.nextCursor === null) return total;
-        if (page.queued === 0) {
-            waits += 1;
-            if (waits > REINDEX_MAX_WAITS) throw new MemoryApiError(503, 'reindex_stalled');
-            await new Promise((resolve) => setTimeout(resolve, REINDEX_WAIT_MS));
-        } else waits = 0;
-        cursor = page.nextCursor || cursor;
+    for (const spaceId of spaceIds) {
+        let cursor: string | undefined;
+        let waits = 0;
+        for (;;) {
+            if (signal?.aborted || sync.getCredentials()?.token !== identity) throw new MemoryApiError(0, 'aborted');
+            const page: { queued: number; nextCursor: string | null } = await memoryRequest('reindex-embeddings', { method: 'POST', body: { spaceId, ...(cursor ? { cursor } : {}) }, signal });
+            total += page.queued;
+            onProgress?.(total);
+            if (page.nextCursor === null) break;
+            if (page.queued === 0) {
+                waits += 1;
+                if (waits > REINDEX_MAX_WAITS) throw new MemoryApiError(503, 'reindex_stalled');
+                await pause(REINDEX_WAIT_MS, signal);
+            } else waits = 0;
+            cursor = page.nextCursor || cursor;
+        }
     }
+    return total;
 }

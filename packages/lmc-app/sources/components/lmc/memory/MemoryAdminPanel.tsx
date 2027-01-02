@@ -9,7 +9,6 @@ import {
     reindexMemoryEmbeddings,
     restoreMemoryBackup,
     resyncResourceHubToMemory,
-    updateMemoryConfig,
     type MemoryBackend,
     type MemoryConfig,
     type MemoryDistillRun,
@@ -21,8 +20,9 @@ import { SegmentedTabs } from '../SegmentedTabs';
 import { showToast } from '../Toast';
 import { MemoryImportCard } from './MemoryImportCard';
 import { MemoryShadowCard } from './MemoryShadowCard';
+import type { MemorySettings } from './MemoryPage';
 import { readBackupHeader, spaceLabel } from './memoryModel';
-import { Badge, Card, Chip, ErrorNotice, Field, Input, MemoryButton, MText, Notice, pickJsonFile, saveJsonFile, ToggleRow, useAction, useMemoryTheme } from './memoryUi';
+import { Badge, Card, Chip, ErrorNotice, Field, Input, MemoryAccessContext, MemoryButton, MText, Notice, pickJsonFile, saveJsonFile, ToggleRow, useAction, useMemoryTheme } from './memoryUi';
 
 /** What the server takes in one request. */
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -30,24 +30,20 @@ const BACKENDS: readonly MemoryBackend[] = ['native', 'dual-shadow', 'external-n
 const backendKey = { native: 'native', 'dual-shadow': 'dual', 'external-nmem': 'external' } as const;
 const when = (iso: string) => new Date(iso).toLocaleString(getDateLocale(), { dateStyle: 'short', timeStyle: 'short' });
 
-const BackendCard = React.memo(function BackendCard({ config, onConfig }: { config: MemoryConfig; onConfig: (config: MemoryConfig) => void }) {
-    const { busy, error, run } = useAction();
-    const [overridden, setOverridden] = React.useState(false);
+const BackendCard = React.memo(function BackendCard({ config, settings }: { config: MemoryConfig; settings: MemorySettings }) {
+    const { update, switching, overridden } = settings;
+    const { error, run } = useAction();
     const active = config.memoryBackend;
     const choose = async (next: MemoryBackend) => {
-        if (next === active || busy) return;
+        if (next === active || switching) return;
         if (!await Modal.confirm(t('lmc.memory.backendSwitchTitle', { name: t(`lmc.memory.backend_${backendKey[next]}` as const) }), t(`lmc.memory.backendHint_${backendKey[next]}` as const), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.backendSwitch') })) return;
-        void run('switch', () => updateMemoryConfig({ memoryBackend: next }), (answer) => {
-            // An environment variable on the server wins over what is saved here.
-            setOverridden(answer.memoryBackend !== next);
-            onConfig(answer);
-        });
+        void run('switch', () => update({ memoryBackend: next }));
     };
     return (
         <Card testID="memory-backend" icon="swap-horizontal-outline" title={t('lmc.memory.backendTitle')} hint={t('lmc.memory.backendHint')} right={<Badge testID="memory-backend-active" icon="ellipse" tone={active === 'external-nmem' ? 'warning' : 'success'} label={t(`lmc.memory.backend_${backendKey[active]}` as const)} />}>
             <SegmentedTabs compact testID="memory-backend-tabs" idPrefix="memory-backend" selected={active} onSelect={(next) => void choose(next)} items={BACKENDS.map((value) => ({ value, label: t(`lmc.memory.backendShort_${backendKey[value]}` as const), accessibilityLabel: t(`lmc.memory.backend_${backendKey[value]}` as const) }))} />
             <View nativeID={`memory-backend-panel-${active}`} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: uiSpace.sm }}>
-                {busy ? <ActivityIndicator size="small" /> : null}
+                {switching ? <ActivityIndicator testID="memory-backend-switching" size="small" /> : null}
                 <MText size="caption" tone="sub" style={{ flex: 1 }}>{t(`lmc.memory.backendHint_${backendKey[active]}` as const)}</MText>
             </View>
             {overridden ? <Notice testID="memory-backend-overridden" tone="warning" icon="lock-closed-outline" body={t('lmc.memory.backendOverridden')} /> : null}
@@ -66,17 +62,23 @@ const isAddress = (value: string) => {
 };
 const wholeNumber = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : NaN);
 
-const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, onConfig }: { config: MemoryConfig; spaces: readonly MemorySpace[]; onConfig: (config: MemoryConfig) => void }) {
+const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, update }: { config: MemoryConfig; spaces: readonly MemorySpace[]; update: MemorySettings['update'] }) {
     const saved = config.embedding;
     const fresh = React.useCallback((value: MemoryConfig['embedding']) => ({
         enabled: value.enabled, baseUrl: value.baseUrl ?? '', model: value.model ?? '', dims: value.dims ? String(value.dims) : '',
         timeoutMs: String(value.timeoutMs), allowPrivateEndpoint: value.allowPrivateEndpoint, apiKey: '',
     }), []);
     const [form, setForm] = React.useState(() => fresh(saved));
-    const [queued, setQueued] = React.useState<number | null>(null);
+    const [queued, setQueued] = React.useState(0);
+    const [rebuilt, setRebuilt] = React.useState(false);
     const { busy, error, run, clearError } = useAction();
-    React.useEffect(() => setForm(fresh(saved)), [saved, fresh]);
-    const change = (patch: Partial<typeof form>) => { clearError(); setQueued(null); setForm((current) => ({ ...current, ...patch })); };
+    const rebuild = useAction();
+    // Settings read again without a change leave what is being typed alone.
+    const savedKey = JSON.stringify(saved);
+    const latest = React.useRef(saved);
+    latest.current = saved;
+    React.useEffect(() => setForm(fresh(latest.current)), [savedKey, fresh]);
+    const change = (patch: Partial<typeof form>) => { clearError(); setRebuilt(false); setForm((current) => ({ ...current, ...patch })); };
     const baseUrl = form.baseUrl.trim();
     const dims = form.dims.trim() ? wholeNumber(form.dims) : null;
     const timeoutMs = wholeNumber(form.timeoutMs);
@@ -93,17 +95,22 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, onConf
             timeoutMs, allowPrivateEndpoint: form.allowPrivateEndpoint, ...(apiKey !== undefined ? { apiKey } : {}),
         },
     });
-    const save = (rebuild: boolean) => void run(rebuild ? 'rebuild' : 'save', async () => {
-        const answer = await updateMemoryConfig(body(form.apiKey || undefined));
-        if (rebuild && answer.embedding.enabled) {
-            let total = 0;
+    // The settings are in effect and the typed key is gone before any indexing starts; that has its own progress and its own errors.
+    const settle = (answer: MemoryConfig) => setForm(fresh(answer.embedding));
+    const save = (thenRebuild: boolean) => {
+        setRebuilt(false);
+        rebuild.clearError();
+        void run(thenRebuild ? 'rebuild' : 'save', () => update(body(form.apiKey || undefined)), (answer) => {
+            settle(answer);
+            showToast(t('lmc.memory.saved'), 'success');
+            if (!thenRebuild || !answer.embedding.enabled || answer.memoryBackend === 'external-nmem') return;
             // The server never sends confidential texts out to be indexed, and a service space is not ours to read.
-            for (const space of spaces.filter(({ kind }) => kind !== 'service' && kind !== 'confidential')) total += await reindexMemoryEmbeddings(space.id);
-            setQueued(total);
-        }
-        return answer;
-    }, (answer) => { onConfig(answer); showToast(t('lmc.memory.saved'), 'success'); });
-    const clearKey = () => void run('key', () => updateMemoryConfig(body(null)), onConfig);
+            const open = spaces.filter(({ kind }) => kind !== 'service' && kind !== 'confidential').map(({ id }) => id);
+            setQueued(0);
+            void rebuild.run('reindex', (signal) => reindexMemoryEmbeddings(open, { signal, onProgress: (count) => { if (!signal.aborted) setQueued(count); } }), (count) => { setQueued(count); setRebuilt(true); });
+        });
+    };
+    const clearKey = () => void run('key', () => update(body(null)), settle);
 
     return (
         <Card testID="memory-embedding" icon="git-network-outline" title={t('lmc.memory.embeddingTitle')} hint={t('lmc.memory.embeddingHint')}>
@@ -130,10 +137,12 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, onConf
             </Field>
             <ToggleRow testID="memory-embedding-private" label={t('lmc.memory.allowPrivate')} hint={t('lmc.memory.allowPrivateHint')} value={form.allowPrivateEndpoint} onChange={(allowPrivateEndpoint) => change({ allowPrivateEndpoint })} />
             <ErrorNotice error={error} />
-            {queued !== null ? <Notice testID="memory-reindexed" tone="success" icon="checkmark-circle-outline" body={t('lmc.memory.reindexQueued', { count: queued })} /> : null}
+            <ErrorNotice testID="memory-reindex-error" error={rebuild.error} />
+            {rebuild.busy ? <Notice testID="memory-reindexing" icon="sync-outline" body={t('lmc.memory.reindexing', { count: queued })} /> : null}
+            {rebuilt ? <Notice testID="memory-reindexed" tone="success" icon="checkmark-circle-outline" body={t('lmc.memory.reindexQueued', { count: queued })} /> : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm }}>
                 <MemoryButton testID="memory-embedding-save" label={t('common.save')} onPress={() => save(false)} disabled={!valid || busy !== null} busy={busy === 'save'} />
-                {native ? <MemoryButton testID="memory-embedding-rebuild" kind="primary" icon="refresh" label={t('lmc.memory.saveAndReindex')} onPress={() => save(true)} disabled={!valid || !form.enabled || busy !== null} busy={busy === 'rebuild'} /> : null}
+                {native ? <MemoryButton testID="memory-embedding-rebuild" kind="primary" icon="refresh" label={t('lmc.memory.saveAndReindex')} onPress={() => save(true)} disabled={!valid || !form.enabled || busy !== null || rebuild.busy !== null} busy={busy === 'rebuild' || rebuild.busy !== null} /> : null}
             </View>
         </Card>
     );
@@ -180,6 +189,7 @@ const statText = (stats: Record<string, unknown>) => Object.entries(stats)
 
 const RunsCard = React.memo(function RunsCard() {
     const { theme } = useMemoryTheme();
+    const onAccess = React.useContext(MemoryAccessContext);
     const [runs, setRuns] = React.useState<MemoryDistillRun[] | null>(null);
     const [loadError, setLoadError] = React.useState<unknown>(null);
     const [attempt, setAttempt] = React.useState(0);
@@ -188,9 +198,9 @@ const RunsCard = React.memo(function RunsCard() {
     React.useEffect(() => {
         const controller = new AbortController();
         setLoadError(null);
-        listDistillRuns(20, controller.signal).then(setRuns, (failure) => { if (!isMemoryAborted(failure)) setLoadError(failure); });
+        listDistillRuns(20, controller.signal).then(setRuns, (failure) => { if (!isMemoryAborted(failure)) { setLoadError(failure); onAccess(failure); } });
         return () => controller.abort();
-    }, [attempt]);
+    }, [attempt, onAccess]);
     const resync = (dryRun: boolean) => void run(dryRun ? 'preview' : 'resync', () => resyncResourceHubToMemory(dryRun), (value) => { setResult({ dryRun, value }); setAttempt((count) => count + 1); });
     return (
         <Card testID="memory-runs" icon="library-outline" title={t('lmc.memory.resyncTitle')} hint={t('lmc.memory.resyncHint')}>
@@ -224,22 +234,21 @@ const RunsCard = React.memo(function RunsCard() {
 });
 
 /** Running the memory of the whole server. Full administrators only, as on the server. */
-export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ config, error, spaces, width, onConfig, onRetry, onImported }: {
-    config: MemoryConfig | null;
-    error: unknown;
+export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ settings, spaces, width, onRetry, onImported }: {
+    settings: MemorySettings;
     spaces: readonly MemorySpace[];
     width: number;
-    onConfig: (config: MemoryConfig) => void;
     onRetry: () => void;
     onImported: () => void;
 }) {
     const { theme } = useMemoryTheme();
+    const { config, error, update } = settings;
     if (!config) return error ? <ErrorNotice error={error} onRetry={onRetry} /> : <ActivityIndicator color={theme.colors.textSecondary} />;
     const external = config.memoryBackend === 'external-nmem';
     const columns = width >= 980 && !external;
     const left = (
         <>
-            <EmbeddingCard config={config} spaces={spaces} onConfig={onConfig} />
+            <EmbeddingCard config={config} spaces={spaces} update={update} />
             {external ? null : <RunsCard />}
         </>
     );
@@ -253,7 +262,9 @@ export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ config, e
     );
     return (
         <View testID="memory-admin" style={{ gap: uiSpace.lg }}>
-            <BackendCard config={config} onConfig={onConfig} />
+            <BackendCard config={config} settings={settings} />
+            {/* Shown next to what was known before, which may be out of date. */}
+            <ErrorNotice testID="memory-config-error" error={error} onRetry={onRetry} />
             <View style={{ flexDirection: columns ? 'row' : 'column', alignItems: columns ? 'flex-start' : 'stretch', gap: uiSpace.lg }}>
                 <View style={{ ...(columns ? { flex: 1 } : {}), minWidth: 0, gap: uiSpace.lg }}>{columns ? left : external ? <>{right}{left}</> : left}</View>
                 {external ? null : <View style={{ ...(columns ? { flex: 1 } : {}), minWidth: 0, gap: uiSpace.lg }}>{right}</View>}
