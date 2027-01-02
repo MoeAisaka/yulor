@@ -440,6 +440,12 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         const undated = { ...delta[0], updated_at: undefined };
         expect((await load([undated])).conflicts).toMatchObject([{ recordId: 'edited' }]);
         expect((await get('edited')).content).toBe('local text');
+        const selective = await load(delta, { overwriteRecordIds: ['edited'] });
+        expect(selective.updated).toBe(1);
+        expect(selective.conflicts.map((row: { recordId: string }) => row.recordId)).toEqual(expected.slice(1));
+        expect((await get('edited')).content).toBe('initial');
+        expect((await get('metadata')).labelsJson).toBe(JSON.stringify(['local']));
+        await patch('edited', { content: 'second local edit' });
         expect(await load(delta, { overwriteLocal: true })).toMatchObject({ updated: 5, conflicts: [] });
         expect((await get('edited')).content).toBe('initial');
         expect((await get('archived')).lifecycleState).toBe('active');
@@ -472,6 +478,9 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect(await load([...chain, other])).toMatchObject({ inserted: 1,
             conflicts: [{ recordId: 'leaf', reason: 'parent_conflict' }, { recordId: 'child', reason: 'parent_conflict' }] });
         expect(await db.lmcMemoryUnit.findUnique({ where: { id: parent.id } })).toMatchObject({ title: 'local', lifecycleState: 'active' });
+        const childOnly = await request('import', { spaceId, sourceSpaceId: 'default', memories: chain,
+            overwriteRecordIds: ['child'] });
+        expect(childOnly.json()).toMatchObject({ inserted: 0, conflicts: [{ recordId: 'leaf' }, { recordId: 'child' }] });
         expect(await load(chain, true)).toMatchObject({ inserted: 2, conflicts: [] });
         expect(await db.lmcMemoryUnit.findUnique({ where: { id: parent.id } })).toMatchObject({ lifecycleState: 'superseded' });
     });
@@ -514,8 +523,13 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             .mockResolvedValueOnce({ memories: [{ id: 'parent', title: 'parent', content: 'first', label_ids: ['label'] }],
                 pagination: { has_more: false } });
         try {
-            const response = await request('import', { sourceSpaceId: 'default', spaceId, remote: { baseUrl: 'https://upstream' } });
-            expect(response.json(), response.body).toMatchObject({ inserted: 2 });
+            const input = { sourceSpaceId: 'default', spaceId, remote: { baseUrl: 'https://upstream' } };
+            const preview = await request('import', { ...input, dryRun: true });
+            expect(preview.json()).toMatchObject({ wouldInsert: 2, inserted: 0, previewToken: expect.any(String),
+                previewDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+            const response = await request('import', { ...input, previewToken: preview.json().previewToken });
+            expect(response.json()).toMatchObject({ inserted: 2 });
+            expect(upstream).toHaveBeenCalledTimes(2);
             expect(upstream.mock.calls[1][3]?.get('offset')).toBe('1');
             expect(upstream.mock.calls[1][3]?.get('space_id')).toBe('default');
             const items = (await request('search', { spaceId })).json().items;
@@ -523,6 +537,126 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
             expect(items).toContainEqual(expect.objectContaining({ unitType: 'plan', evolvesRelation: 'enriches' }));
             expect(items).toContainEqual(expect.objectContaining({ labels: ['label'] }));
         } finally { upstream.mockRestore(); }
+    });
+
+    it('pins remote bytes, detects local edits after preview and only overwrites reviewed source IDs', async () => {
+        const spaceId = personal + ':review';
+        await request('spaces', { subspace: 'review' });
+        const mapping = { spaceId, sourceSpaceId: 'default' };
+        const remote = { baseUrl: 'https://upstream' };
+        const initial = ['a', 'b'].map(id => ({ id, title: id, content: 'original' }));
+        const get = (key: string) => db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId, sourceRef: 'nmem:' + key } });
+        const edit = async (key: string, content: string) => {
+            const id = (await get(key)).id;
+            expect((await request('memories', { spaceId, id, patch: { content } }, actor.id, 'PATCH')).statusCode).toBe(200);
+        };
+        await request('import', { ...mapping, memories: initial });
+        await edit('a', 'local a');
+        const memories = [...initial, { id: 'c', title: 'c', content: 'original' }]
+            .map(row => ({ ...row, content: 'previewed ' + row.id }));
+        const upstream = vi.spyOn(config, 'requestJson').mockResolvedValue({ memories, pagination: { has_more: false } });
+        const preview = async () => {
+            const result = await request('import', { ...mapping, remote, dryRun: true });
+            expect(result.statusCode).toBe(200);
+            return result.json();
+        };
+        const commit = (previewToken: string, extra = {}) => request('import', {
+            ...mapping, remote, previewToken, overwriteRecordIds: ['a'], ...extra,
+        });
+        try {
+            const first = await preview();
+            expect(first).toMatchObject({ wouldInsert: 1, wouldUpdate: 1, conflicts: [{ recordId: 'a' }] });
+            await edit('b', 'local b');
+            const stale = await commit(first.previewToken);
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ error: 'memory_import_stale_preview' });
+            expect((await get('a')).content).toBe('local a');
+            expect((await get('b')).content).toBe('local b');
+            expect(await db.lmcMemoryUnit.count({ where: { spaceId } })).toBe(2);
+            expect(upstream).toHaveBeenCalledTimes(1);
+
+            const second = await preview();
+            expect(second.conflicts).toEqual(expect.arrayContaining(['a', 'b'].map(recordId => expect.objectContaining({ recordId }))));
+            memories[0].content = 'changed upstream';
+            const result = await commit(second.previewToken, { previewDigest: second.previewDigest, overwriteLocal: true });
+            expect(result.json()).toMatchObject({ inserted: 1, updated: 1, conflicts: [{ recordId: 'b', reason: 'local_modified' }] });
+            expect((await get('a')).content).toBe('previewed a');
+            expect((await get('b')).content).toBe('local b');
+            expect((await commit(second.previewToken)).statusCode).toBe(409);
+            expect(upstream).toHaveBeenCalledTimes(2);
+
+            const third = await preview();
+            await edit('b', 'newer local b');
+            expect((await commit(third.previewToken, { overwriteRecordIds: ['b'] })).statusCode).toBe(409);
+            expect((await get('b')).content).toBe('newer local b');
+        } finally { upstream.mockRestore(); }
+    });
+
+    it('checks the source mapping and implicit parent state even when only a new child is in the remote delta', async () => {
+        const spaceId = personal + ':remote-parent';
+        await request('spaces', { subspace: 'remote-parent' });
+        const mapping = { spaceId, sourceSpaceId: 'default' };
+        await request('import', { ...mapping, memories: [{ id: 'parent', title: 'initial', content: 'first' }] });
+        const input = { ...mapping, remote: { baseUrl: 'https://upstream' } };
+        const upstream = vi.spyOn(config, 'requestJson').mockResolvedValue({
+            memories: [{ id: 'child', title: 'new', content: 'second', evolves_from: 'parent' }],
+            pagination: { has_more: false },
+        });
+        try {
+            const preview = (await request('import', { ...input, dryRun: true })).json();
+            expect(preview.wouldInsert).toBe(1);
+            const commit = { ...input, previewToken: preview.previewToken };
+            expect((await request('import', { ...commit, sourceSpaceId: 'other' })).statusCode).toBe(409);
+            const parent = await db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId, sourceRef: 'nmem:parent' } });
+            // Detect changed fields even if another writer preserves timestamp precision.
+            await db.lmcMemoryUnit.update({ where: { id: parent.id }, data: { title: 'edited', updatedAt: parent.updatedAt } });
+            expect((await request('import', commit)).json()).toEqual({ error: 'memory_import_stale_preview' });
+            expect(await db.lmcMemoryUnit.findMany({ where: { spaceId } })).toMatchObject([{ title: 'edited', lifecycleState: 'active' }]);
+            expect(upstream).toHaveBeenCalledTimes(1);
+        } finally { upstream.mockRestore(); }
+    });
+
+    it('rejects unbound, expired, evicted and unreviewed remote commits without contacting the provider', async () => {
+        const shared = { spaceId: 'shared-all', sourceSpaceId: 'shared-all' };
+        const input = { ...shared, remote: { baseUrl: 'https://upstream' } };
+        const upstream = vi.spyOn(config, 'requestJson').mockResolvedValue({ memories: [], pagination: { has_more: false } });
+        const preview = async (suffix = '') => (await request('import', {
+            ...input, dryRun: true, remote: { baseUrl: input.remote.baseUrl + suffix, apiKey: randomUUID() },
+        })).json().previewToken;
+        const stale = async (extra: object, account = actor.id) => {
+            const reply = await request('import', { ...input, ...extra }, account);
+            expect(reply.statusCode).toBe(409);
+            expect(reply.json()).toEqual({ error: 'memory_import_stale_preview' });
+        };
+        const where = { id: 'manager' };
+        try {
+            expect((await request('import', { ...input, dryRun: true }, '')).statusCode).toBe(401);
+            await stale({});
+            expect(upstream).not.toHaveBeenCalled();
+            const previewToken = await preview();
+            expect((await request('import', { ...input, previewToken }, 'member1')).statusCode).toBe(403);
+            await db.account.update({ where, data: { role: 'admin' } });
+            await stale({ previewToken }, 'manager');
+            await stale({ previewToken, remote: { baseUrl: 'https://upstream/other' } });
+            await stale({ previewToken, spaceId: personal });
+            await stale({ previewToken, previewDigest: '0'.repeat(64) });
+            expect((await request('import', { ...input, previewToken, overwriteLocal: true })).statusCode).toBe(400);
+            await stale({ previewToken, overwriteRecordIds: ['unseen'] });
+            expect(upstream).toHaveBeenCalledTimes(1);
+
+            const commits = await Promise.all([1, 2].map(() => request('import', { ...input, previewToken })));
+            expect(commits.map(reply => reply.statusCode).sort()).toEqual([200, 409]);
+            const oldest = await preview();
+            for (let i = 0; i < 8; i++) await preview('/' + i);
+            await stale({ previewToken: oldest });
+            const expiring = await preview();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000);
+            try { await stale({ previewToken: expiring }); } finally { clock.mockRestore(); }
+            expect(upstream).toHaveBeenCalledTimes(11);
+        } finally {
+            upstream.mockRestore();
+            await db.account.update({ where, data: { role: 'co_admin' } });
+        }
     });
 
     it('imports UUIDs and dates, updates upstream edits in place and reports only the rejected identifier', async () => {

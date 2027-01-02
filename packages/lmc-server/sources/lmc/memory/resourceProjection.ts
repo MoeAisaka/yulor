@@ -3,6 +3,7 @@ import { authorMatcher, normalizeMemoryText, sanitizeMemory } from './sanitizer'
 
 type Resource = ReturnType<typeof publicIndexSource>['resources'][number];
 
+const configFile = /(?<![\w.-])\.(?:env(?:\.(?:development|test|production|staging))?|config)\.local(?![\w-]|\.[\w-]|:\d)/gi;
 const internalHost = /\b(?:localhost|[a-z0-9_-]+\.(?:internal|intranet|corp|local|localdomain|lan|private))\b/i;
 
 export function resourceFields(r: Resource) {
@@ -11,7 +12,7 @@ export function resourceFields(r: Resource) {
     const sourceRef = 'resource:' + r.id;
     const text = normalizeMemoryText([r.name, summary, ...labels, sourceRef].join('\n'));
     if (sanitizeMemory(text).blocked || /(?:\w+:\/\/|www\.|\b(?:\d{1,3}\.){3}\d{1,3}\b)/i.test(text)
-        || internalHost.test(text) || authorMatcher(r.authorNames)(text)) return null;
+        || internalHost.test(text.replace(configFile, ' ')) || authorMatcher(r.authorNames)(text)) return null;
     const content = [labels.join(' · '), Array.from(summary).slice(0, 480).join(''),
         '/resources?id=' + encodeURIComponent(r.id)].filter(Boolean).join('\n');
     if (sanitizeMemory(content).blocked) return null;

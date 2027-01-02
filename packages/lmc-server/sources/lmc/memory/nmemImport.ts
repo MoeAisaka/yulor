@@ -22,12 +22,71 @@ const record = z.strictObject({
 });
 export const importInput = z.strictObject({
     spaceId, sourceSpaceId: sourceSpace, dryRun: z.boolean().default(false), overwriteLocal: z.boolean().default(false),
+    overwriteRecordIds: z.array(sourceId).max(10000).refine(ids => new Set(ids).size === ids.length).optional(),
+    previewToken: z.string().regex(/^[\w-]{1,128}$/).optional(),
+    previewDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     memories: z.array(record).max(10000).optional(),
     remote: z.strictObject({ baseUrl: z.url().max(2048), apiKey: z.string().max(8192).optional(),
         allowPrivateEndpoint: z.boolean().default(false) }).optional(),
-}).refine(i => !!i.memories !== !!i.remote);
+}).refine(i => {
+    if (!!i.memories === !!i.remote) return false;
+    if (i.memories) {
+        const ids = new Set(i.memories.map(row => row.id));
+        return !i.previewToken && !i.previewDigest && !i.overwriteRecordIds?.some(id => !ids.has(id));
+    }
+    if (i.dryRun) return !i.previewToken && !i.previewDigest && !i.overwriteLocal && !i.overwriteRecordIds?.length;
+    return !i.overwriteLocal || !!i.overwriteRecordIds?.length;
+});
 type Input = z.output<typeof importInput>;
 type RecordInput = z.output<typeof record>;
+
+const previewTtl = 15 * 60_000;
+const previewLimit = 8;
+type Preview = {
+    binding: string; snapshot: string; localDigest: string; previewDigest: string;
+    conflicts: ReadonlySet<string>; expiresAt: number; timer: NodeJS.Timeout;
+};
+
+function stale(): never { throw new MemoryError(409, 'memory_import_stale_preview'); }
+
+// One cache per server. Keep only the validated records as immutable JSON,
+// never the remote request, its credentials or a mutable provider response.
+export class ImportPreviews {
+    private readonly entries = new Map<string, Preview>();
+
+    private drop(token: string) {
+        clearTimeout(this.entries.get(token)?.timer);
+        this.entries.delete(token);
+    }
+
+    clear() {
+        for (const token of this.entries.keys()) this.drop(token);
+    }
+
+    save(binding: string, items: RecordInput[], localDigest: string, conflicts: Set<string>) {
+        const snapshot = JSON.stringify(items);
+        const previewDigest = createHash('sha256').update(binding).update(localDigest).update(snapshot).digest('hex');
+        const previewToken = randomUUID();
+        if (this.entries.size >= previewLimit) this.drop(this.entries.keys().next().value!);
+        this.entries.set(previewToken, {
+            binding, snapshot, localDigest, previewDigest, conflicts, expiresAt: Date.now() + previewTtl,
+            timer: setTimeout(() => this.drop(previewToken), previewTtl).unref(),
+        });
+        return { previewToken, previewDigest };
+    }
+
+    take(binding: string, input: Input) {
+        const token = input.previewToken;
+        if (!token) stale();
+        const entry = this.entries.get(token);
+        if (!entry || entry.binding !== binding || entry.expiresAt <= Date.now()
+            || (input.previewDigest && input.previewDigest !== entry.previewDigest)
+            || input.overwriteRecordIds?.some(id => !entry.conflicts.has(id))) stale();
+        // Consume synchronously before awaiting the space lock, including on a failed write.
+        this.drop(token);
+        return entry;
+    }
+}
 
 // Unlike the search hash, this baseline covers exact prose and editable metadata.
 // Only a successful import advances it. Local edits leave it intact.
@@ -94,7 +153,7 @@ export function lineage(items: RecordInput[]) {
 }
 
 // An explicit one-space mapping prevents a legacy default or wildcard from becoming a global grant.
-export async function importNmem(access: Access, input: Input) {
+export async function importNmem(access: Access, input: Input, previews: ImportPreviews) {
     if (!isAdmin(access.actor)) denied();
     const source = input.sourceSpaceId;
     const space = serviceSpaceId.safeParse(input.spaceId).success
@@ -105,17 +164,40 @@ export async function importNmem(access: Access, input: Input) {
     if ((source === 'exec-conf' || source.startsWith('personal:') || source.startsWith('specialist:')) && source !== space.id) denied();
     if (space.kind === 'company' && source !== 'shared-all') denied();
     if (space.kind === 'dept' && source !== space.id && source !== 'dept-' + space.deptId) denied();
-    const items = input.memories ?? await fetchRecords(input.remote!, source);
+    let items: RecordInput[];
+    let binding: string | undefined;
+    let pinned: Preview | undefined;
+    if (input.remote) {
+        binding = createHash('sha256')
+            .update(JSON.stringify([access.actor.id, space.id, source, input.remote.baseUrl])).digest('hex');
+        if (input.dryRun) {
+            items = await fetchRecords(input.remote, source);
+        } else {
+            pinned = previews.take(binding, input);
+            items = z.array(record).parse(JSON.parse(pinned.snapshot));
+        }
+    } else {
+        items = input.memories!;
+    }
+    const approved = new Set(input.overwriteRecordIds);
+    const overwriteAll = !input.remote && input.overwriteLocal && input.overwriteRecordIds === undefined;
     const replaced = lineage(items);
-    const { fresh, edits, conflicts } = await db.$transaction(async tx => {
+    const { fresh, edits, conflicts, localDigest } = await db.$transaction(async tx => {
         await lockSpace(tx, space);
         const refs = new Set(items.flatMap(item => [item.id, ...(item.evolves_from ? [item.evolves_from] : [])]));
         const previous = await tx.lmcMemoryUnit.findMany({ where: {
             spaceId: space.id, sourceKind: 'nmem_import', sourceRef: { in: [...refs].map(id => 'nmem:' + id) },
         },
-            select: { id: true, sourceRef: true, lastImportHash: true, evolvesFromId: true, evolvesRelation: true,
+            orderBy: { id: 'asc' },
+            select: { id: true, createdAt: true, sourceRef: true, lastImportHash: true, evolvesFromId: true, evolvesRelation: true,
                 title: true, content: true, labelsJson: true, importance: true, claimStatus: true, unitType: true,
                 eventStart: true, eventEnd: true, lifecycleState: true, updatedAt: true } });
+        // Cover every referenced local unit, including implicit parents. An inserted
+        // or removed row also changes this ordered baseline. Check before any writes.
+        const hash = createHash('sha256');
+        if (binding) for (const row of previous) hash.update(JSON.stringify(row));
+        const localDigest = hash.digest('hex');
+        if (pinned && (pinned.localDigest !== localDigest || pinned.expiresAt <= Date.now())) stale();
         const ids = new Map(previous.map(r => [r.sourceRef!.slice(5), r.id]));
         const existing = new Map(previous.map(r => [r.id, r]));
         const data = items.map((item, index) => {
@@ -144,7 +226,7 @@ export async function importNmem(access: Access, input: Input) {
         }
         const blocked = new Map<string, string>();
         const conflict = (prior: typeof previous[number], incoming?: Date) => {
-            if (input.overwriteLocal) return;
+            if (overwriteAll || approved.has(prior.sourceRef!.slice(5))) return;
             if (!prior.lastImportHash) return 'missing_baseline';
             // An undated import uses a local write time, never an upstream version clock.
             if (prior.lastImportHash === importHash(prior, false)) return;
@@ -199,7 +281,7 @@ export async function importNmem(access: Access, input: Input) {
             return reason ? [{ recordId: recordId(items[i].id, i), reason }] : [];
         });
         const fresh = data.filter(row => !existing.has(row.id) && !blocked.has(row.id));
-        if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits, conflicts };
+        if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits, conflicts, localDigest };
         const editsById = new Map(edits.map(row => [row.id, row]));
         for (const { id, createdAt, ...fields } of edits) {
             await tx.lmcMemoryUnit.update({ where: { id, spaceId: space.id }, data: fields });
@@ -226,9 +308,12 @@ export async function importNmem(access: Access, input: Input) {
             }
         }
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });
-        return { fresh, edits, conflicts };
+        return { fresh, edits, conflicts, localDigest };
     }, { timeout: 60000 });
     if (!input.dryRun) for (const row of [...fresh, ...edits]) changed(space.id, row.id);
-    return { dryRun: input.dryRun, conflicts, inserted: input.dryRun ? 0 : fresh.length, updated: input.dryRun ? 0 : edits.length,
+    const preview = binding && input.dryRun
+        ? previews.save(binding, items, localDigest, new Set(conflicts.flatMap(row => row.recordId ?? [])))
+        : undefined;
+    return { ...preview, dryRun: input.dryRun, conflicts, inserted: input.dryRun ? 0 : fresh.length, updated: input.dryRun ? 0 : edits.length,
         wouldInsert: fresh.length, wouldUpdate: edits.length, skipped: items.length - fresh.length - edits.length };
 }

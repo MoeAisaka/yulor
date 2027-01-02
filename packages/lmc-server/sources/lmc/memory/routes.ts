@@ -13,7 +13,7 @@ import { parseRecords } from './sanitizer';
 import { backup, exportMemory, restoreMemory } from './backup';
 import { configInput, memoryBackend, publicConfig, setConfig } from './config';
 import { reindex } from './embeddings';
-import { importInput, importNmem } from './nmemImport';
+import { importInput, importNmem, ImportPreviews } from './nmemImport';
 import { isAdmin, resolveActor, type Actor, type Verified } from './rbac';
 import { operations } from './operations';
 import { provision, readable } from './spaces';
@@ -33,7 +33,11 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
     app.register(async api => {
         registerMcpHttp(api, deps.origin);
         const detach = attachResourceBridge();
-        api.addHook('onClose', async () => detach());
+        const previews = new ImportPreviews();
+        api.addHook('onClose', async () => {
+            previews.clear();
+            detach();
+        });
         api.setErrorHandler((err, _req, reply) => {
             if (err instanceof MemoryError) return reply.code(err.status).send({ error: err.message, reasons: err.reasons, recordId: err.recordId });
             if (err instanceof z.ZodError || err instanceof SyntaxError) return reply.code(400).send({ error: 'invalid_memory_input' });
@@ -98,7 +102,7 @@ export function registerMemoryRoutes(app: FastifyInstance, deps: Deps) {
         route('POST', 'spaces', z.strictObject({ subspace }), async (actor, data) =>
             ({ spaces: (await provision(actor, data.subspace)).spaces }));
         route('DELETE', 'memories', locator, async (a, data) => deleteMemory(await provision(a), data));
-        route('POST', 'import', importInput, async (a, data) => importNmem(await provision(a), data), true);
+        route('POST', 'import', importInput, async (a, data) => importNmem(await provision(a), data, previews), true);
         route('GET', 'export', target, async (a, data) => exportMemory(await provision(a), data.spaceId), true);
         route('POST', 'restore', backup, async (a, data) => restoreMemory(await provision(a), data), true);
         route('POST', 'reindex-embeddings', batch, async (a, data) =>

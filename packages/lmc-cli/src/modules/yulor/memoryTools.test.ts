@@ -38,19 +38,23 @@ describe('native memory bridge', () => {
             { ...admin, actorRole: 'member' as const }, { ...admin, isGroupBot: true }]) {
             expect((await runMemoryTool(port, 'memory_distill', { action: 'extract' })).isError).toBe(true);
         }
-        for (const args of [{ action: 'commit' }, { action: 'extract', role: 'admin' }, { action: 'import' }]) {
+        for (const args of [{ action: 'commit' }, { action: 'extract', role: 'admin' }, { action: 'import' },
+            { action: 'runs', reset_cursor: true }, { action: 'extract', reset_cursor: 'true' },
+            { action: 'commit', watermark: 'batch', items: [], reset_cursor: false }]) {
             expect((await runMemoryTool(admin, 'memory_distill', args)).isError).toBe(true);
         }
         expect(marketplaceRequest).not.toHaveBeenCalled();
         expect(bridgeMemoryTools('memory_distill', false)).toEqual([]);
         expect(bridgeMemoryTools('memory_distill', true, true)).toEqual([]);
         for (const args of [{ action: 'extract', limit: 3 }, { action: 'runs' },
+            { action: 'extract', limit: 2, reset_cursor: true },
             { action: 'commit', watermark: 'batch', items: [], dryRun: true }]) {
             expect((await runMemoryTool(admin, 'memory_distill', args)).isError).toBe(false);
         }
         expect(marketplaceRequest.mock.calls).toEqual([
             ['POST', '/v1/lmc/memory/distill/extract', { limit: 3 }],
             ['GET', '/v1/lmc/memory/distill/runs'],
+            ['POST', '/v1/lmc/memory/distill/extract', { limit: 2, resetCursor: true }],
             ['POST', '/v1/lmc/memory/distill/commit', { watermark: 'batch', items: [], dryRun: true }],
         ]);
     });

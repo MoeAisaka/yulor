@@ -125,6 +125,13 @@ describe('shared privacy gate', () => {
         expect(sanitizeMemory('2'.repeat(17) + 'X').reasons).toContain('personal_id');
     });
 
+    it('keeps line-start numbered phones and formatted phones visible to the detector', () => {
+        for (const text of ['1.13800138000', '1.0571-88886666', '1.(202) 555-0100', 'items\n  12.13800138000', '01.13800138000',
+            'ref 1.0571-88886666', 'ref 1.(202) 555-0100', 'item 1.138 0013 8000']) {
+            expect(sanitizeMemory(text).reasons, text).toContain('phone');
+        }
+    });
+
     it('filters author identifiers by word and refuses internal host references in resource fields', () => {
         const resource = { id: 'release', name: 'Deliver reliably', type: 'Report', project: 'General',
             description: 'Run every test before merge', conclusion: '', topics: [], authorNames: ['test', 'iv', 'live'] };
@@ -133,6 +140,12 @@ describe('shared privacy gate', () => {
         expect(resourceFields({ ...resource, description: 'LIVE: review' })).toBeNull();
         expect(resourceFields({ ...resource, authorNames: ['test-author'], description: 'by Test-Author' })).toBeNull();
         expect(resourceFields({ ...resource, authorNames: ['测试组'], description: '由测试组确认' })).toBeNull();
+        for (const file of ['.env.local', '.env.development.local', '.env.test.local', '.config.local', '.env.local.']) {
+            expect(resourceFields({ ...resource, description: 'Read ' + file + ' before launch' })).not.toBeNull();
+        }
+        for (const host of [['nas', 'local'], ['HOST', 'LAN'], ['service', 'env', 'local']]) {
+            expect(resourceFields({ ...resource, description: '.env.local and ' + host.join('.') })).toBeNull();
+        }
         for (const suffix of ['internal', 'local', 'lan', 'corp', 'intranet']) {
             const host = ['wiki', 'corp', suffix].join('.');
             expect(resourceFields({ ...resource, description: host + ':8443' })).toBeNull();
