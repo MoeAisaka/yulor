@@ -44,7 +44,7 @@ const Tally = React.memo(function Tally({ items }: { items: readonly [string, nu
 });
 
 /** Brings another Nowledge Mem's memories over: always a preview first, and local edits stay unless someone gives them up one by one. */
-export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, onImported }: { spaces: readonly MemorySpace[]; onImported: () => void }) {
+export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, onBulkWrite }: { spaces: readonly MemorySpace[]; onBulkWrite: () => void }) {
     const { theme, tones } = useMemoryTheme();
     const targets = spaces.filter((space) => space.writable || space.kind === 'service');
     const [form, setForm] = React.useState<Form>(() => ({
@@ -118,6 +118,8 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
     const titleOf = (recordId: string) => { const index = records && !titles.has(recordId) ? recordIndex(records, recordId) : -1; return index >= 0 ? records![index].title : titles.get(recordId) ?? recordId; };
     const taken = conflicts.filter(({ recordId }) => isConflictTaken(choices.get(recordId), approved)).length;
     const writes = preview ? preview.result.wouldInsert + preview.result.wouldUpdate + taken : 0;
+    // A remote answer does not say whose version these follow, so once anything is ticked their number is open.
+    const followers = approved.size ? conflicts.filter(({ recordId }) => choices.get(recordId)?.kind === 'follows_unknown').length : 0;
     const shown = conflicts.slice(page * CONFLICTS_PER_PAGE, (page + 1) * CONFLICTS_PER_PAGE);
     const ownShown = shown.flatMap(({ recordId }) => { const choice = choices.get(recordId); return choice?.kind === 'own' ? [choice.overwriteId] : []; });
     const pageChosen = ownShown.length > 0 && ownShown.every((id) => approved.has(id));
@@ -137,7 +139,7 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
     const commit = async () => {
         if (!preview || committing) return;
         const overwriteRecordIds = [...approved];
-        if (overwriteRecordIds.length && !await Modal.confirm(t('lmc.memory.overwriteTitle'), t('lmc.memory.overwriteBody', { count: overwriteRecordIds.length }), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.overwrite'), destructive: true })) return;
+        if (overwriteRecordIds.length && !await Modal.confirm(t('lmc.memory.overwriteTitle'), [t('lmc.memory.overwriteBody', { count: overwriteRecordIds.length }), ...(followers ? [t('lmc.memory.importFollowers', { count: followers })] : [])].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.overwrite'), destructive: true })) return;
         // The form may have moved on while the question was open.
         if (!sameBasis(preview.basis, latest.current)) return;
         const { basis: from, result } = preview;
@@ -150,12 +152,14 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
                 // The server takes a preview once, and what it showed may no longer hold: the next try starts with a new one.
                 drop();
                 throw failure;
+            } finally {
+                // Also when the answer was lost on the way, or nobody is here any more to see it.
+                onBulkWrite();
             }
         }, (done) => {
             drop();
             setForm((current) => ({ ...current, apiKey: '' }));
             setOutcome({ inserted: done.inserted, updated: done.updated, kept: done.conflicts.length });
-            onImported();
         });
     };
     const stale = error instanceof MemoryApiError && error.code === 'memory_import_stale_preview';
@@ -203,8 +207,9 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm }}>
                 <MemoryButton testID="memory-import-preview" kind={preview ? 'plain' : 'primary'} icon="eye-outline" label={t('lmc.memory.preview')} onPress={dryRun} disabled={!ready || busy !== null} busy={busy === 'preview'} />
-                {preview ? <MemoryButton testID="memory-import-commit" kind="primary" icon="checkmark" label={t('lmc.memory.importCommit', { count: writes })} onPress={() => void commit()} disabled={!writes || busy !== null} busy={committing} /> : null}
+                {preview ? <MemoryButton testID="memory-import-commit" kind="primary" icon="checkmark" label={t(followers ? 'lmc.memory.importCommitAtLeast' : 'lmc.memory.importCommit', { count: writes })} onPress={() => void commit()} disabled={!writes || busy !== null} busy={committing} /> : null}
             </View>
+            {followers ? <MText testID="memory-import-followers" size="caption" tone="sub">{t('lmc.memory.importFollowers', { count: followers })}</MText> : null}
             {stale ? <Notice testID="memory-import-stale" tone="warning" icon="refresh-outline" title={t('lmc.memory.importStaleTitle')} body={memoryErrorText(error)} /> : <ErrorNotice error={error} testID="memory-import-error" />}
             {preview ? (
                 <View testID="memory-import-result" style={{ gap: uiSpace.md }}>
@@ -226,6 +231,7 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
                                     const open = choice?.kind === 'own' || choice?.kind === 'follows';
                                     const on = isConflictTaken(choice, approved);
                                     const hint = hintOf(choice);
+                                    const waits = choice?.kind === 'follows_unknown';
                                     return (
                                         <Pressable
                                             key={recordId}
@@ -239,13 +245,13 @@ export const MemoryImportCard = React.memo(function MemoryImportCard({ spaces, o
                                             onPress={() => void toggle(recordId)}
                                             style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 44, paddingVertical: 6, paddingHorizontal: 10, borderTopWidth: index ? 1 : 0, borderTopColor: theme.colors.divider, backgroundColor: on ? tones.warning.bg : 'transparent' }}
                                         >
-                                            <Ionicons name={on ? 'checkbox' : open ? 'square-outline' : 'remove-outline'} size={17} color={on ? tones.warning.fg : theme.colors.textSecondary} />
+                                            <Ionicons name={on ? 'checkbox' : open ? 'square-outline' : waits ? 'git-branch-outline' : 'remove-outline'} size={17} color={on ? tones.warning.fg : theme.colors.textSecondary} />
                                             <View style={{ flex: 1, minWidth: 0 }}>
                                                 <MText size="caption" strong lines={1}>{titleOf(recordId)}</MText>
                                                 <MText size="micro" tone="sub">{conflictReasonLabel(reason)}</MText>
                                                 {hint ? <MText size="micro" tone="sub">{hint}</MText> : null}
                                             </View>
-                                            <Badge tone={on ? 'warning' : 'neutral'} label={t(on ? 'lmc.memory.overwrite' : 'lmc.memory.keepLocal')} />
+                                            <Badge tone={on ? 'warning' : 'neutral'} label={t(on ? 'lmc.memory.overwrite' : waits ? 'lmc.memory.conflictFollowsShort' : 'lmc.memory.keepLocal')} />
                                         </Pressable>
                                     );
                                 })}

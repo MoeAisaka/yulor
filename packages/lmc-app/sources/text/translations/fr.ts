@@ -1906,6 +1906,11 @@ export const fr: TranslationStructure = {
             importStaleTitle: "Relancez l’aperçu",
             error_memory_import_stale_preview: "Des données ont changé depuis cet aperçu, ou il a expiré. Rien n’a été écrit. Relancez l’aperçu et vérifiez vos choix.",
             reindexing: ({ count }: { count: number }) => `Mise en file d’indexation : ${count}`,
+            draftHeld: "La mémoire n’est pas accessible pour le moment. Votre texte non enregistré est masqué mais conservé, et réapparaîtra avec elle. Quitter cette page le supprime.",
+            draftReadOnly: "Cet espace est désormais en lecture seule pour vous ; l’enregistrement est impossible. Votre texte reste ici et peut être copié.",
+            conflictFollowsShort: "Suit la version précédente",
+            importCommitAtLeast: ({ count }: { count: number }) => `Importer au moins ${count}`,
+            importFollowers: ({ count }: { count: number }) => `Éléments qui dépendent de leur version précédente : ${count}. Le résultat indiquera combien ont été importés.`,
         },
         list: {
             newSession: "Nouvelle session",

@@ -83,6 +83,8 @@ const type = (id: string, value: string) => act(() => {
 const change = async (patch: Partial<typeof mocks>) => { act(() => { Object.assign(mocks, patch, { version: mocks.version + 1 }); for (const listener of [...mocks.listeners]) listener(); }); await settle(); };
 const value = (id: string) => ($(id) as HTMLInputElement).value;
 const later = <T,>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+/** A press that started on what was on screen a moment ago: the handler as it was, whatever is shown by now. */
+const heldPress = (id: string) => { const node = $(id)! as any; return node[Object.keys(node).find((key) => key.startsWith('__reactProps'))!].onClick as () => void; };
 let shown = 0;
 const render = async () => { act(() => root.render(React.createElement(MemoryPage, { key: ++shown }))); await settle(); };
 
@@ -96,7 +98,7 @@ beforeEach(() => {
         getMemoryConfig: vi.fn(async () => config), updateMemoryConfig: vi.fn(async (input: any) => ({ ...config, ...(input.memoryBackend ? { memoryBackend: input.memoryBackend } : {}) })),
         addMemory: vi.fn(async () => item({ id: 'm2', title: 'New' })), updateMemory: vi.fn(async () => item()), evolveMemory: vi.fn(async () => item({ id: 'm3' })), archiveMemory: vi.fn(async () => item({ lifecycleState: 'archived' })),
         listMcpTokens: vi.fn(async () => [token]), createPersonalMcpToken: vi.fn(async () => issued), revokeMcpToken: vi.fn(async () => ({ revoked: true })), listDistillRuns: vi.fn(async () => []),
-        importFromNmem: vi.fn(), runShadowCompare: vi.fn(), reindexMemoryEmbeddings: vi.fn(async () => 0), createMemorySubspace: vi.fn(), updateWorkingMemory: vi.fn(), browseMemories: vi.fn(async () => ({ items: [], nextCursor: null })),
+        importFromNmem: vi.fn(), runShadowCompare: vi.fn(), reindexMemoryEmbeddings: vi.fn(async () => 0), createMemorySubspace: vi.fn(), updateWorkingMemory: vi.fn(), restoreMemoryBackup: vi.fn(), browseMemories: vi.fn(async () => ({ items: [], nextCursor: null })),
     };
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
@@ -423,8 +425,12 @@ describe('what was typed', () => {
         await change({ tab: 'tokens' });
         await change({ tab: undefined });
         expect($('memory-external')).not.toBeNull();
+        expect([$('memory-field-title'), $('memory-card-m1')]).toEqual([null, null]);
+        expect($('memory-editor-closed')).not.toBeNull();
+        mocks.api.listMemorySpaces.mockResolvedValue([{ id: 'personal:a', kind: 'personal', writable: true }]);
+        await change({ tab: 'tokens' });
+        await change({ tab: undefined });
         expect(value('memory-field-title')).toBe('Draft');
-        expect($('memory-card-m1')).toBeNull();
         expect(mocks.confirm).not.toHaveBeenCalled();
     });
 
@@ -708,5 +714,207 @@ describe('scope and spaces', () => {
         await press('memory-new-subspace');
         expect($('memory-space-service:bot')).not.toBeNull();
         expect($('memory-space-personal:a:lab')).not.toBeNull();
+    });
+});
+
+describe('a draft whose space closes', () => {
+    const own = { id: 'personal:a', kind: 'personal', writable: true };
+    const team = (writable: boolean) => ({ id: 'dept:1', kind: 'dept', writable });
+    /** The server answers the next look at the spaces like this. */
+    const spacesAre = async (spaces: unknown[] | Error) => {
+        if (spaces instanceof Error) mocks.api.listMemorySpaces.mockRejectedValue(spaces); else mocks.api.listMemorySpaces.mockResolvedValue(spaces);
+        await change({ tab: 'tokens' });
+        await change({ tab: undefined });
+    };
+    beforeEach(async () => {
+        mocks.api.listMemorySpaces.mockResolvedValue([own, team(true)]);
+        mocks.api.searchMemories.mockImplementation(async ({ spaceId }: any) => ({ searchMode: 'hybrid', items: [item({ spaceId: spaceId ?? 'personal:a' })] }));
+        mocks.api.getMemoryById.mockImplementation(async ({ spaceId }: any) => item({ spaceId }));
+        mocks.api.getWorkingMemory.mockResolvedValue([{ ...snapshot('Team summary'), spaceId: 'dept:1' }]);
+        await render();
+        await press('memory-space-dept:1');
+    });
+    const editMemory = async () => { await press('memory-card-m1'); await press('memory-edit'); type('memory-field-title', 'Mine'); };
+    const editSummary = async () => { await press('memory-working-edit'); type('memory-working-summary', 'My summary'); };
+
+    for (const [name, answer] of [['memory is turned off', disabled()], ['another backend takes over', new MemoryApiError(409, 'native_memory_disabled')], ['the space is taken away', [own]]] as const) {
+        it(`hides the text and its buttons when ${name}, and brings them back (P2-A)`, async () => {
+            await editSummary();
+            await editMemory();
+            const [saveMemory, saveSummary] = [heldPress('memory-editor-save'), heldPress('memory-working-save')];
+            await spacesAre(answer as unknown[] | Error);
+            for (const id of ['memory-editor-save', 'memory-field-title', 'memory-field-content', 'memory-working-save', 'memory-working-summary', 'memory-working-edit']) expect($(id), id).toBeNull();
+            expect([$('memory-editor-closed'), $('memory-working-closed')]).not.toContain(null);
+            expect(host.innerHTML).not.toMatch(/# Steps|Team summary|My summary/);
+            act(() => { saveMemory(); saveSummary(); });
+            await settle();
+            expect(mocks.api.updateMemory).not.toHaveBeenCalled();
+            expect(mocks.api.updateWorkingMemory).not.toHaveBeenCalled();
+            await spacesAre([own, team(true)]);
+            expect([value('memory-field-title'), value('memory-field-content'), value('memory-working-summary')]).toEqual(['Mine', '# Steps', 'My summary']);
+            expect(mocks.confirm).not.toHaveBeenCalled();
+            await press('memory-editor-save');
+            expect(mocks.api.updateMemory.mock.calls[0][0]).toMatchObject({ spaceId: 'dept:1', patch: { title: 'Mine' } });
+        });
+    }
+
+    it('keeps the text but takes saving away when the space turns read-only (P2-A)', async () => {
+        await editSummary();
+        await editMemory();
+        const [saveMemory, saveSummary] = [heldPress('memory-editor-save'), heldPress('memory-working-save')];
+        await spacesAre([own, team(false)]);
+        expect([value('memory-field-title'), value('memory-working-summary')]).toEqual(['Mine', 'My summary']);
+        expect([$('memory-editor-save'), $('memory-working-save')]).toEqual([null, null]);
+        expect([$('memory-editor-readonly'), $('memory-working-readonly')]).not.toContain(null);
+        act(() => { saveMemory(); saveSummary(); });
+        await settle();
+        expect(mocks.api.updateMemory).not.toHaveBeenCalled();
+        expect(mocks.api.updateWorkingMemory).not.toHaveBeenCalled();
+    });
+
+    it('lets a new memory go to another space when its own turns read-only (P2-A)', async () => {
+        await press('memory-new');
+        type('memory-field-title', 'New'); type('memory-field-content', 'Body');
+        await spacesAre([own, team(false)]);
+        expect($('memory-editor-save')).toBeNull();
+        await press('memory-editor-space-personal:a');
+        await press('memory-editor-save');
+        expect(mocks.api.addMemory.mock.calls[0][0]).toMatchObject({ title: 'New', spaceId: 'personal:a' });
+    });
+
+    it('asks before a hidden draft is given up (P2-A)', async () => {
+        await editSummary();
+        await spacesAre([own]);
+        mocks.confirm.mockResolvedValueOnce(false);
+        await press('memory-working-discard');
+        expect($('memory-working-closed')).not.toBeNull();
+        await press('memory-working-discard');
+        expect($('memory-working-closed')).toBeNull();
+    });
+});
+
+describe('a remote record that follows another', () => {
+    it('promises neither a number nor that it stays out once anything is ticked (P2-B)', async () => {
+        mocks.tab = 'admin';
+        mocks.api.importFromNmem.mockResolvedValueOnce({ dryRun: true, wouldInsert: 1, wouldUpdate: 0, inserted: 0, updated: 0, skipped: 3, previewToken: 'tok', conflicts: [{ recordId: 'a', reason: 'local_modified' }, { recordId: 'b', reason: 'local_modified' }, { recordId: 'c', reason: 'parent_conflict' }] });
+        await render();
+        await press('memory-import-from-remote');
+        type('memory-import-url', 'https://old.test');
+        await press('memory-import-preview');
+        expect($('memory-conflict-c')!.textContent).toContain('conflictFollowsShort');
+        expect($('memory-conflict-c')!.textContent).not.toContain('keepLocal');
+        // With nothing ticked no earlier version gives way, so the number is exact.
+        expect([$('memory-import-commit')!.textContent, $('memory-import-followers')]).toEqual(['importCommit', null]);
+        await press('memory-conflict-a');
+        expect($('memory-import-commit')!.textContent).toBe('importCommitAtLeast');
+        expect($('memory-import-followers')).not.toBeNull();
+        expect([$('memory-conflict-b')!.textContent, $('memory-conflict-c')!.textContent].map((text) => /keepLocal/.test(text!))).toEqual([true, false]);
+        mocks.api.importFromNmem.mockResolvedValueOnce({ dryRun: false, wouldInsert: 0, wouldUpdate: 0, inserted: 2, updated: 1, skipped: 1, conflicts: [{ recordId: 'b', reason: 'local_modified' }] });
+        await press('memory-import-commit');
+        expect((mocks.confirm.mock.calls.at(-1) as unknown[])[1]).toContain('importFollowers');
+        expect(mocks.api.importFromNmem.mock.calls.at(-1)![0].overwriteRecordIds).toEqual(['a']);
+    });
+});
+
+describe('memories written in bulk', () => {
+    const lab = 'personal:a:lab';
+    const done = { dryRun: false, wouldInsert: 0, wouldUpdate: 0, inserted: 1, updated: 0, skipped: 0, conflicts: [] };
+    const startImport = async () => {
+        mocks.pick.mockResolvedValue({ name: 'export.json', text: JSON.stringify([{ id: 'a', title: 'A', content: 'a' }]) });
+        mocks.api.importFromNmem.mockResolvedValueOnce({ ...done, dryRun: true, wouldInsert: 1, inserted: 0 });
+        await press('memory-import-pick');
+        await press('memory-import-preview');
+        await press('memory-import-commit');
+    };
+    const startRestore = async () => {
+        mocks.pick.mockResolvedValue({ name: 'backup.json', text: JSON.stringify({ format: 'yulor-memory-v1', space: { id: lab }, units: [1], embeddings: [], runs: [] }) });
+        await press('memory-restore-backup');
+    };
+    beforeEach(async () => {
+        mocks.api.listMemorySpaces.mockResolvedValue([{ id: 'personal:a', kind: 'personal', writable: true }, { id: lab, kind: 'personal', writable: true, explicit: true }]);
+        mocks.api.searchMemories.mockResolvedValue({ searchMode: 'hybrid', items: Array.from({ length: 100 }, (_, index) => item({ id: `m${index}`, spaceId: lab })) });
+        mocks.api.getWorkingMemory.mockImplementation(async (spaceId?: string) => (spaceId === lab ? [{ ...snapshot('Before'), spaceId: lab }] : []));
+        mocks.api.browseMemories.mockResolvedValue({ items: [{ id: 'old', title: 'Old entry', unitType: 'fact', updatedAt: '2027-01-01T00:00:00Z' }], nextCursor: null });
+        await render();
+        await press(`memory-space-${lab}`);
+        await press('memory-browse-all');
+        expect(host.textContent).toContain('Old entry');
+    });
+    for (const [name, start, call] of [['an import', startImport, 'importFromNmem'], ['a restore', startRestore, 'restoreMemoryBackup']] as const) {
+        for (const early of [false, true]) {
+            it(`show up in an explicit space after ${name}${early ? ' that ends once the person is back' : ''}, with the draft untouched (P2-C)`, async () => {
+                await press('memory-working-edit');
+                type('memory-working-summary', 'Draft');
+                await change({ tab: 'admin' });
+                const slow = later<unknown>();
+                const begin = mocks.api[call];
+                if (call === 'restoreMemoryBackup') begin.mockReturnValueOnce(slow.promise);
+                else begin.mockImplementation(async (input: any) => (input.dryRun ? { ...done, dryRun: true, wouldInsert: 1, inserted: 0 } : slow.promise));
+                await start();
+                if (early) await change({ tab: undefined });
+                mocks.api.getWorkingMemory.mockImplementation(async (spaceId?: string) => (spaceId === lab ? [{ ...snapshot('After'), spaceId: lab }] : []));
+                mocks.api.browseMemories.mockResolvedValue({ items: [{ id: 'new', title: 'New entry', unitType: 'fact', updatedAt: '2027-01-01T00:00:00Z' }], nextCursor: null });
+                slow.resolve(call === 'restoreMemoryBackup' ? { restored: 1 } : done);
+                await settle();
+                if (!early) await change({ tab: undefined });
+                expect(host.textContent).toContain('New entry');
+                expect(host.textContent).not.toContain('Old entry');
+                expect(value('memory-working-summary')).toBe('Draft');
+                mocks.confirm.mockResolvedValue(true);
+                await press('memory-working-cancel');
+                expect($('memory-working')!.textContent).toContain('After');
+            });
+        }
+    }
+});
+
+describe('indexing under settings that changed', () => {
+    const embedded = (model: string) => ({ ...config, embedding: { ...config.embedding, enabled: true, model } });
+    const begin = async () => {
+        mocks.tab = 'admin';
+        mocks.api.getMemoryConfig.mockResolvedValue(embedded('one'));
+        mocks.api.updateMemoryConfig.mockResolvedValue(embedded('one'));
+        const slow = later<number>();
+        mocks.api.reindexMemoryEmbeddings.mockReturnValueOnce(slow.promise);
+        await render();
+        await press('memory-embedding-rebuild');
+        const { signal, onProgress } = mocks.api.reindexMemoryEmbeddings.mock.calls.at(-1)![1] as { signal: AbortSignal; onProgress: (count: number) => void };
+        act(() => onProgress(3));
+        expect($('memory-reindexing')).not.toBeNull();
+        return { slow, signal, onProgress };
+    };
+    const silent = async ({ slow, onProgress }: Awaited<ReturnType<typeof begin>>) => {
+        act(() => onProgress(9));
+        slow.resolve(9);
+        await settle();
+        expect([$('memory-reindexing'), $('memory-reindexed'), $('memory-reindex-error')]).toEqual([null, null, null]);
+    };
+
+    it('stops before the new ones are sent and never reports for them (P2-D)', async () => {
+        const first = await begin();
+        let stoppedFirst = false;
+        mocks.api.updateMemoryConfig.mockImplementation(async () => { stoppedFirst = first.signal.aborted; return embedded('two'); });
+        type('memory-embedding-model', 'two');
+        type('memory-embedding-key', 'typed-key');
+        await press('memory-embedding-save');
+        expect(stoppedFirst).toBe(true);
+        expect([value('memory-embedding-key'), value('memory-embedding-model')]).toEqual(['', 'two']);
+        await silent(first);
+        // The next one starts clean and speaks for itself.
+        mocks.api.reindexMemoryEmbeddings.mockResolvedValueOnce(4);
+        await press('memory-embedding-rebuild');
+        expect($('memory-reindexed')).not.toBeNull();
+        expect(mocks.api.reindexMemoryEmbeddings).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops when somebody else’s change is read (P2-D)', async () => {
+        const first = await begin();
+        mocks.api.getMemoryConfig.mockResolvedValue(embedded('theirs'));
+        mocks.api.listMemorySpaces.mockRejectedValue(new MemoryApiError(0, 'network'));
+        mocks.api.listDistillRuns.mockRejectedValue(forbidden());
+        await press('memory-runs-refresh');
+        expect(value('memory-embedding-model')).toBe('theirs');
+        expect(first.signal.aborted).toBe(true);
+        await silent(first);
     });
 });

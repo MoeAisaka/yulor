@@ -69,16 +69,31 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, update
         timeoutMs: String(value.timeoutMs), allowPrivateEndpoint: value.allowPrivateEndpoint, apiKey: '',
     }), []);
     const [form, setForm] = React.useState(() => fresh(saved));
-    const [queued, setQueued] = React.useState(0);
-    const [rebuilt, setRebuilt] = React.useState(false);
+    /** Of the indexing started under the settings in effect now; `configVersion` keeps anything older from writing here. */
+    const [progress, setProgress] = React.useState<{ queued: number; done: boolean } | null>(null);
+    const configVersion = React.useRef(0);
+    const indexedFor = React.useRef<string | null>(null);
     const { busy, error, run, clearError } = useAction();
     const rebuild = useAction();
     // Settings read again without a change leave what is being typed alone.
     const savedKey = JSON.stringify(saved);
     const latest = React.useRef(saved);
     latest.current = saved;
-    React.useEffect(() => setForm(fresh(latest.current)), [savedKey, fresh]);
-    const change = (patch: Partial<typeof form>) => { clearError(); setRebuilt(false); setForm((current) => ({ ...current, ...patch })); };
+    const { cancel: stopRebuild } = rebuild;
+    /** Ends the indexing of the settings so far and everything it had to say. */
+    const supersede = React.useCallback(() => {
+        stopRebuild();
+        indexedFor.current = null;
+        setProgress(null);
+        configVersion.current += 1;
+        return configVersion.current;
+    }, [stopRebuild]);
+    React.useEffect(() => {
+        setForm(fresh(latest.current));
+        // Someone else changed the settings under a running or finished indexing.
+        if (indexedFor.current !== null && indexedFor.current !== savedKey) supersede();
+    }, [savedKey, fresh, supersede]);
+    const change = (patch: Partial<typeof form>) => { clearError(); setProgress((current) => (current?.done ? null : current)); setForm((current) => ({ ...current, ...patch })); };
     const baseUrl = form.baseUrl.trim();
     const dims = form.dims.trim() ? wholeNumber(form.dims) : null;
     const timeoutMs = wholeNumber(form.timeoutMs);
@@ -98,19 +113,20 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, update
     // The settings are in effect and the typed key is gone before any indexing starts; that has its own progress and its own errors.
     const settle = (answer: MemoryConfig) => setForm(fresh(answer.embedding));
     const save = (thenRebuild: boolean) => {
-        setRebuilt(false);
-        rebuild.clearError();
+        const version = supersede();
         void run(thenRebuild ? 'rebuild' : 'save', () => update(body(form.apiKey || undefined)), (answer) => {
             settle(answer);
             showToast(t('lmc.memory.saved'), 'success');
             if (!thenRebuild || !answer.embedding.enabled || answer.memoryBackend === 'external-nmem') return;
             // The server never sends confidential texts out to be indexed, and a service space is not ours to read.
             const open = spaces.filter(({ kind }) => kind !== 'service' && kind !== 'confidential').map(({ id }) => id);
-            setQueued(0);
-            void rebuild.run('reindex', (signal) => reindexMemoryEmbeddings(open, { signal, onProgress: (count) => { if (!signal.aborted) setQueued(count); } }), (count) => { setQueued(count); setRebuilt(true); });
+            const report = (queued: number, done: boolean) => { if (version === configVersion.current) setProgress({ queued, done }); };
+            indexedFor.current = JSON.stringify(answer.embedding);
+            report(0, false);
+            void rebuild.run('reindex', (signal) => reindexMemoryEmbeddings(open, { signal, onProgress: (count) => report(count, false) }), (count) => report(count, true));
         });
     };
-    const clearKey = () => void run('key', () => update(body(null)), settle);
+    const clearKey = () => { supersede(); void run('key', () => update(body(null)), settle); };
 
     return (
         <Card testID="memory-embedding" icon="git-network-outline" title={t('lmc.memory.embeddingTitle')} hint={t('lmc.memory.embeddingHint')}>
@@ -138,8 +154,8 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, update
             <ToggleRow testID="memory-embedding-private" label={t('lmc.memory.allowPrivate')} hint={t('lmc.memory.allowPrivateHint')} value={form.allowPrivateEndpoint} onChange={(allowPrivateEndpoint) => change({ allowPrivateEndpoint })} />
             <ErrorNotice error={error} />
             <ErrorNotice testID="memory-reindex-error" error={rebuild.error} />
-            {rebuild.busy ? <Notice testID="memory-reindexing" icon="sync-outline" body={t('lmc.memory.reindexing', { count: queued })} /> : null}
-            {rebuilt ? <Notice testID="memory-reindexed" tone="success" icon="checkmark-circle-outline" body={t('lmc.memory.reindexQueued', { count: queued })} /> : null}
+            {rebuild.busy && progress ? <Notice testID="memory-reindexing" icon="sync-outline" body={t('lmc.memory.reindexing', { count: progress.queued })} /> : null}
+            {progress?.done ? <Notice testID="memory-reindexed" tone="success" icon="checkmark-circle-outline" body={t('lmc.memory.reindexQueued', { count: progress.queued })} /> : null}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm }}>
                 <MemoryButton testID="memory-embedding-save" label={t('common.save')} onPress={() => save(false)} disabled={!valid || busy !== null} busy={busy === 'save'} />
                 {native ? <MemoryButton testID="memory-embedding-rebuild" kind="primary" icon="refresh" label={t('lmc.memory.saveAndReindex')} onPress={() => save(true)} disabled={!valid || !form.enabled || busy !== null || rebuild.busy !== null} busy={busy === 'rebuild' || rebuild.busy !== null} /> : null}
@@ -148,7 +164,7 @@ const EmbeddingCard = React.memo(function EmbeddingCard({ config, spaces, update
     );
 });
 
-const BackupCard = React.memo(function BackupCard({ spaces }: { spaces: readonly MemorySpace[] }) {
+const BackupCard = React.memo(function BackupCard({ spaces, onBulkWrite }: { spaces: readonly MemorySpace[]; onBulkWrite: () => void }) {
     const writable = spaces.filter((space) => space.writable);
     const [spaceId, setSpaceId] = React.useState(writable[0]?.id ?? null);
     const [fileProblem, setFileProblem] = React.useState<string | null>(null);
@@ -166,7 +182,7 @@ const BackupCard = React.memo(function BackupCard({ spaces }: { spaces: readonly
         if (!header) { setFileProblem(t('lmc.memory.error_invalid_backup')); return; }
         const space = spaces.find(({ id }) => id === header.spaceId);
         if (!await Modal.confirm(t('lmc.memory.restoreTitle'), t('lmc.memory.restoreBody', { name: space ? spaceLabel(space, spaces) : header.spaceId, count: header.units }), { cancelText: t('common.cancel'), confirmText: t('lmc.memory.restoreBackup') })) return;
-        void run('restore', () => restoreMemoryBackup(file.text), ({ restored: count }) => setRestored(count));
+        void run('restore', () => restoreMemoryBackup(file.text).finally(onBulkWrite), ({ restored: count }) => setRestored(count));
     };
     return (
         <Card testID="memory-backup" icon="archive-outline" title={t('lmc.memory.backupTitle')} hint={t('lmc.memory.backupHint')}>
@@ -187,7 +203,7 @@ const BackupCard = React.memo(function BackupCard({ spaces }: { spaces: readonly
 const statText = (stats: Record<string, unknown>) => Object.entries(stats)
     .filter(([, value]) => typeof value === 'number' && value > 0).map(([key, value]) => `${key} ${value}`).join(' · ');
 
-const RunsCard = React.memo(function RunsCard() {
+const RunsCard = React.memo(function RunsCard({ onBulkWrite }: { onBulkWrite: () => void }) {
     const { theme } = useMemoryTheme();
     const onAccess = React.useContext(MemoryAccessContext);
     const [runs, setRuns] = React.useState<MemoryDistillRun[] | null>(null);
@@ -201,7 +217,7 @@ const RunsCard = React.memo(function RunsCard() {
         listDistillRuns(20, controller.signal).then(setRuns, (failure) => { if (!isMemoryAborted(failure)) { setLoadError(failure); onAccess(failure); } });
         return () => controller.abort();
     }, [attempt, onAccess]);
-    const resync = (dryRun: boolean) => void run(dryRun ? 'preview' : 'resync', () => resyncResourceHubToMemory(dryRun), (value) => { setResult({ dryRun, value }); setAttempt((count) => count + 1); });
+    const resync = (dryRun: boolean) => void run(dryRun ? 'preview' : 'resync', () => resyncResourceHubToMemory(dryRun).finally(() => { if (!dryRun) onBulkWrite(); }), (value) => { setResult({ dryRun, value }); setAttempt((count) => count + 1); });
     return (
         <Card testID="memory-runs" icon="library-outline" title={t('lmc.memory.resyncTitle')} hint={t('lmc.memory.resyncHint')}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: uiSpace.sm }}>
@@ -213,7 +229,7 @@ const RunsCard = React.memo(function RunsCard() {
             <View style={{ gap: 4 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                     <MText strong style={{ flex: 1 }}>{t('lmc.memory.runsTitle')}</MText>
-                    <MemoryButton compact icon="refresh" label={t('lmc.memory.refresh')} onPress={() => setAttempt((count) => count + 1)} />
+                    <MemoryButton compact testID="memory-runs-refresh" icon="refresh" label={t('lmc.memory.refresh')} onPress={() => setAttempt((count) => count + 1)} />
                 </View>
                 <ErrorNotice error={loadError} />
                 {runs?.map((entry, index) => (
@@ -234,12 +250,13 @@ const RunsCard = React.memo(function RunsCard() {
 });
 
 /** Running the memory of the whole server. Full administrators only, as on the server. */
-export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ settings, spaces, width, onRetry, onImported }: {
+export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ settings, spaces, width, onRetry, onBulkWrite }: {
     settings: MemorySettings;
     spaces: readonly MemorySpace[];
     width: number;
     onRetry: () => void;
-    onImported: () => void;
+    /** Many memories may have changed at once. */
+    onBulkWrite: () => void;
 }) {
     const { theme } = useMemoryTheme();
     const { config, error, update } = settings;
@@ -249,14 +266,14 @@ export const MemoryAdminPanel = React.memo(function MemoryAdminPanel({ settings,
     const left = (
         <>
             <EmbeddingCard config={config} spaces={spaces} update={update} />
-            {external ? null : <RunsCard />}
+            {external ? null : <RunsCard onBulkWrite={onBulkWrite} />}
         </>
     );
     const right = external ? <Notice testID="memory-admin-paused" tone="warning" icon="pause-circle-outline" title={t('lmc.memory.adminPausedTitle')} body={t('lmc.memory.adminPausedBody')} /> : (
         // These start with a space already chosen, so they start over once the spaces are known.
         <React.Fragment key={spaces.length > 0 ? 'ready' : 'waiting'}>
-            <MemoryImportCard spaces={spaces} onImported={onImported} />
-            <BackupCard spaces={spaces} />
+            <MemoryImportCard spaces={spaces} onBulkWrite={onBulkWrite} />
+            <BackupCard spaces={spaces} onBulkWrite={onBulkWrite} />
             <MemoryShadowCard spaces={spaces} />
         </React.Fragment>
     );

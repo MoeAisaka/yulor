@@ -1906,6 +1906,11 @@ export const zhHK: TranslationStructure = {
             importStaleTitle: "請重新預覽",
             error_memory_import_stale_preview: "預覽之後內容有變動，或預覽已過期。沒有寫入任何內容，請重新預覽並核對選擇。",
             reindexing: ({ count }: { count: number }) => `正在加入索引佇列：${count}`,
+            draftHeld: "現在無法打開這裡的記憶。未儲存的內容已隱藏保留，恢復存取後會重新顯示；離開本頁會丟失。",
+            draftReadOnly: "你對這個空間已變為唯讀，無法儲存。內容仍保留在這裡，可以複製。",
+            conflictFollowsShort: "隨上一版本決定",
+            importCommitAtLeast: ({ count }: { count: number }) => `至少匯入 ${count} 條`,
+            importFollowers: ({ count }: { count: number }) => `另有 ${count} 條是否匯入取決於其上一版本，實際數量以匯入結果為準。`,
         },
         list: {
             newSession: "新增會話",

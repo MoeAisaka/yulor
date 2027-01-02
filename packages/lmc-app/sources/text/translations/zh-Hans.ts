@@ -1659,6 +1659,11 @@ export const zhHans: TranslationStructure = {
             importStaleTitle: "请重新预览",
             error_memory_import_stale_preview: "预览之后内容有变动，或预览已过期。没有写入任何内容，请重新预览并核对选择。",
             reindexing: ({ count }: { count: number }) => `正在加入索引队列：${count}`,
+            draftHeld: "现在无法打开这里的记忆。未保存的内容已隐藏保留，恢复访问后会重新显示；离开本页会丢失。",
+            draftReadOnly: "你对这个空间已变为只读，无法保存。内容仍保留在这里，可以复制。",
+            conflictFollowsShort: "随上一版本决定",
+            importCommitAtLeast: ({ count }: { count: number }) => `至少导入 ${count} 条`,
+            importFollowers: ({ count }: { count: number }) => `另有 ${count} 条是否导入取决于其上一版本，实际数量以导入结果为准。`,
         },
         list: {
             newSession: '新建会话',

@@ -43,9 +43,11 @@ const ImportanceSlider = React.memo(function ImportanceSlider({ value, onChange 
 const problemText = (problem: DraftProblem) => t(`lmc.memory.problem_${problem}` as const);
 
 /** Writes a new memory, changes one, or follows one with a successor. */
-export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, onSaved, onCancel, onState }: {
+export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, readable, onSaved, onCancel, onState }: {
     target: EditorTarget;
     spaces: readonly MemorySpace[];
+    /** Off while the server keeps memories closed; `spaces` is then only what was open before. */
+    readable: boolean;
     onSaved: (item: MemoryItem) => void;
     onCancel: () => void;
     onState: (state: DraftState) => void;
@@ -61,6 +63,12 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
     const { busy, error, run, clearError } = useAction();
     const writable = spaces.filter((space) => space.writable);
     const space = spaces.find(({ id }) => id === spaceId);
+    // An edit starts from the server's own text, so it goes out of sight with the space it came from.
+    const closed = !readable || (target.mode !== 'create' && !space);
+    const mayWrite = !closed && space?.writable === true;
+    // A press can still come from what was on screen a moment ago.
+    const allowed = React.useRef(mayWrite);
+    allowed.current = mayWrite;
     const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
     const state: DraftState = busy ? 'saving' : dirty ? 'dirty' : 'clean';
     React.useEffect(() => { onState(state); }, [state, onState]);
@@ -73,6 +81,7 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
     const change = (patch: Partial<MemoryDraft>) => unlessSaving(() => setDraft((current) => ({ ...current, ...patch })));
     const pushLabel = () => change({ labels: addLabel(draft.labels, draft.newLabel), newLabel: '' });
     const submit = () => {
+        if (!allowed.current) return;
         setChecked(true);
         if (problem) return;
         if (target.mode === 'edit') {
@@ -86,10 +95,18 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
     const types = (UNIT_TYPES as readonly string[]).includes(draft.unitType) ? [...UNIT_TYPES] : [...UNIT_TYPES, draft.unitType];
     const blocked = (error as MemoryApiError | null)?.code === 'memory_privacy_blocked';
 
+    if (closed) {
+        return (
+            <View testID="memory-editor-closed" style={{ padding: uiSpace.lg, gap: uiSpace.md }}>
+                <Notice icon="lock-closed-outline" body={t('lmc.memory.draftHeld')} />
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}><MemoryButton label={t('common.cancel')} onPress={onCancel} disabled={busy !== null} /></View>
+            </View>
+        );
+    }
     return (
         <View testID="memory-editor" style={{ flex: 1, minHeight: 0 }}>
             <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: uiSpace.lg, gap: uiSpace.lg, opacity: busy ? 0.6 : 1 }}>
-                {target.mode === 'create' && writable.length > 1 ? (
+                {target.mode === 'create' && (writable.length > 1 || (writable.length > 0 && !mayWrite)) ? (
                     <Field label={t('lmc.memory.space')}>
                         <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                             {writable.map((option) => <Chip key={option.id} testID={`memory-editor-space-${option.id}`} label={spaceLabel(option, spaces)} selected={option.id === spaceId} onPress={() => unlessSaving(() => setSpaceId(option.id))} />)}
@@ -158,9 +175,10 @@ export const MemoryEditor = React.memo(function MemoryEditor({ target, spaces, o
             </ScrollView>
             <View style={{ padding: uiSpace.lg, paddingTop: uiSpace.sm, gap: uiSpace.sm }}>
                 {blocked ? <PrivacyNotice reasons={(error as MemoryApiError).reasons} /> : <ErrorNotice error={error} testID="memory-editor-error" />}
+                {mayWrite ? null : <Notice testID="memory-editor-readonly" tone="warning" icon="lock-closed-outline" body={t('lmc.memory.draftReadOnly')} />}
                 <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: uiSpace.sm }}>
                     <MemoryButton label={t('common.cancel')} onPress={onCancel} disabled={busy !== null} />
-                    <MemoryButton testID="memory-editor-save" kind="primary" label={t(target.mode === 'create' ? 'common.create' : 'common.save')} onPress={submit} busy={busy !== null} />
+                    {mayWrite || busy ? <MemoryButton testID="memory-editor-save" kind="primary" label={t(target.mode === 'create' ? 'common.create' : 'common.save')} onPress={submit} busy={busy !== null} /> : null}
                 </View>
             </View>
         </View>

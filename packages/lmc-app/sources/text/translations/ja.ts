@@ -1906,6 +1906,11 @@ export const ja: TranslationStructure = {
             importStaleTitle: "もう一度プレビューしてください",
             error_memory_import_stale_preview: "プレビュー後に内容が変わったか、プレビューの期限が切れました。何も書き込まれていません。もう一度プレビューして、選択を確認してください。",
             reindexing: ({ count }: { count: number }) => `索引の待ち行列に追加中：${count}`,
+            draftHeld: "今はこの記憶を開けません。未保存の内容は非表示のまま保持され、開けるようになると元に戻ります。このページを離れると失われます。",
+            draftReadOnly: "このスペースは読み取り専用になったため、保存できません。内容はここに残っているのでコピーできます。",
+            conflictFollowsShort: "前の版に従う",
+            importCommitAtLeast: ({ count }: { count: number }) => `${count} 件以上を取り込む`,
+            importFollowers: ({ count }: { count: number }) => `前の版しだいで取り込まれる記録：${count} 件。実際の件数は結果に表示されます。`,
         },
         list: {
             newSession: "新しいセッション",

@@ -1906,6 +1906,11 @@ export const de: TranslationStructure = {
             importStaleTitle: "Vorschau erneut starten",
             error_memory_import_stale_preview: "Seit dieser Vorschau hat sich etwas geändert, oder sie ist abgelaufen. Es wurde nichts geschrieben. Starten Sie die Vorschau erneut und prüfen Sie Ihre Auswahl.",
             reindexing: ({ count }: { count: number }) => `Wird zur Indexierung eingereiht: ${count}`,
+            draftHeld: "Das Gedächtnis lässt sich gerade nicht öffnen. Ihr nicht gespeicherter Text bleibt ausgeblendet erhalten und erscheint danach wieder. Beim Verlassen dieser Seite geht er verloren.",
+            draftReadOnly: "Dieser Bereich ist für Sie jetzt schreibgeschützt, Speichern ist nicht möglich. Ihr Text bleibt hier und lässt sich kopieren.",
+            conflictFollowsShort: "Folgt der früheren Version",
+            importCommitAtLeast: ({ count }: { count: number }) => `Mindestens ${count} importieren`,
+            importFollowers: ({ count }: { count: number }) => `Datensätze, die von ihrer früheren Version abhängen: ${count}. Das Ergebnis zeigt, wie viele importiert wurden.`,
         },
         list: {
             newSession: "Neue Sitzung",

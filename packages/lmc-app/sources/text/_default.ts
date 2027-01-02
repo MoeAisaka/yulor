@@ -1672,6 +1672,11 @@ export const en = {
             importStaleTitle: "Preview again",
             error_memory_import_stale_preview: "Something changed after this preview, or it has expired. Nothing was written. Preview again and check your choices.",
             reindexing: ({ count }: { count: number }) => `Queueing for indexing: ${count}`,
+            draftHeld: "Memory cannot be opened right now. Your unsaved text is kept out of sight and comes back with it. Leaving this page discards it.",
+            draftReadOnly: "This space is now read-only for you, so this cannot be saved. Your text is still here to copy.",
+            conflictFollowsShort: "Follows its earlier version",
+            importCommitAtLeast: ({ count }: { count: number }) => `Import at least ${count}`,
+            importFollowers: ({ count }: { count: number }) => `Records that depend on the earlier version they follow: ${count}. The result will say how many came in.`,
         },
         list: {
             newSession: 'New session',

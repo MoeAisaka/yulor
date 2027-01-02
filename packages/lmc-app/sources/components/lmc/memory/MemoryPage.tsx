@@ -180,6 +180,16 @@ const MemoryWorkspace = React.memo(function MemoryWorkspace() {
     React.useEffect(() => { refreshConfig(); }, [refreshConfig, governing, external]);
     const onAccessLost = React.useCallback(() => { reload(); refreshConfig(); }, [reload, refreshConfig]);
     const spaces = ready ? load.spaces : NO_SPACES;
+    const [dataVersion, setDataVersion] = React.useState(0);
+    const live = React.useRef(true);
+    React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+    /** After an import or a restore, even one that ends once the person has gone to another tab. */
+    const onBulkWrite = React.useCallback(() => {
+        if (!live.current) return;
+        reload();
+        refresh(null);
+        setDataVersion((version) => version + 1);
+    }, [reload, refresh]);
     // Once open, the explorer stays mounted behind the other tabs and while memory is closed: typed text and a save on its way live there.
     const [known, setKnown] = React.useState<MemorySpace[] | null>(null);
     React.useEffect(() => { if (load.state === 'ready') setKnown(load.spaces); }, [load]);
@@ -208,7 +218,7 @@ const MemoryWorkspace = React.memo(function MemoryWorkspace() {
             <View nativeID="memory-panel-explorer" style={tab === 'explorer' ? { flex: 1, minHeight: 0 } : { display: 'none' }}>
                 {banner && tab === 'explorer' ? <View style={{ paddingHorizontal: inset, paddingBottom: uiSpace.sm }}>{banner}</View> : null}
                 {explorerSpaces ? (
-                    <MemoryExplorer spaces={explorerSpaces} snapshots={snapshots} width={width} desktop={desktop} readable={ready} active={tab === 'explorer'} onSpaces={setSpaces} onSnapshot={put} onRefreshSnapshots={refresh} onOpenTokens={() => setTab('tokens')} />
+                    <MemoryExplorer spaces={explorerSpaces} snapshots={snapshots} width={width} desktop={desktop} readable={ready} active={tab === 'explorer'} dataVersion={dataVersion} onSpaces={setSpaces} onSnapshot={put} onRefreshSnapshots={refresh} onOpenTokens={() => setTab('tokens')} />
                 ) : load.state === 'loading' ? <View style={{ padding: uiSpace.xl }}><ActivityIndicator color={theme.colors.textSecondary} /></View> : null}
             </View>
             {tab === 'explorer' ? null : (
@@ -218,7 +228,7 @@ const MemoryWorkspace = React.memo(function MemoryWorkspace() {
                         // Listing and revoking work even while memory is closed to this account.
                         load.state === 'loading' ? <ActivityIndicator color={theme.colors.textSecondary} />
                             : <MemoryMcpTokensPanel spaces={spaces} paused={ready ? null : load.state === 'failed' ? 'unavailable' : load.state} admin={isAdmin} canManageServices={isAdmin || account.isCoAdmin} />
-                    ) : <MemoryAdminPanel settings={settings} spaces={spaces} width={width} onRetry={refreshConfig} onImported={() => { reload(); refresh(null); }} />}
+                    ) : <MemoryAdminPanel settings={settings} spaces={spaces} width={width} onRetry={refreshConfig} onBulkWrite={onBulkWrite} />}
                 </ScrollView>
             )}
         </StandalonePage>

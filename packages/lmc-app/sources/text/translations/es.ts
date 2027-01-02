@@ -1906,6 +1906,11 @@ export const es: TranslationStructure = {
             importStaleTitle: "Repite la vista previa",
             error_memory_import_stale_preview: "Algo cambió después de esta vista previa, o ha caducado. No se ha escrito nada. Repite la vista previa y revisa tu selección.",
             reindexing: ({ count }: { count: number }) => `Añadiendo a la cola de indexación: ${count}`,
+            draftHeld: "La memoria no se puede abrir ahora. Tu texto sin guardar queda oculto y volverá a aparecer con ella. Si sales de esta página, se pierde.",
+            draftReadOnly: "Este espacio ahora es de solo lectura para ti, así que no se puede guardar. Tu texto sigue aquí y puedes copiarlo.",
+            conflictFollowsShort: "Sigue a su versión anterior",
+            importCommitAtLeast: ({ count }: { count: number }) => `Importar al menos ${count}`,
+            importFollowers: ({ count }: { count: number }) => `Registros que dependen de su versión anterior: ${count}. El resultado indicará cuántos se importaron.`,
         },
         list: {
             newSession: "Nueva sesión",

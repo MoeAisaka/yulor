@@ -193,7 +193,7 @@ const PaneFrame = React.memo(function PaneFrame({ split, fullWidth, children, on
     );
 });
 
-export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snapshots, width, desktop, readable, active, onSpaces, onSnapshot, onRefreshSnapshots, onOpenTokens }: {
+export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snapshots, width, desktop, readable, active, dataVersion, onSpaces, onSnapshot, onRefreshSnapshots, onOpenTokens }: {
     spaces: readonly MemorySpace[];
     snapshots: ReadonlyMap<string, MemorySnapshot>;
     width: number;
@@ -202,6 +202,8 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
     readable: boolean;
     /** Off while another tab is in front. */
     active: boolean;
+    /** Goes up whenever memories were written in bulk from elsewhere on the page, so everything read before is read again. */
+    dataVersion: number;
     onSpaces: (spaces: MemorySpace[]) => void;
     onSnapshot: (snapshot: MemorySnapshot) => void;
     /** Reads the summary of one space again; changes make the old one void. */
@@ -222,17 +224,21 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
     const space = spaces.find((entry) => entry.id === selected) ?? null;
     // A space that was taken away meanwhile leaves the merged view, never a request that is refused.
     const spaceId = space?.id ?? null;
+    // A space taken away under an unsaved summary keeps its card, closed, until the draft is given up or the space is back.
+    const lastSpace = React.useRef(space);
+    if (space) lastSpace.current = space;
+    const summarySpace = space ?? (working !== 'clean' && lastSpace.current?.id === selected ? lastSpace.current : null);
     const current = React.useRef(spaceId);
     current.current = spaceId;
     const sealed = space ? isDirectoryOnly(space) : false;
-    const { results, error, pending, forget } = useMemorySearch(spaceId, filters, active && readable && !sealed, `${revision}:${spaceId ? '' : spaces.map(({ id }) => id).join(' ')}`);
+    const { results, error, pending, forget } = useMemorySearch(spaceId, filters, active && readable && !sealed, `${revision}:${dataVersion}:${spaceId ? '' : spaces.map(({ id }) => id).join(' ')}`);
     const items = readable && results ? results.items : NO_ITEMS;
     const filtered = Boolean(filters.query.trim() || filters.type || filters.labels.length || filters.history);
     const rail = width >= 860;
     const split = width >= 1080;
     const target = (space?.writable ? space : defaultSpace(spaces.filter((entry) => entry.writable))) ?? null;
 
-    React.useEffect(() => { if (spaceId && readable && !sealed) onRefreshSnapshots(spaceId); }, [spaceId, readable, sealed, onRefreshSnapshots]);
+    React.useEffect(() => { if (spaceId && readable && !sealed) onRefreshSnapshots(spaceId); }, [spaceId, readable, sealed, dataVersion, onRefreshSnapshots]);
 
     /** Runs `then` unless the person wants to keep what they have typed. */
     const leaveEditor = React.useCallback(async (then: () => void) => {
@@ -329,6 +335,7 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                 key={editor.mode === 'create' ? `create:${editor.spaceId}` : `${editor.mode}:${editor.item.id}`}
                 target={editor}
                 spaces={spaces}
+                readable={readable}
                 onSaved={saved}
                 onCancel={() => void leaveEditor(() => {})}
                 onState={markEditor}
@@ -394,7 +401,7 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                                 </ScrollView>
                             ) : null}
                             <ScrollView testID="memory-list" style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: uiSpace.sm, paddingBottom: uiSpace.xl, paddingTop: 2 }}>
-                                {space ? <WorkingMemoryBanner key={space.id} space={space} snapshot={snapshots.get(space.id)} onChanged={onSnapshot} onOpenMemory={openMemory} onState={markWorking} /> : null}
+                                {summarySpace ? <WorkingMemoryBanner key={summarySpace.id} space={summarySpace} readable={readable && space !== null} snapshot={snapshots.get(summarySpace.id)} onChanged={onSnapshot} onOpenMemory={openMemory} onState={markWorking} /> : null}
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: uiSpace.sm, minHeight: 22 }}>
                                     {results && readable ? (
                                         <>
@@ -406,7 +413,7 @@ export const MemoryExplorer = React.memo(function MemoryExplorer({ spaces, snaps
                                 </View>
                                 <ErrorNotice testID="memory-list-error" error={readable ? error : null} onRetry={() => setRevision((count) => count + 1)} />
                                 {!readable ? null : browsing && spaceId ? (
-                                    <BrowseAll key={`${spaceId}:${revision}`} spaceId={spaceId} activeId={open?.id ?? null} onOpen={(id) => openMemory(id, spaceId)} onBack={() => setBrowsing(false)} />
+                                    <BrowseAll key={`${spaceId}:${revision}:${dataVersion}`} spaceId={spaceId} activeId={open?.id ?? null} onOpen={(id) => openMemory(id, spaceId)} onBack={() => setBrowsing(false)} />
                                 ) : (
                                     <>
                                         {items.map((item) => (
