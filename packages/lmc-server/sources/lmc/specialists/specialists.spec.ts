@@ -356,6 +356,12 @@ describe('Digital Specialists (v2.10.160)', () => {
             ['', '已核对', '', '已核对'],
             ['专员任务', '已核对', '', '已核对'],
             ['数据核验专员 任务', '已核对', '', '已核对'],
+            ['TCP/IP 和/或 UDP', '整理前端/后端接口', 'TCP/IP 和/或 UDP', '整理前端/后端接口'],
+            ...['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run'].map(term => [term, term, term, term]),
+            ['核验 https://example.com/data', '已完成 https://example.com/data', '核验', '已完成'],
+            ...['file:///Users/test', '~/data', 'host:/data'].map(path => [path, path, '', '结论请到网页查看']),
+            ['查看/srv/data/report', '读取/etc/hosts配置', '', '结论请到网页查看'],
+            ['产物位于/data/server/config', '见/opt/app', '', '结论请到网页查看'],
             ['A/B 测试方案', '已整理前端/后端接口', 'A/B 测试方案', '已整理前端/后端接口'],
             ['整理前端/后端接口', '完成 A/B 测试', '整理前端/后端接口', '完成 A/B 测试'],
             ['私聊指令', '其他群的私有记忆', '', '结论请到网页查看'],
@@ -731,6 +737,12 @@ describe('Digital Specialists (v2.10.160)', () => {
                 const result = await patch('admin-web', engines);
                 expect(result.statusCode).toBe(200);
                 expect(result.json().specialist.execution.allowedEngines).toEqual(engines);
+                for (const token of ['owner-web', 'approver-web', 'eng-web']) {
+                    const list = await app.inject({ method: 'GET', url: '/v1/lmc/specialists',
+                        headers: { authorization: 'Bearer ' + token } });
+                    const visible = list.json().specialists.find((item: { id: string }) => item.id === specialist.id);
+                    expect(visible.execution).not.toHaveProperty('allowedEngines');
+                }
                 specialistStore.resetCacheForTests();
                 expect(specialistStore.getSpecialist(specialist.id)?.execution.allowedEngines).toEqual(engines);
             }

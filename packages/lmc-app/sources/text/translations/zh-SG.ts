@@ -4093,6 +4093,9 @@ export const zhSG: TranslationStructure = {
             open: ({ name }: { name: string }) => `查看 ${name} 的赛博员工名片`,
         },
         specialists: {
+            fallbackEngines: '自动故障转移备用引擎',
+            fallbackHint: '未勾选额外引擎时仅使用主引擎，不自动切换。',
+            retentionHint: '基于最近留存的最多 300 条运行记录。',
             reliability7d: '7 日协同可靠性',
             completedOfTotal: '完成 / 总单数',
             firstPassRate: '首次直通率',

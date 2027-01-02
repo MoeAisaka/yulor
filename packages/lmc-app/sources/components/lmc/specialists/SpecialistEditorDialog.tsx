@@ -161,7 +161,11 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                 // The first machine that is online is a fair start for a new specialist.
                 setForm((current) => {
                     const filled = { ...current, template: current.template || next.defaultWebhookTemplate || '' };
-                    if (initial && asMember === isAdmin) filled.shareTier = formFor(initial, accountId, '', asMember).shareTier;
+                    if (initial && asMember === isAdmin) {
+                        const scoped = formFor(initial, accountId, '', asMember);
+                        filled.shareTier = scoped.shareTier;
+                        filled.fallbackEngines = scoped.fallbackEngines;
+                    }
                     return filled.machineId ? filled : pickMachine(filled, (next.machines.find((machine) => machine.online) ?? next.machines[0])?.id ?? '', next.machines, asMember);
                 });
             },
@@ -336,8 +340,33 @@ export const SpecialistEditorDialog = React.memo(function SpecialistEditorDialog
                                 <MissionField testID="specialist-directory" label={t('lmc.specialists.directory')} hint={member && machine?.lockDirectory ? t('lmc.specialists.directoryLocked') : undefined} editable={!(member && machine?.lockDirectory)} value={form.directory} onChangeText={(directory) => set({ directory })} maxLength={SPECIALIST_LIMITS.directory} autoCapitalize="none" autoCorrect={false} />,
                             )}
                             <Labelled label={t('lmc.specialists.agent')}>
-                                <MissionSegmented testID="specialist-agent" value={form.agent} onChange={(agent) => set({ agent, ...(agent === form.agent ? {} : { model: '' }) })} options={SPECIALIST_AGENTS.map((agent) => ({ value: agent, label: AGENT_NAMES[agent], disabled: machine !== undefined && machine.agents.length > 0 && !machine.agents.includes(agent) }))} />
+                                <MissionSegmented testID="specialist-agent" value={form.agent} onChange={(agent) => set({ agent, ...(agent === form.agent ? {} : { model: '', fallbackEngines: form.fallbackEngines.filter(item => item !== agent) }) })} options={SPECIALIST_AGENTS.map((agent) => ({ value: agent, label: AGENT_NAMES[agent], disabled: machine !== undefined && machine.agents.length > 0 && !machine.agents.includes(agent) }))} />
                             </Labelled>
+                            {!member && (
+                                <Labelled label={t('lmc.specialists.fallbackEngines')} hint={t('lmc.specialists.fallbackHint')}>
+                                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                                        {SPECIALIST_AGENTS.map(agent => {
+                                            const primary = form.agent === agent;
+                                            const checked = primary || form.fallbackEngines.includes(agent);
+                                            return (
+                                                <Pressable key={agent} testID={'specialist-fallback-' + agent} disabled={primary}
+                                                    accessibilityRole="checkbox" accessibilityLabel={AGENT_NAMES[agent]}
+                                                    accessibilityState={{ checked, disabled: primary }} aria-checked={checked}
+                                                    onPress={() => set({ fallbackEnginesEdited: true, fallbackEngines: checked
+                                                        ? form.fallbackEngines.filter(item => item !== agent)
+                                                        : [...form.fallbackEngines, agent] })}
+                                                    style={{ minHeight: 44, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6,
+                                                        borderRadius: uiRadius.control, borderWidth: 1, borderColor: checked ? colors.brand : theme.colors.divider,
+                                                        backgroundColor: checked ? colors.brandSoft : theme.colors.surface }}>
+                                                    <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={18} color={checked ? colors.brandInk : theme.colors.textSecondary} />
+                                                    <Text style={{ ...uiFont.bodySm, color: theme.colors.text }}>{AGENT_NAMES[agent]}</Text>
+                                                    {primary && <Ionicons name="lock-closed" size={13} color={theme.colors.textSecondary} />}
+                                                </Pressable>
+                                            );
+                                        })}
+                                    </View>
+                                </Labelled>
+                            )}
                             {pair(
                                 <MissionField testID="specialist-model" label={t('lmc.specialists.model')} placeholder={t('lmc.specialists.byDefault')} value={form.model} onChangeText={(model) => set({ model })} maxLength={SPECIALIST_LIMITS.model} autoCapitalize="none" autoCorrect={false} />,
                                 <Labelled label={t('lmc.specialists.effort')}>

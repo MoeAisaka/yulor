@@ -332,6 +332,7 @@ export default React.memo(function FileScreen() {
         if (!cached) return null;
         return { content: cached.content ?? '', encoding: 'utf8', isBinary: cached.isBinary };
     });
+    const [diffTruncated, setDiffTruncated] = React.useState(false);
     const [diffContent, setDiffContent] = React.useState<string | null>(() => cached?.diff ?? null);
     const [displayMode, setDisplayMode] = React.useState<'file' | 'diff'>('diff');
     const [isLoading, setIsLoading] = React.useState(!cached);
@@ -422,6 +423,7 @@ export default React.memo(function FileScreen() {
                     setIsLoading(true);
                 }
                 setError(null);
+                setDiffTruncated(false);
 
                 if (isBinaryFile(filePath)) {
                     if (!isCancelled) {
@@ -443,7 +445,10 @@ export default React.memo(function FileScreen() {
                             timeout: 5000
                         });
 
-                        if (!isCancelled && diffResponse.success && diffResponse.stdout.trim()) {
+                        if (!isCancelled && diffResponse.truncated) {
+                            setDiffContent(null);
+                            setDiffTruncated(true);
+                        } else if (!isCancelled && diffResponse.success && diffResponse.stdout.trim()) {
                             fetchedDiff = diffResponse.stdout;
                             setDiffContent(fetchedDiff);
                         }
@@ -654,6 +659,7 @@ export default React.memo(function FileScreen() {
                 </Text>
             </MobileGlassSurface>
 
+            {diffTruncated && <Text style={{ color: theme.colors.textSecondary, padding: 12 }}>{t('codeReader.resultsTruncated')}</Text>}
             {/* Toggle buttons for File/Diff view */}
             {diffContent && (
                 <MobileGlassSurface enabled={Platform.OS !== 'web'} intensity={56} style={{

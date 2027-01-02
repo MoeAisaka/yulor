@@ -3869,6 +3869,9 @@ export const en = {
             open: ({ name }: { name: string }) => `Open the badge of ${name}`,
         },
         specialists: {
+            fallbackEngines: 'Automatic failover engines',
+            fallbackHint: 'With no backups selected, only the primary engine runs.',
+            retentionHint: 'Based on up to 300 recently retained runs.',
             reliability7d: 'Collaboration reliability · 7 days',
             completedOfTotal: 'Completed / total',
             firstPassRate: 'First-pass success',

@@ -421,53 +421,40 @@ describe('FileViewPanel', () => {
         };
 
         // 1. Clean file: 5s poll detects >2 MiB growth and automatically switches to bounded prefix preview.
-        vi.useFakeTimers();
+        // Keep FileReader and dynamic imports on real time. Only the poll interval is virtual.
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        const waitForView = (id: string) => vi.waitFor(async () => {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(byTestId(id)).not.toBeNull();
+        }, { interval: 10, timeout: 2000 });
         try {
             act(() => root.render(React.createElement(FileViewPanel, { key: 'clean.log', sessionId: 's1', filePath: 'clean.log' })));
-            await act(async () => {
-                await vi.advanceTimersByTimeAsync(50);
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(50);
-            });
+            await waitForView('editor');
             expect(byTestId('editor')!.textContent).toBe('small-v1');
 
             oversized = true;
-            await act(async () => {
-                await vi.advanceTimersByTimeAsync(5050);
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(50);
-            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+            await waitForView('truncated-preview');
             expect(byTestId('truncated-preview')).not.toBeNull();
             expect(byTestId('truncated-preview')!.textContent).toContain('HEAD-PREFIX-LINE');
 
             // 2. Dirty file: 5s poll detects >2 MiB growth but preserves unsaved local draft until user explicitly reloads.
             oversized = false;
             act(() => root.render(React.createElement(FileViewPanel, { key: 'dirty.log', sessionId: 's1', filePath: 'dirty.log' })));
-            await act(async () => {
-                await vi.advanceTimersByTimeAsync(50);
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(50);
-            });
+            await waitForView('editor');
             act(() => state.change!('my-unsaved-draft'));
             expect(byTestId('editor')!.textContent).toBe('my-unsaved-draft');
 
             oversized = true;
-            await act(async () => {
-                await vi.advanceTimersByTimeAsync(5050);
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(50);
-            });
+            await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+            await waitForView('external-change-banner');
             expect(byTestId('editor')!.textContent).toBe('my-unsaved-draft');
             expect(byTestId('external-change-banner')).not.toBeNull();
             expect(byTestId('truncated-preview')).toBeNull();
 
             // Explicit user reload discards local draft and switches to bounded prefix preview.
-            await act(async () => {
-                byTestId('external-change-reload')!.click();
-                await vi.advanceTimersByTimeAsync(50);
-                await vi.dynamicImportSettled();
-                await vi.advanceTimersByTimeAsync(50);
-            });
+            act(() => byTestId('external-change-reload')!.click());
+            await waitForView('truncated-preview');
             expect(byTestId('truncated-preview')).not.toBeNull();
             expect(byTestId('truncated-preview')!.textContent).toContain('HEAD-PREFIX-LINE');
         } finally {

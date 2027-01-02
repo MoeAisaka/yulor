@@ -148,6 +148,7 @@ export async function fetchFileBlame(
         timeout: 15000,
     });
 
+    if (res.truncated) return { lines: [], error: 'Git output was truncated. The partial result was discarded.' };
     if (!res.success || res.exitCode !== 0) {
         return {
             lines: [],
@@ -175,6 +176,7 @@ export async function fetchFileHistory(
         timeout: 15000,
     });
 
+    if (res.truncated) return { commits: [], error: 'Git output was truncated. The partial result was discarded.' };
     if (!res.success || res.exitCode !== 0) {
         return {
             commits: [],
@@ -206,6 +208,7 @@ export async function fetchCommitFileDiff(
         timeout: 15000,
     });
 
+    if (res.truncated) return { patch: '', error: 'Git output was truncated. The partial result was discarded.' };
     if (!res.success || res.exitCode !== 0) {
         return {
             patch: '',

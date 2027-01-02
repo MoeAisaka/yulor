@@ -4093,6 +4093,9 @@ export const ru: TranslationStructure = {
             open: ({ name }: { name: string }) => `Открыть пропуск: ${name}`,
         },
         specialists: {
+            fallbackEngines: 'Резервные движки',
+            fallbackHint: 'Без резервных движков используется только основной.',
+            retentionHint: 'Учтено до 300 последних сохранённых запусков.',
             reliability7d: 'Надёжность совместной работы за 7 дней',
             completedOfTotal: 'Завершено / всего',
             firstPassRate: 'С первой попытки',

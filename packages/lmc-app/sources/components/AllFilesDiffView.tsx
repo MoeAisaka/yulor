@@ -77,7 +77,8 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
     const { theme } = useUnistyles();
     const colors = lmcColors(theme);
     const { width: windowWidth } = useWindowDimensions();
-    const gitStatusFiles = useSessionGitStatusFiles(sessionId);
+    const status = useSessionGitStatusFiles(sessionId);
+    const gitStatusFiles = status?.truncated ? null : status;
     const { messages } = useSessionMessages(sessionId);
     const [diffStyle, setDiffStyle] = useSettingMutable('diffStyle');
     // Files the reader asked to see in full, and whether whitespace-only
@@ -450,7 +451,7 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
 
     // Publish header right-slot controls (checkpoints + file count + diff style toggle) into the chat header.
     React.useEffect(() => {
-        onHeaderRightSlotChange(
+        onHeaderRightSlotChange(status?.truncated ? null :
             <DiffHeaderRight
                 fileCount={files.length}
                 diffStyle={diffStyle}
@@ -461,14 +462,14 @@ export const AllFilesDiffView = React.memo(function AllFilesDiffView({
             />
         );
         return () => onHeaderRightSlotChange(null);
-    }, [files.length, diffStyle, setDiffStyle, ignoreWhitespace, isSharedRestricted, sessionId, refreshGitStatus, onHeaderRightSlotChange]);
+    }, [status?.truncated, files.length, diffStyle, setDiffStyle, ignoreWhitespace, isSharedRestricted, sessionId, refreshGitStatus, onHeaderRightSlotChange]);
 
-    if (allFiles.length === 0 && !loading) {
+    if (status?.truncated || (allFiles.length === 0 && !loading)) {
         return (
             <View style={[styles.outer, { backgroundColor: theme.colors.surface }]}>
                 <View style={styles.centered}>
                     <Text style={{ color: theme.colors.textSecondary, ...Typography.default() }}>
-                        {t('files.noChanges')}
+                        {status?.truncated ? t('codeReader.resultsTruncated') : t('files.noChanges')}
                     </Text>
                 </View>
             </View>

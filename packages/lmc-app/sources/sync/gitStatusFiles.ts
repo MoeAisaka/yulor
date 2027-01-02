@@ -20,6 +20,8 @@ export interface GitFileStatus {
 }
 
 export interface GitStatusFiles {
+    /** Status was cut off. Any files below are from the last complete snapshot. */
+    truncated?: boolean;
     stagedFiles: GitFileStatus[];
     unstagedFiles: GitFileStatus[];
     branch: string | null;
@@ -38,6 +40,7 @@ export async function getGitStatusFiles(sessionId: string): Promise<GitStatusFil
             return null;
         }
 
+        const pathKey = storage.getState().getSessionPathKey(sessionId);
         // Get git status in porcelain v2 format (includes branch info and repo check)
         // --untracked-files=all ensures we get individual files, not directories
         const statusResult = await sessionBash(sessionId, {
@@ -46,6 +49,13 @@ export async function getGitStatusFiles(sessionId: string): Promise<GitStatusFil
             timeout: 10000
         });
 
+        if (statusResult.truncated) {
+            const cached = pathKey ? storage.getState().pathGitStatusFiles[pathKey] : null;
+            return {
+                ...(cached ?? { stagedFiles: [], unstagedFiles: [], branch: null, totalStaged: 0, totalUnstaged: 0 }),
+                truncated: true,
+            };
+        }
         if (!statusResult.success || statusResult.exitCode !== 0) {
             // Not a git repo or git command failed
             return null;
@@ -62,7 +72,7 @@ export async function getGitStatusFiles(sessionId: string): Promise<GitStatusFil
 
         // Parse the results using v2 parser
         const statusOutput = statusResult.stdout;
-        const diffOutput = diffStatResult.success ? diffStatResult.stdout : '';
+        const diffOutput = diffStatResult.success && !diffStatResult.truncated ? diffStatResult.stdout : '';
 
         return parseGitStatusFilesV2(statusOutput, diffOutput);
 

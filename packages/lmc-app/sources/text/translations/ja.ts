@@ -4093,6 +4093,9 @@ export const ja: TranslationStructure = {
             open: ({ name }: { name: string }) => `${name} の社員証を開く`,
         },
         specialists: {
+            fallbackEngines: '自動切り替え先のエンジン',
+            fallbackHint: '予備のエンジンを選択しない場合は、メインエンジンのみを使用します。',
+            retentionHint: '保存されている直近の実行履歴（最大300件）を集計しています。',
             reliability7d: '協働の信頼性（過去7日間）',
             completedOfTotal: '完了数 / 総件数',
             firstPassRate: '初回成功率',

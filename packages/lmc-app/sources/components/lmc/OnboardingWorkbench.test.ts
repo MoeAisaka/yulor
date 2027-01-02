@@ -18,6 +18,7 @@ vi.mock('react-native', () => ({
     useWindowDimensions: () => ({ width: 1024, height: 800 }),
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: copyMock }));
+vi.mock('./MarketplaceDialog', () => ({ openMarketplace: vi.fn() }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ navigate: navigateMock }) }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));

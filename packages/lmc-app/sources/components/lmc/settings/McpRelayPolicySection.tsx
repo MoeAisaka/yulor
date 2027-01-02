@@ -11,7 +11,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Switch } from '@/components/Switch';
-import { uiRadius, uiSpace, uiTones } from '@/components/ui/tokens';
+import { uiRadius, uiSettingsFont, uiSpace, uiTones } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useCurrentLmcAccount } from '@/sync/adminSharingOverview';
@@ -239,7 +239,7 @@ export function McpRelayPolicySection({ item, zh, compact = false, card }: { ite
 
     const label = { fontSize: 12, lineHeight: 16, color: theme.colors.textSecondary, ...Typography.default() };
     const body = { fontSize: 13, lineHeight: 18, color: theme.colors.text, ...Typography.default() };
-    const mono = { fontSize: 12, lineHeight: 17, color: theme.colors.textSecondary, ...Typography.mono(), ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as object) : null) };
+    const mono = { ...uiSettingsFont.meta, color: theme.colors.textSecondary, ...Typography.mono(), ...(Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as object) : null) };
     const input = { minHeight: 36, borderRadius: uiRadius.control, borderWidth: 1, borderColor: theme.colors.divider, backgroundColor: theme.colors.surface, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13, color: theme.colors.text, ...Typography.default() };
     const box = { borderRadius: uiRadius.card, borderWidth: 1, borderColor: theme.colors.divider, overflow: 'hidden' as const };
     const row = (index: number) => ({ paddingHorizontal: 14, paddingVertical: 10, gap: 6, ...(index > 0 ? { borderTopWidth: 1, borderTopColor: tones.neutral.border } : null) });
@@ -474,7 +474,7 @@ export function McpRelayPolicySection({ item, zh, compact = false, card }: { ite
                                             <View key={entry.id} testID={`mcp-relay-audit-row-${entry.id}`} style={row(index)}>
                                                 <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                                                     <View testID={`mcp-relay-audit-decision-${entry.id}`} style={{ height: 20, borderRadius: 10, paddingHorizontal: 7, justifyContent: 'center', backgroundColor: entry.decision === 'deny' ? tones.danger.bg : tones.success.bg }}>
-                                                        <Text style={{ fontSize: 11, lineHeight: 14, color: entry.decision === 'deny' ? tones.danger.fg : tones.success.fg, ...Typography.default('semiBold') }}>{entry.decision === 'deny' ? (zh ? '已拦截' : 'Denied') : (zh ? '已放行' : 'Allowed')}</Text>
+                                                        <Text style={{ ...uiSettingsFont.micro, color: entry.decision === 'deny' ? tones.danger.fg : tones.success.fg, ...Typography.default('semiBold') }}>{entry.decision === 'deny' ? (zh ? '已拦截' : 'Denied') : (zh ? '已放行' : 'Allowed')}</Text>
                                                     </View>
                                                     <Text numberOfLines={1} style={{ flexShrink: 1, ...body }}>{entry.displayName || entry.accountId}</Text>
                                                     {entry.department ? <Text numberOfLines={1} style={label}>{entry.department}</Text> : null}

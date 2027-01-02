@@ -1,3 +1,4 @@
+import { BusySlot } from '@/components/ui/BusySlot';
 import * as React from 'react';
 import { ActivityIndicator, ScrollView, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -308,7 +309,7 @@ export const HubRevisionCompareModal = React.memo(function HubRevisionCompareMod
                                                     onPress={() => void handleRestore(entry.rev, entry.tag)}
                                                     style={{ height: 30, borderRadius: 15, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: c.fill, opacity: busyRev !== null && !restoring ? 0.5 : 1 }}
                                                 >
-                                                    {restoring ? <ActivityIndicator size="small" color={c.ink} /> : <Ionicons name="arrow-undo-outline" size={14} color={c.ink} />}
+                                                    <BusySlot busy={restoring} color={c.ink} size={14}><Ionicons name="arrow-undo-outline" size={14} color={c.ink} /></BusySlot>
                                                     <Text style={{ fontSize: 12, lineHeight: 18, color: c.ink, ...medium }}>
                                                         {zh ? '恢复为此版' : 'Restore'}
                                                     </Text>

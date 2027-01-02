@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ sessions: {} as Record<string, any>, locked: [] as string[], isAdmin: false, gated: false, options: {} as any, saveAdmin: vi.fn(), saveMine: vi.fn(), removeAdmin: vi.fn(), removeMine: vi.fn(), upload: vi.fn(), toast: vi.fn() }));
 function dom(tag: string) {
-    return ({ children, testID, onPress, disabled, source }: any) => React.createElement(tag, { 'data-testid': testID, onClick: onPress, disabled, 'data-src': source?.uri }, children);
+    return ({ children, testID, onPress, disabled, source, 'aria-checked': checked }: any) => React.createElement(tag, { 'data-testid': testID, onClick: onPress, disabled, 'data-src': source?.uri, 'aria-checked': checked }, children);
 }
 vi.mock('react-native', () => ({ Platform: { OS: 'web' }, View: dom('div'), ScrollView: dom('div'), ActivityIndicator: dom('i'), Image: dom('b'), useWindowDimensions: () => ({ width: 1200 }) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
@@ -77,7 +77,7 @@ describe('a member at the editor', () => {
         expect(host.textContent).toContain('specSharing');
         expect($('specialist-notify')).toBeNull();
         expect($('specialist-delivery-hint')?.textContent).toBe('notifyOwnerHint');
-        for (const id of ['specialist-owner', 'specialist-webhook', 'specialist-reading-room', 'specialist-child-workers', 'specialist-hr', 'specialist-worktree', 'specialist-members']) expect($(id)).toBeNull();
+        for (const id of ['specialist-fallback-agy', 'specialist-owner', 'specialist-webhook', 'specialist-reading-room', 'specialist-child-workers', 'specialist-hr', 'specialist-worktree', 'specialist-members']) expect($(id)).toBeNull();
         expect([$('specialist-directory')!.disabled, $('specialist-tier-department')!.disabled]).toEqual([true, false]);
         expect($('specialist-permission')!.dataset.value).toBe('yolo');
         await fill();
@@ -159,6 +159,45 @@ describe('a member at the editor', () => {
 
 describe('an administrator at the editor', () => {
     beforeEach(() => { state.isAdmin = true; state.options.isAdmin = true; });
+
+    it.each([[], ['agy']].map(allowedEngines => ({ allowedEngines })))('preserves $allowedEngines on an unrelated edit', async ({ allowedEngines }) => {
+        await open({ ...stored, execution: { ...stored.execution, allowedEngines } });
+        await type('specialist-duty', 'Review changes');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1]).toMatchObject({ duty: 'Review changes', execution: { allowedEngines } });
+    });
+
+    it('resets a primary-only policy after explicitly adding and clearing a backup', async () => {
+        await open({ ...stored, execution: { ...stored.execution, allowedEngines: ['agy'] } });
+        await press('specialist-fallback-claude');
+        await press('specialist-fallback-claude');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1].execution.allowedEngines).toBeNull();
+    });
+
+    it('clears the last backup on an existing specialist even when the account view loads late', async () => {
+        state.isAdmin = false;
+        await open({ ...stored, execution: { ...stored.execution, allowedEngines: ['agy', 'claude'] } });
+        expect($('specialist-fallback-claude')!.getAttribute('aria-checked')).toBe('true');
+        await press('specialist-fallback-claude');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1].execution.allowedEngines).toBeNull();
+    });
+
+    it('locks the primary and saves only explicitly selected backups', async () => {
+        await open();
+        await fill();
+        expect($('specialist-fallback-agy')!.disabled).toBe(true);
+        expect($('specialist-fallback-agy')!.getAttribute('aria-checked')).toBe('true');
+        await press('specialist-fallback-codex');
+        await press('specialist-fallback-claude');
+        await press('specialist-fallback-codex');
+        await press('specialist-agent-codex');
+        expect($('specialist-fallback-codex')!.disabled).toBe(true);
+        expect($('specialist-fallback-agy')!.getAttribute('aria-checked')).toBe('false');
+        await press('specialist-save');
+        expect(state.saveAdmin.mock.lastCall![1].execution.allowedEngines).toEqual(['codex', 'claude']);
+    });
 
     it('may authorize a cluster lead for a public audience', async () => {
         await open();

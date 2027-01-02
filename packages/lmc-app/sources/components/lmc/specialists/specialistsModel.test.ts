@@ -21,6 +21,30 @@ import {
 const run = (id: string, status: SpecialistRun['status'], canApprove = false, specialistId = 'a') => ({ id, status, canApprove, specialistId, pendingApproval: status === 'needs_approval' ? { id: 'p' } : null }) as unknown as SpecialistRun;
 const ids = (runs: SpecialistRun[]) => runs.map((item) => item.id);
 
+it('round-trips admin backups, clears the last one with null and excludes them from member writes', () => {
+    const form = formFor(null, 'me', '');
+    expect(inputFrom(form, null).execution.allowedEngines).toBeNull();
+    const saved = { ...inputFrom(form, null), execution: { ...inputFrom(form, null).execution, allowedEngines: ['agy', 'codex', 'claude'] } } as DigitalSpecialist;
+    const editing = formFor(saved, 'me', '');
+    expect(editing.fallbackEngines).toEqual(['codex', 'claude']);
+    expect(inputFrom(editing, saved).execution.allowedEngines).toEqual(['agy', 'codex', 'claude']);
+    expect(inputFrom({ ...editing, fallbackEngines: [] }, saved).execution.allowedEngines).toBeNull();
+    expect(memberInputFrom(editing, saved, []).execution).not.toHaveProperty('allowedEngines');
+    expect(formFor(saved, 'me', '', true).fallbackEngines).toEqual([]);
+});
+
+it('preserves explicit engine policies until the backup controls are used', () => {
+    const input = inputFrom(formFor(null, 'me', ''), null);
+    for (const allowedEngines of [[], ['agy'], ['claude', 'agy']]) {
+        const saved = { ...input, execution: { ...input.execution, agent: 'agy', allowedEngines } } as DigitalSpecialist;
+        const form = formFor(saved, 'me', '');
+        expect(inputFrom({ ...form, name: 'Edited' }, saved).execution.allowedEngines).toEqual(allowedEngines);
+        expect(inputFrom({ ...form, fallbackEngines: [], fallbackEnginesEdited: true }, saved).execution.allowedEngines).toBeNull();
+        const switched = inputFrom({ ...form, agent: 'codex' }, saved);
+        expect(switched.execution.allowedEngines).toEqual(allowedEngines.length ? ['codex', ...form.fallbackEngines] : []);
+    }
+});
+
 describe('ledger', () => {
     const runs = [run('1', 'running'), run('2', 'needs_approval', true), run('3', 'completed', true), run('4', 'needs_approval', false, 'b'), run('5', 'failed'), run('6', 'queued')];
     it('puts what waits for me first, and a linked run before that', () => {

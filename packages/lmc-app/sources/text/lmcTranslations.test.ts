@@ -296,7 +296,8 @@ it('provides reliability labels in all twelve dictionaries', () => {
             expect(labels.reliability7d).toContain('協働の信頼性');
             expect(labels.firstPassRate).toBe('初回成功率');
         }
-        for (const value of [labels.reliability7d, labels.completedOfTotal, labels.firstPassRate, labels.completionRate,
+        expect(labels.retentionHint).toContain('300');
+        for (const value of [labels.fallbackEngines, labels.fallbackHint, labels.retentionHint, labels.reliability7d, labels.completedOfTotal, labels.firstPassRate, labels.completionRate,
             labels.selfHealed, labels.salvaged, labels.avgDuration, labels.failureCategories, labels.failureTimeout,
             labels.failureOffline, labels.failureQuota, labels.failureAccess, labels.failureOther]) {
             expect(value.trim().length).toBeGreaterThan(0);

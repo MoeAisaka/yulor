@@ -1,3 +1,4 @@
+import { uiFont } from '@/components/ui/tokens';
 import { DashboardCard, useSlidingPill } from '@/components/usage/DashboardCard';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
@@ -51,7 +52,7 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     headingLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 },
     headingActions: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
     hiddenBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)' },
-    hiddenBadgeText: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, ...Typography.default() },
+    hiddenBadgeText: { color: theme.colors.textSecondary, ...uiFont.micro, ...Typography.default() },
     manageBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     manageChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, borderWidth: 1 },
     manageChipActive: { backgroundColor: theme.dark ? 'rgba(255,255,255,0.07)' : '#FFFFFF', borderColor: theme.dark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.10)' },
@@ -83,10 +84,10 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     headerIcon: { flexShrink: 0 },
     summaryLabel: { color: theme.colors.textSecondary, fontSize: 11, lineHeight: 16, ...Typography.default() },
     summaryFigure: { fontSize: 11, lineHeight: 16, ...Typography.default('semiBold') },
-    plan: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, flexShrink: 1, minWidth: 0, ...Typography.default() },
-    slotPill: { fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, minWidth: 0, ...Typography.default('semiBold') },
-    metaPill: { color: theme.colors.textSecondary, fontSize: 10, lineHeight: 14, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, flexShrink: 1, ...Typography.default() },
-    supplemental: { fontSize: 10, lineHeight: 16, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: theme.dark ? 'rgba(61,190,139,0.12)' : 'rgba(33,160,107,0.08)', ...Typography.default('semiBold') },
+    plan: { color: theme.colors.textSecondary, ...uiFont.micro, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 110, flexShrink: 1, minWidth: 0, ...Typography.default() },
+    slotPill: { ...uiFont.micro, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: lmcColors(theme).brandSoft, maxWidth: 120, flexShrink: 1, minWidth: 0, ...Typography.default('semiBold') },
+    metaPill: { color: theme.colors.textSecondary, ...uiFont.micro, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: theme.dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.045)', maxWidth: 130, flexShrink: 1, ...Typography.default() },
+    supplemental: { ...uiFont.micro, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: theme.dark ? 'rgba(61,190,139,0.12)' : 'rgba(33,160,107,0.08)', ...Typography.default('semiBold') },
     sampled: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 1, minWidth: 0, overflow: 'hidden' },
     name: { color: theme.colors.text, fontSize: 14, lineHeight: 20, flexShrink: 0, ...Typography.default('semiBold') },
     label: { color: theme.colors.textSecondary, fontSize: 12, lineHeight: 16, ...Typography.default() },
@@ -99,7 +100,7 @@ export const accountQuotaCardStyles = StyleSheet.create(theme => ({
     windowNext: { marginLeft: 10, paddingLeft: 10, borderLeftWidth: 1, borderLeftColor: theme.dark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.065)' },
     detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
     detailValue: { flex: 1, textAlign: 'right' },
-    track: { height: 5, borderRadius: 3, backgroundColor: theme.dark ? '#404044' : '#E4E4E7', marginVertical: 2 },
+    track: { height: 5, borderRadius: 3, backgroundColor: theme.colors.divider, marginVertical: 2 },
     legend: { flexDirection: 'row', alignItems: 'center', gap: 5 },
     dot: { width: 5, height: 5, borderRadius: 3 },
     refresh: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },

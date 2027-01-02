@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.245` · `Agent 1.2.383`** — Usa /runs en DingTalk para buscar tareas por especialista y título. Abre una tarea para ver sus hitos y el resultado sin datos sensibles.
+> **`v2.10.246` · `Agent 1.2.384`** — Los administradores pueden elegir motores de respaldo para cada especialista. El panel de fiabilidad de siete días indica cuántas ejecuciones incluye. Las vistas de código avisan si falta parte del resultado.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

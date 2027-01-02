@@ -65,7 +65,7 @@ function Pulse({ liveness }: { liveness: TurnLiveness }) {
         <View testID="chat-thinking-wave" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
             {(['1', '2', '3'] as const).map((slot) => (
                 <View key={slot} {...({ dataSet: { lmcWaveDot: slot } } as object)}
-                    style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.colors.textSecondary }} />
+                    style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: theme.colors.textSecondary }} />
             ))}
         </View>
     );

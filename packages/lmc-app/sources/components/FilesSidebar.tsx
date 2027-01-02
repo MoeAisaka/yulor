@@ -278,7 +278,7 @@ export const FilesSidebar = React.memo<FilesSidebarProps>(({
     const filteredTree = tree;
     const effectiveCollapsed = collapsed;
 
-    const hasFiles = allFiles.length > 0;
+    const hasFiles = !gitStatusFiles?.truncated && allFiles.length > 0;
 
     const toggleDir = React.useCallback((path: string) => {
         setCollapsed((prev) => {
@@ -496,7 +496,11 @@ export const FilesSidebar = React.memo<FilesSidebarProps>(({
                 />
             ) : activePanel === 'changes' ? (
                 <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
-                    {!hasFiles ? (
+                    {gitStatusFiles?.truncated ? (
+                        <View style={styles.emptyState}>
+                            <Text style={styles.emptySubtitle}>{t('codeReader.resultsTruncated')}</Text>
+                        </View>
+                    ) : !hasFiles ? (
                         <View style={styles.emptyState}>
                             <View style={styles.emptyIconWrap}>
                                 <Octicons name="check" size={28} style={styles.emptyIcon} />

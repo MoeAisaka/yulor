@@ -55,7 +55,7 @@ export default React.memo(function FilesScreen({ sessionId: suppliedId, onOpen }
 
         // Load files when searching or when repo is clean
         const shouldShowAllFiles = searchQuery ||
-            (gitStatusFiles?.totalStaged === 0 && gitStatusFiles?.totalUnstaged === 0);
+            (!gitStatusFiles?.truncated && gitStatusFiles?.totalStaged === 0 && gitStatusFiles.totalUnstaged === 0);
 
         if (shouldShowAllFiles && !isLoading) {
             loadFiles();
@@ -223,7 +223,7 @@ export default React.memo(function FilesScreen({ sessionId: suppliedId, onOpen }
             </View>
 
             {/* Header with branch info */}
-            {!isLoading && gitStatusFiles && (
+            {!isLoading && gitStatusFiles && !gitStatusFiles.truncated && (
                 <View style={{
                     padding: 16,
                     borderBottomWidth: Platform.select({ web: 1, default: 0 }),
@@ -275,6 +275,8 @@ export default React.memo(function FilesScreen({ sessionId: suppliedId, onOpen }
                     }}>
                         <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                     </View>
+                ) : gitStatusFiles?.truncated && !searchQuery ? (
+                    <Text style={{ padding: 16, color: theme.colors.textSecondary }}>{t('codeReader.resultsTruncated')}</Text>
                 ) : !gitStatusFiles ? (
                     <View style={{
                         flex: 1,

@@ -1925,10 +1925,38 @@ describe('single chat: continuing a native session (v2.10.53)', () => {
         // The "go to the landing session" answer does not last for ever.
         const late = chat();
         await late.turn(dm('/use 0'));
-        late.advance(BOT_PICKER_WINDOW_MS);
+        late.advance(2 * 60_000);
         await late.turn(dm('很久以后'));
         expect(late.posted).toHaveLength(0);
         expect(late.last()).toContain('已保留');
+    });
+
+    it('replays only before two minutes and keeps the original session order until thirty minutes', async () => {
+        const first = chat();
+        await first.turn(dm('原问题'));
+        first.advance(2 * 60_000 - 1);
+        await first.turn(dm('1'));
+        expect(first.posted.map(entry => entry.record.meta.displayText)).toEqual(['原问题']);
+
+        const late = chat();
+        await late.turn(dm('原问题'));
+        late.recent.reverse();
+        late.advance(30 * 60_000 - 1);
+        await late.turn(dm('1'));
+        expect(late.sessions.get(late.key)?.sessionId).toBe('native-a');
+        expect(late.posted).toHaveLength(0);
+    });
+
+    it.each(['/sessions', '7'])('does not extend first-message replay when the list is revisited via %s', async command => {
+        const w = chat();
+        await w.turn(dm('过期的问题'));
+        w.advance(90_000);
+        await w.turn(dm(command));
+        w.advance(30_000);
+        await w.turn(dm('1'));
+        expect(w.last()).toContain('已切换到「周报整理」');
+        expect(w.last()).toContain('请重新发送');
+        expect(w.posted).toHaveLength(0);
     });
 
     it('treats digits as a choice only while the list is open', async () => {
@@ -1936,6 +1964,7 @@ describe('single chat: continuing a native session (v2.10.53)', () => {
         expect(['9', '10', '1.', '-1', '一', ''].map(parseBotPickerDigit)).toEqual([null, null, null, null, null, null]);
         const w = chat();
         await w.turn(dm('问题'));
+        expect(BOT_PICKER_WINDOW_MS).toBe(30 * 60_000);
         w.advance(BOT_PICKER_WINDOW_MS);
         await w.turn(dm('1'));
         expect(w.attach.asked).toEqual([]);
@@ -2686,6 +2715,26 @@ describe('interactive cards: DM control panel and card callbacks (v2.10.55)', ()
         return all.sort((a, b) => a.at - b.at).pop()!.map as Record<string, string>;
     };
     const models = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `gemini-test-${index}`, name: `Gemini Test ${index}`, efforts: ['low', 'medium', 'high'] }));
+
+    it.each(['0', '1'])('accepts a typed %s three minutes after the first-message card without replaying or reopening it', async digit => {
+        const w = world({ runtime: { botControlCardTemplateId: CTRL, botUserCooldownSec: 0 } });
+        const sender = w.member('staff001');
+        w.recent.push({ sessionId: 'native-first', title: '周报整理', active: true, engine: 'agy',
+            updatedAt: w.now(), accountId: sender.accountId } as BotRecentSession);
+        await w.turn(dm('之前的问题'));
+        expect(lastParams(w).title).toBe('切换会话');
+        w.advance(3 * 60_000);
+        await w.turn(dm(digit));
+        expect(cards(w)).toHaveLength(1);
+        expect(w.posted).toHaveLength(0);
+        const notice = w.replies().at(-1);
+        expect(notice).toContain(digit === '0' ? '已切换到默认承接会话' : '已切换到「周报整理」');
+        expect(notice).toContain('请重新发送');
+        await w.turn(dm('新的问题'));
+        expect(w.posted).toHaveLength(1);
+        expect(w.posted[0]).toMatchObject({ sessionId: digit === '0' ? 'sess-1' : 'native-first',
+            record: { meta: { displayText: '新的问题' } } });
+    });
 
     function runWorld(template: string | null = CTRL, updateStatuses?: number[]) {
         const w = world({ dingtalk: { updateStatuses }, runtime: { botControlCardTemplateId: template, botAllowGroup: true, botAllowedGroups: ['cidGROUP0001'], botUserCooldownSec: 0 } });

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActivityIndicator, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
@@ -150,11 +150,9 @@ export const AskCapsule = React.forwardRef<TextInput, {
                             opacity: pressed ? 0.75 : 1,
                         })}
                     >
-                        {micTranscribing ? (
-                            <ActivityIndicator size="small" color={c.ink} />
-                        ) : (
+                        <BusySlot busy={micTranscribing} color={c.ink} size={18}>
                             <Ionicons name={micRecording ? 'stop' : 'mic-outline'} size={micRecording ? 15 : 18} color={micRecording ? '#ffffff' : c.sub} />
-                        )}
+                        </BusySlot>
                     </Pressable>
                 ) : null}
                 <Pressable

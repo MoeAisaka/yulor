@@ -1,3 +1,4 @@
+import { configuration } from '@/configuration';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -301,7 +302,7 @@ describe('registerCommonHandlers security & host PATH isolation', () => {
         expect(ran).toBe(false);
     });
 
-    it('lets shared-member owner read own plan/artifact files via readFile while blocking writes, credentials, siblings, non-owners, and >8MiB single-shot reads', async () => {
+    it('lets shared-member owner read own plan/artifact files via readFile while blocking writes, credentials, siblings, non-owners, and >8MiB single-shot reads', async ({ onTestFinished }) => {
         const memberDir = makeTempDir('yulor-plan-member-');
         const lmcHome = makeTempDir('yulor-plan-lmchome-');
         const ownBrain = join(lmcHome, 'shared-profiles', 'acct-zrd', 'agy-home', '.gemini', 'antigravity-cli', 'brain', 'conv-plan');
@@ -321,11 +322,14 @@ describe('registerCommonHandlers security & host PATH isolation', () => {
         // 9 MiB file exceeds READ_FILE_SINGLE_SHOT_MAX_BYTES (8 MiB)
         writeFileSync(hugeFile, Buffer.alloc(9 * 1024 * 1024, 65));
 
+        // The Linux mount policy uses the startup configuration, not just the current environment.
+        const previousHome = configuration.lmcHomeDir;
+        onTestFinished(() => { Object.assign(configuration, { lmcHomeDir: previousHome }); });
+        Object.assign(configuration, { lmcHomeDir: lmcHome });
         process.env.LMC_HOME_DIR = lmcHome;
         process.env.LMC_SHARED_ACCOUNT_ID = 'acct-zrd';
         process.env.LMC_SHARED_USER_ROOT = memberDir;
         process.env.LMC_SHARED_WORKSPACE_ROOT = memberDir;
-        process.env.LMC_SHARED_LINUX_SANDBOX = 'off';
 
         const handlers = createHarness(memberDir);
 

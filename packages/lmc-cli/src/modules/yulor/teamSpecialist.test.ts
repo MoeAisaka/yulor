@@ -196,7 +196,13 @@ describe('CLI Digital Specialists (v1.2.341)', () => {
         try {
             expect(tool(false)).toBeUndefined();
             expect(tool(true, true)).toBeUndefined();
-            const checkpoint = { id: 'stage', stage: 'Inspect', summary: 'Checked' };
+            const schema = z.toJSONSchema(z.object(specialistProgressTool.inputSchema));
+            expect(schema).toMatchObject({
+                properties: { checkpoint: { properties: { stage: {
+                    description: expect.stringMatching(/4–12 Chinese characters.*检索日志.*Avoid snake_case/),
+                } } } },
+            });
+            const checkpoint = { id: 'stage', stage: '核验数据', summary: 'Checked' };
             const input = z.object(specialistProgressTool.inputSchema).parse({ action: 'dispatch', checkpoint, effectKey: 'notice:1' });
             const res = await tool(true).handler(input, {});
             expect(JSON.parse(res.content[0].text)).toEqual({ ok: true, duplicate: true });

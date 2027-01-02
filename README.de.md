@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.245` · `Agent 1.2.383`** — Mit /runs in DingTalk finden Sie Aufgaben nach Spezialist und Titel. Öffnen Sie eine Aufgabe, um die Meilensteine und das Ergebnis ohne vertrauliche Angaben zu sehen.
+> **`v2.10.246` · `Agent 1.2.384`** — Admins können für jeden Spezialisten Ersatz-Engines auswählen. Die Sieben-Tage-Übersicht zeigt die Anzahl der berücksichtigten Ausführungen. Codeansichten weisen auf unvollständige Ausgaben hin.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

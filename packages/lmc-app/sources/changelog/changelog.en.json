@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.245 — Clearer DingTalk task lists and progress cards",
+  "latestTitle": "Yulor 2.10.246 — Specialist backup engines and large file handling",
   "entries": [
+    {
+      "title": "Yulor 2.10.246 — Specialist backup engines and large file handling",
+      "summary": "2027-01-02 · Admins can choose backup engines for specialists. The seven-day panel now shows how many records it covers.",
+      "markdown": "- **Specialist settings** The primary engine stays selected. Automatic failover requires a backup. Reliability covers up to 300 recently retained runs.\n- **Group chats and files** DingTalk filters system paths next to text while keeping terms like A/B. Code views flag or discard truncated output.\n- **Agent 1.2.384** Expanded Linux regression coverage for shared member file reads with sandbox isolation intact."
+    },
     {
       "title": "Yulor 2.10.245 — Clearer DingTalk task lists and progress cards",
       "summary": "2027-01-01 · Send /runs in DingTalk to find a task by specialist and title, then open its progress or result.",

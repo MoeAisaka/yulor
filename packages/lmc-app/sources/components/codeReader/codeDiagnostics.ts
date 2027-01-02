@@ -294,6 +294,13 @@ export async function runWorkspaceDiagnostics(
         timeout: 45_000,
     });
 
+    if (res.truncated) {
+        return {
+            checker: preset, diagnostics: [], errorCount: 0, warningCount: 0, ranAt: Date.now(),
+            truncated: true, error: 'Diagnostic output was truncated. Run a narrower check.',
+        };
+    }
+
     const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
     if (!res.success && !combined.trim()) {
         return {

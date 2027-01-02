@@ -62,6 +62,7 @@ export const InlineFileDiff = React.memo(function InlineFileDiff({ sessionId, fu
                         timeout: 5000,
                     });
                     if (cancelled) return;
+                    if (res.truncated) { setError(t('codeReader.resultsTruncated')); return; }
                     if (!res.success) {
                         setError(res.error || 'Failed to read file');
                         return;
@@ -76,6 +77,7 @@ export const InlineFileDiff = React.memo(function InlineFileDiff({ sessionId, fu
                     timeout: 5000,
                 });
                 if (cancelled) return;
+                if (res.truncated) { setError(t('codeReader.resultsTruncated')); return; }
                 if (!res.success) {
                     setError(res.error || 'Failed to fetch diff');
                     return;

@@ -1,6 +1,6 @@
 import { evaluatePromptGuardrails } from '../access/promptGuardrails';
 import { isGroupPublicSpecialist } from './groupAccess';
-import { cleanGroupSummary } from './groupReceipt';
+import { cleanGroupSummary, systemPath } from './groupReceipt';
 import { bindGroupRun } from './inheritance';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import { dispatchEngines, executionDigest } from './leadPolicy';
@@ -49,8 +49,14 @@ export function steerPrompt(text: string) {
 }
 
 function safeLine(value: string, group: boolean) {
-    const raw = scrubSpecialistText(value, 2000, true);
+    let raw = scrubSpecialistText(value, 2000, true);
     if (group && /私有|私密|隐私|机密|保密|内部|记忆|私聊|单聊|其他群|他群|审批人|负责人|private|hidden|confidential|memory|authorization|cookie|[已待]脱敏|(?:group|staff|account|conversation)[_-]?id|\bcid[\w-]{5,}|\/saved-files\/|\[链接或路径\]/i.test(raw)) return '';
+    if (group && systemPath.test(raw)) return '';
+    // Keep the surrounding text, never the link or a dangling link instruction.
+    if (group && /https?:\/\//i.test(raw)) {
+        raw = raw.replace(/https?:\/\/[^\s，。；！？]+/gi, '').trim();
+        if (/^(?:查阅|查看|参见|见|链接)[：:]?$/.test(raw)) return '';
+    }
     // A slash between words is ordinary text. Reject rooted paths and relative filenames.
     if (group && /(?::\/\/|www\.|[\w.+-]+[@＠][\w.-]+|[\w-]+\.[a-z]{2,}\b|1[3-9]\d{9})/i.test(raw)) return '';
     if (group && /(?:^|[^\p{L}\p{N}_-]|[a-z]:|~)[\\/][^\s]|[\\/][^\s\\/]+\.[a-z0-9]{1,12}\b/iu.test(raw)) return '';

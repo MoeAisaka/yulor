@@ -6,7 +6,10 @@ import { AgentPersonaIconSchema, ShellSkinConfigSchema } from 'lmc-wire';
 export const specialistEffectKey = z.string().trim().regex(/^[a-zA-Z0-9._:/-]{1,80}$/)
     .refine(value => !/(?:\/\/|\.\.|^(?:[a-z]:\/|\/)|\b(?:sk-|ghp_)|(?:token|secret|authorization|password|api[-_]?key):)/i.test(value));
 export const specialistCheckpoint = z.object({
-    id: specialistEffectKey, stage: z.string().trim().min(1).max(60), summary: z.string().trim().min(1).max(240),
+    id: specialistEffectKey,
+    stage: z.string().trim().min(1).max(60)
+        .describe('Use a short, human-readable Chinese stage name (4–12 Chinese characters), e.g. 检索日志、核验数据、生成交付物. Avoid snake_case identifiers.'),
+    summary: z.string().trim().min(1).max(240),
     artifactRefs: z.array(z.union([specialistEffectKey, z.string().regex(/^\/saved-files\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i)])).max(4).optional(),
 }).strict();
 

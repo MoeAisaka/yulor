@@ -27,7 +27,7 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: api.copy }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: 'Pressable' }));
 vi.mock('@/components/StyledText', () => ({ Text: 'Text' }));
 vi.mock('@/components/Switch', () => ({ Switch: 'Switch' }));
-vi.mock('@/components/ui/tokens', () => ({ uiRadius: { control: 8, card: 12 }, uiSpace: { sm: 8, md: 12, lg: 16 }, uiTones: () => Object.fromEntries(['neutral', 'accent', 'success', 'warning', 'danger'].map((tone) => [tone, { fg: `${tone}-fg`, bg: `${tone}-bg`, border: `${tone}-border` }])) }));
+vi.mock('@/components/ui/tokens', async (original) => ({ ...await original<typeof import('@/components/ui/tokens')>(), uiRadius: { control: 8, card: 12 }, uiSpace: { sm: 8, md: 12, lg: 16 }, uiTones: () => Object.fromEntries(['neutral', 'accent', 'success', 'warning', 'danger'].map((tone) => [tone, { fg: `${tone}-fg`, bg: `${tone}-bg`, border: `${tone}-border` }])) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { default: () => ({}), mono: () => ({}) } }));
 vi.mock('@/modal', () => ({ Modal: { confirm: api.confirm } }));
 vi.mock('@/sync/adminSharingOverview', () => ({ useCurrentLmcAccount: () => api.account }));

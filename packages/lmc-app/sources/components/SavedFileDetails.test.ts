@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
-    getFileAsset: vi.fn(), fileAssetBlob: vi.fn(), downloadFileAsset: vi.fn(),
+    getFileAsset: vi.fn(), fileAssetBlob: vi.fn(), fileAssetPrefixBytes: vi.fn(), downloadFileAsset: vi.fn(),
     getFileShares: vi.fn(), getFileDeliveries: vi.fn(), createFileShare: vi.fn(),
     deliverFileAsset: vi.fn(), revokeFileShare: vi.fn(), decryptFileReceipt: vi.fn(),
 }));
@@ -171,9 +171,22 @@ describe('saved file overlay content', () => {
         expect(JSON.stringify(renderer.toJSON())).not.toContain('预览连接中断');
     });
 
-    it('does not fetch oversized previews and keeps download available', async () => {
-        api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, size: 17 * 1024 * 1024 } });
+    it('reads only a bounded prefix of oversized Markdown and keeps the full download available', async () => {
+        const large = { ...file, manifest: { ...file.manifest, size: 17 * 1024 * 1024 } };
+        api.getFileAsset.mockResolvedValue(large);
+        api.fileAssetPrefixBytes.mockResolvedValue({ bytes: new TextEncoder().encode('first line'), totalBytes: large.manifest.size });
         await mount();
+        expect(api.fileAssetPrefixBytes).toHaveBeenCalledWith(large, 256 * 1024, expect.any(AbortSignal));
+        expect(api.fileAssetBlob).not.toHaveBeenCalled();
+        expect(JSON.stringify(renderer.toJSON())).toContain('Showing only the first');
+        await press('Download here');
+        expect(api.downloadFileAsset).toHaveBeenCalledOnce();
+    });
+
+    it('does not fetch oversized previews and keeps download available', async () => {
+        api.getFileAsset.mockResolvedValue({ ...file, manifest: { ...file.manifest, name: 'report.html', mimeType: 'text/html', size: 17 * 1024 * 1024 } });
+        await mount();
+        expect(api.fileAssetPrefixBytes).not.toHaveBeenCalled();
         expect(api.fileAssetBlob).not.toHaveBeenCalled();
         expect(JSON.stringify(renderer.toJSON())).toContain('File exceeds 16 MiB');
         await press('Download here');

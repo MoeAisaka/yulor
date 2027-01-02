@@ -12,7 +12,7 @@ vi.mock('react-native-unistyles', () => {
     const colors = { text: '#111111', textSecondary: '#555555', textLink: '#0060F0', surface: '#FFFFFF', surfaceHigh: '#F8F8F8', divider: '#EEEEEE', diff: new Proxy({ syntax: shades }, { get: (target: any, key) => target[key] ?? '#888888' }) };
     return { useUnistyles: () => ({ theme: { dark: false, colors } }), StyleSheet: { create: (value: unknown) => value } };
 });
-vi.mock('react-native', () => ({ Platform: { OS: 'web', select: (options: any) => options.web ?? options.default } }));
+vi.mock('react-native', () => ({ View: 'div', Platform: { OS: 'web', select: (options: any) => options.web ?? options.default } }));
 vi.mock('@/components/StyledText', () => ({ Text: ({ children }: any) => React.createElement('span', null, children) }));
 vi.mock('@/constants/Typography', () => ({ Typography: { mono: () => ({}), default: () => ({}) } }));
 vi.mock('@/components/lmc/elevation', () => ({ lmcElevation: () => ({}), lmcSurfaceBorder: () => ({}) }));
@@ -20,7 +20,7 @@ vi.mock('@/sync/personalization', () => ({ accentColors: { blue: { light: '#0060
 vi.mock('@/components/markdown/MarkdownView', () => ({ MarkdownView: ({ markdown }: any) => React.createElement('div', { 'data-testid': 'markdown' }, markdown) }));
 vi.mock('@/components/markdown/MermaidRenderer', () => ({ MermaidRenderer: ({ content }: any) => React.createElement('div', { 'data-testid': 'mermaid' }, content) }));
 vi.mock('@/components/CodeEditor', () => ({ CodeEditor: ({ value }: any) => React.createElement('pre', { 'data-testid': 'editor' }, value) }));
-vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', getDateLocale: () => 'en-US', t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? ` ${Object.values(args).join(' ')}` : '') }));
+vi.mock('@/text', () => ({ getCurrentLanguage: () => 'en', isChineseLanguage: (lang = 'en') => lang.startsWith('zh'), getDateLocale: () => 'en-US', t: (key: string, args?: Record<string, unknown>) => key.split('.').pop() + (args ? ` ${Object.values(args).join(' ')}` : '') }));
 
 import { RichFilePreview } from '@/components/RichFilePreview';
 import { readFilePreview, getFilePreviewKind } from '@/utils/lmc/filePreview';

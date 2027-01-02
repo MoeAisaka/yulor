@@ -52,6 +52,9 @@ it.each([360, 1200])('renders six reliability metrics with bounded, localized ca
         expect(text).toContain('failureTimeout × 4');
         expect(text).toContain('failureOther × 2');
         expect(text).not.toContain('raw private log');
+        expect(text).toContain('retentionHint');
+        await act(async () => tree.update(React.createElement(SpecialistReliabilityCard, { overview: { ...overview, totalRuns7d: 0 }, width })));
+        expect(JSON.stringify(tree.toJSON())).not.toContain('retentionHint');
     } finally {
         await act(async () => tree?.unmount());
         vi.unstubAllGlobals();

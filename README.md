@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.245` · `Agent 1.2.383`** — Use `/runs` in DingTalk to find tasks by specialist and title. Open a task to see its milestones and redacted result.
+> **`v2.10.246` · `Agent 1.2.384`** — Admins can choose backup engines for each specialist. The seven-day reliability panel shows how many runs it covers, and code views flag incomplete output.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

@@ -1,3 +1,4 @@
+import { configuration } from '@/configuration';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, writeFile, symlink, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -83,7 +84,7 @@ it('confines shared-scope resource-file reads & open-host strictly inside the se
  }
 });
 
-it('allows shared-member owner strictly read-only download of own plan/artifact subdirs while blocking credentials, sibling profiles, escapes, non-owners, and open-host', async () => {
+it('allows shared-member owner strictly read-only download of own plan/artifact subdirs while blocking credentials, sibling profiles, escapes, non-owners, and open-host', async ({ onTestFinished }) => {
  const ws = await setup();
  const lmcHome = await setup();
  const prevEnv = {
@@ -120,6 +121,10 @@ it('allows shared-member owner strictly read-only download of own plan/artifact 
   await writeFile(siblingPlan, '# Sibling Private Plan\n');
   await symlink(oauthSecret, escapeLink);
 
+  // The Linux mount policy uses the startup configuration, not just the current environment.
+  const previousHome = configuration.lmcHomeDir;
+  onTestFinished(() => { Object.assign(configuration, { lmcHomeDir: previousHome }); });
+  Object.assign(configuration, { lmcHomeDir: lmcHome });
   process.env.LMC_HOME_DIR = lmcHome;
   process.env.LMC_SHARED_ACCOUNT_ID = 'acct-owner-01';
   process.env.LMC_SHARED_USER_ROOT = ws;

@@ -4093,6 +4093,9 @@ export const zhHK: TranslationStructure = {
             open: ({ name }: { name: string }) => `查看 ${name} 的賽博員工名片`,
         },
         specialists: {
+            fallbackEngines: '自動容錯移轉的備用引擎',
+            fallbackHint: '未勾選其他引擎時，僅使用主引擎，不會自動切換。',
+            retentionHint: '根據最近保留的最多 300 筆執行記錄。',
             reliability7d: '7 日協作可靠性',
             completedOfTotal: '完成 / 總單數',
             firstPassRate: '首次成功率',

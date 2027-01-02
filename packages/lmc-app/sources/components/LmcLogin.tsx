@@ -463,6 +463,7 @@ export function LmcLogin() {
                         >
                             <Pressable
                                 testID="login-language-backdrop"
+                                interaction="none"
                                 accessibilityRole="button"
                                 accessibilityLabel={t('common.cancel')}
                                 onPress={() => setLangPickerOpen(false)}

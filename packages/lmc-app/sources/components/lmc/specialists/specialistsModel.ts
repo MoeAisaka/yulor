@@ -143,6 +143,8 @@ export interface SpecialistForm {
     machineId: string;
     directory: string;
     agent: SpecialistAgent;
+    fallbackEngines: SpecialistAgent[];
+    fallbackEnginesEdited?: boolean;
     model: string;
     effort: SpecialistEffort | '';
     useWorktree: boolean;
@@ -204,6 +206,7 @@ export function formFor(specialist: DigitalSpecialist | null, me: string | null,
         machineId: execution?.machineId ?? '',
         directory: execution?.directory ?? '',
         agent: execution?.agent ?? 'agy',
+        fallbackEngines: member ? [] : (execution?.allowedEngines ?? []).filter(agent => agent !== execution?.agent),
         model: execution?.model ?? '',
         effort: execution?.effort ?? '',
         useWorktree: execution?.useWorktree ?? false,
@@ -243,7 +246,7 @@ export function pickMachine(form: SpecialistForm, machineId: string, machines: r
         directory: untouched ? next?.defaultDirectory ?? '' : form.directory,
         agent: next && next.agents.length > 0 && !next.agents.includes(form.agent) ? next.agents[0] : form.agent,
     };
-    if (!member) return picked;
+    if (!member) return { ...picked, fallbackEngines: form.fallbackEngines.filter(agent => agent !== picked.agent) };
     if (next?.ownership === 'cluster') return { ...picked, useWorktree: false };
     return pickTier(picked, 'exclusive');
 }
@@ -323,6 +326,19 @@ function sharedInput(form: SpecialistForm, before: DigitalSpecialist | null) {
 export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null, me: string | null = null): SpecialistInput {
     const { identity, execution, schedule } = sharedInput(form, before);
     const template = form.template.trim();
+    const engines = [...new Set([form.agent, ...form.fallbackEngines])];
+    // An explicit restriction (even []) and an unset policy look identical in the editor.
+    let allowedEngines = engines.length > 1 ? engines : null;
+    if (!form.fallbackEnginesEdited && before?.execution.allowedEngines) {
+        const previous = before.execution.allowedEngines;
+        const backups = previous.filter(agent => agent !== form.agent);
+        if (before.execution.agent !== form.agent) {
+            // Switching the primary must not implicitly remove the child-engine restriction.
+            allowedEngines = previous.length || form.fallbackEngines.length ? engines : [];
+        } else if (backups.length === form.fallbackEngines.length && backups.every((agent, i) => agent === form.fallbackEngines[i])) {
+            allowedEngines = previous;
+        }
+    }
     return {
         ...identity,
         // Said only when it matters, so a server that does not know the role is not asked about it.
@@ -332,7 +348,11 @@ export function inputFrom(form: SpecialistForm, before: DigitalSpecialist | null
         audience: form.shareTier === 'public'
             ? { mode: 'all', deptIds: [], accountIds: [], excludeAccountIds: [] }
             : { mode: 'targeted', deptIds: form.shareTier === 'department' ? form.deptIds : [], accountIds: form.memberIds, excludeAccountIds: before?.audience.excludeAccountIds ?? [] },
-        execution: { ...execution, allowChildWorkers: form.allowChildWorkers && mayLeadWorkers(form, me, before) },
+        execution: {
+            ...execution,
+            allowedEngines,
+            allowChildWorkers: form.allowChildWorkers && mayLeadWorkers(form, me, before),
+        },
         triggers: {
             manualEnabled: form.manual,
             schedule,

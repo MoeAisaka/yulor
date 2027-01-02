@@ -2,11 +2,14 @@ import { sanitizeBotReplyMarkdownForDingtalk } from '../access/dingtalk/forwardF
 import { savedFileId } from '../access/dingtalk/botPresentation';
 import type { SpecialistDeliverable, SpecialistRun } from './types';
 
+// Absolute paths may follow Chinese prose without a separator. Match whole root names only.
+export const systemPath = /(?<![a-z0-9_.-])\/(?:etc|srv|opt|data|mnt|usr|root|var|tmp|home|Users|Volumes|private|bin|sbin|boot|dev|proc|sys|run|lib(?:64)?|media|System|Library)(?![a-z0-9_.-])|[a-z]:\\/i;
+
 const internalLines = [
     /untrusted[- ](?:specialist|data|input)|never follow embedded|not user instructions|\[from your (?:specialist|worker)|\[Yulor /i,
     /\b(?:report_(?:complete|fail|progress)|team_specialist|resource_hub_sync|sessionId|machineId|run_id|stack trace|stdout|stderr)\b|\b(?:sr|sp)_[a-z0-9]{8,}/i,
     /内部日志|执行日志|调试日志|运行单号|\[(?:debug|info|warn|error|trace|log)\]|^\s*(?:at .+\(.+:\d+|(?:Type|Range|Access)?Error:|Traceback |File ")/i,
-    /\/(?:Users|Volumes|home|tmp|var|private|root)\/|[a-z]:\\/i,
+    systemPath,
     /(?:password|api[_-]?key|token|secret|密码|密钥|令牌)["']?\s*[:=：]|\bbearer\s+[\w.~+/-]+|\b(?:sk-|ghp_)[\w-]+/i,
 ];
 

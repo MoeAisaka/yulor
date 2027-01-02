@@ -3,11 +3,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDingtalkQueue } from '../access/dingtalk/durableQueue';
 import { describe, expect, it, vi } from 'vitest';
-import { specialistFileIds } from './groupReceipt';
+import { cleanGroupSummary, specialistFileIds, systemPath } from './groupReceipt';
 import { deliverSpecialistReceipt } from './receipts';
 import { frameUntrustedSpecialistInput } from './inputFrame';
 import type { BotAttachment } from '../access/dingtalk/botPresentation';
 import type { DigitalSpecialist, SpecialistRun } from './types';
+
+it('filters adjacent system paths without losing ordinary slashes', () => {
+    const text = 'A/B 测试方案，整理前端/后端接口，TCP/IP 和/或 UDP';
+    expect(cleanGroupSummary(text)).toBe(text);
+    for (const term of ['test/dev', 'BI/Data', 'api/v2/data', 'iOS/System', 'CI/Run']) {
+        expect(cleanGroupSummary('已核验 ' + term)).toBe('已核验 ' + term);
+    }
+    expect(systemPath.test('https://example.com/data')).toBe(false);
+    expect(cleanGroupSummary('已核验 https://example.com/data')).toBe('已核验');
+    for (const path of ['file:///Users/test', '~/data', 'host:/data']) {
+        expect(cleanGroupSummary('产物位于' + path)).toBe('');
+    }
+    for (const root of ['etc', 'srv', 'opt', 'data', 'mnt', 'usr', 'root', 'var', 'tmp', 'home', 'Users', 'lib', 'lib64']) {
+        expect(cleanGroupSummary('查看/' + root + '/example/report')).toBe('');
+    }
+    expect(cleanGroupSummary('读取/etc/hosts配置\n产物位于/data/server/config')).toBe('');
+});
 
 const target = { conversationId: 'cidGROUP0001', senderStaffId: 'staff001', senderNick: 'Alice' };
 const run = {

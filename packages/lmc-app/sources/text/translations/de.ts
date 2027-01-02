@@ -4093,6 +4093,9 @@ export const de: TranslationStructure = {
             open: ({ name }: { name: string }) => `Ausweis von ${name} öffnen`,
         },
         specialists: {
+            fallbackEngines: 'Ersatz-Engines für den automatischen Wechsel',
+            fallbackHint: 'Ohne Ersatz-Engine wird nur die primäre Engine verwendet.',
+            retentionHint: 'Berücksichtigt werden bis zu 300 zuletzt gespeicherte Ausführungen.',
             reliability7d: 'Zuverlässigkeit der Zusammenarbeit · 7 Tage',
             completedOfTotal: 'Erledigt / gesamt',
             firstPassRate: 'Im ersten Anlauf',

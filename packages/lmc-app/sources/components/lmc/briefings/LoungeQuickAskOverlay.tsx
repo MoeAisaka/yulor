@@ -1,10 +1,11 @@
+import { BusySlot } from '@/components/ui/BusySlot';
 /**
  * An answer without leaving the page: a card in the corner on a desktop, a sheet on a phone, and a
  * pill while it is put aside. It shows questions and answers only; everything else is one tap away
  * in the full chat.
  */
 import * as React from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useIsFocused } from '@react-navigation/native';
 import { usePathname } from 'expo-router';
@@ -412,11 +413,9 @@ function Composer({ value, onChange, onSend, onStop, autoFocus }: { value: strin
                             opacity: pressed ? 0.75 : 1,
                         })}
                     >
-                        {micTranscribing ? (
-                            <ActivityIndicator size="small" color={c.ink} />
-                        ) : (
+                        <BusySlot busy={micTranscribing} color={c.ink} size={18}>
                             <Ionicons name={micRecording ? 'stop' : 'mic-outline'} size={micRecording ? 14 : 18} color={micRecording ? '#ffffff' : c.sub} />
-                        )}
+                        </BusySlot>
                     </Pressable>
                 ) : null}
                 {onStop ? <RoundAction testID="lounge-quick-ask-stop" icon="stop" label={t('lmc.quickAsk.stop')} onPress={onStop} /> : null}

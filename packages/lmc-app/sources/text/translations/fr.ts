@@ -4093,6 +4093,9 @@ export const fr: TranslationStructure = {
             open: ({ name }: { name: string }) => `Ouvrir le badge de ${name}`,
         },
         specialists: {
+            fallbackEngines: 'Moteurs de secours automatiques',
+            fallbackHint: 'Sans moteur de secours, seul le moteur principal est utilisé.',
+            retentionHint: 'Calculé sur les 300 dernières exécutions conservées au maximum.',
             reliability7d: 'Fiabilité de la collaboration · 7 jours',
             completedOfTotal: 'Terminées / total',
             firstPassRate: 'Dès le premier essai',

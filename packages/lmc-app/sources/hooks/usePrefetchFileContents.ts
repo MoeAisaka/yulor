@@ -59,7 +59,7 @@ async function prefetchFile(sessionId: string, sessionPath: string, file: GitFil
                 cwd: sessionPath,
                 timeout: 5000,
             });
-            if (diffResponse.success && diffResponse.stdout.trim()) {
+            if (diffResponse.success && !diffResponse.truncated && diffResponse.stdout.trim()) {
                 diff = diffResponse.stdout;
             }
         } catch {
@@ -105,7 +105,7 @@ const MAX_CONCURRENCY = 3;
 
 export function usePrefetchFileContents(sessionId: string, gitStatusFiles: GitStatusFiles | null) {
     React.useEffect(() => {
-        if (!gitStatusFiles) return;
+        if (!gitStatusFiles || gitStatusFiles.truncated) return;
 
         const session = storage.getState().sessions[sessionId];
         const sessionPathMaybe = session?.metadata?.path;

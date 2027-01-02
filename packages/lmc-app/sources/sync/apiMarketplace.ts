@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { accountRequest } from './apiAccounts';
-import { getServerUrl } from './serverConfig';
 import { sync } from './sync';
 
 export type MarketplaceKind = 'mcp' | 'skill' | 'workflow' | 'context';
@@ -1429,6 +1428,7 @@ export const listFigmaBridgeChannels = (itemId: string) =>
     );
 
 export async function downloadFigmaBridgePluginZip(itemId: string): Promise<{ filename: string }> {
+    const { getServerUrl } = await import('./serverConfig');
     const credentials = sync.getCredentials();
     if (!credentials?.token) {
         throw new Error('Sign in required');

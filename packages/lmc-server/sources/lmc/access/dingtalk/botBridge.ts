@@ -100,7 +100,8 @@ const ENGINE_LABELS: Record<DingtalkBotEngine, string> = { agy: 'Antigravity', c
 /** What the agent is told when a message contains attachments only. */
 export const BOT_MEDIA_ONLY_TEXT = '请查看我发送的附件。';
 /** Single chat: how long the session list waits for a number, and how many sessions it offers. */
-export const BOT_PICKER_WINDOW_MS = 2 * 60_000;
+export const BOT_PICKER_WINDOW_MS = 30 * 60_000;
+const BOT_PICKER_REPLAY_MS = 2 * 60_000;
 export const BOT_PICKER_MAX = 8;
 /** A quoted message is context, not the question: anything longer is cut. */
 export const BOT_QUOTE_MAX_CHARS = 1_000;
@@ -1146,9 +1147,9 @@ const PASSING_RESUME_CODES = new Set(['agent_upgrade_required', 'session_busy', 
 const isPassingResumeError = (error: unknown): error is AccessError => error instanceof AccessError && PASSING_RESUME_CODES.has(error.code);
 
 /** A message waiting for its session. The media is only referenced: it is fetched when the turn runs. */
-type BotStashedMessage = Pick<BotInbound, 'media' | 'mediaTruncated' | 'isAudioMessage' | 'wantsVoiceReply'> & { text: string };
+type BotStashedMessage = Pick<BotInbound, 'media' | 'mediaTruncated' | 'isAudioMessage' | 'wantsVoiceReply'> & { text: string; replayUntil: number };
 type BotRecentList = { entries: BotRecentSession[]; landing: BotRecentSession | null };
-type BotPicker = { entries: BotRecentSession[]; stash: BotStashedMessage | null; expiresAt: number };
+type BotPicker = { entries: BotRecentSession[]; stash: BotStashedMessage | null; replayExpired?: boolean; expiresAt: number };
 
 type TurnOutcome = 'done' | 'idle' | 'timeout' | 'stopped';
 
@@ -1685,6 +1686,7 @@ export function createDingtalkBotBridge(deps: {
             if (recent && recent.entries.length > 0) {
                 const greeting = inbound.media.length === 0 && text === inbound.typed && isBotGreeting(text);
                 const stash = greeting ? null : {
+                    replayUntil: now() + BOT_PICKER_REPLAY_MS,
                     text,
                     media: inbound.media,
                     mediaTruncated: inbound.mediaTruncated,
@@ -1790,9 +1792,13 @@ export function createDingtalkBotBridge(deps: {
         choice: number,
         onBeforeStashedTurn?: (noticeText: string) => Promise<void>,
     ): Promise<boolean> {
-        const { stash } = picker;
+        const { stash, replayExpired } = picker;
+        const nextMessage = replayExpired ? '上一条消息已超过 2 分钟，请重新发送。' : '直接发送消息即可继续。';
         const keepOpen = () => {
-            if (turnCurrent(key) && (picker.entries.length > 0 || stash)) setBounded(pickers, key, { ...picker, expiresAt: now() + BOT_PICKER_WINDOW_MS });
+            // A direct /use can open a list. A failed selection must not renew either deadline.
+            if (turnCurrent(key) && !picker.expiresAt && picker.entries.length) {
+                setBounded(pickers, key, { ...picker, expiresAt: now() + BOT_PICKER_WINDOW_MS });
+            }
         };
         // Clear any panel sink before running a stashed turn so turn notices never go into a dead sink.
         const resumed = stash
@@ -1830,7 +1836,7 @@ export function createDingtalkBotBridge(deps: {
                     await onBeforeStashedTurn?.(`已回到默认承接会话（${ENGINE_LABELS[landing.engine]}），正在处理你刚才的消息…\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
                     return continueSession(resumed, sender, runtime, access, key, landing, stash.text);
                 }
-                await say(inbound, `已回到默认承接会话（${ENGINE_LABELS[landing.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
+                await say(inbound, `${replayExpired ? '已切换到' : '已回到'}默认承接会话（${ENGINE_LABELS[landing.engine]}）。${nextMessage}\n\n[在 Yulor 中查看](${origin}/session/${landing.sessionId})`);
                 return false;
             }
             sessions.delete(key);
@@ -1838,8 +1844,8 @@ export function createDingtalkBotBridge(deps: {
                 await onBeforeStashedTurn?.('已进入默认承接会话，正在处理你刚才的消息…');
                 return startLanding(resumed, sender, runtime, access, key, stash.text);
             }
-            setBounded(skipPickerOnce, key, now() + BOT_PICKER_WINDOW_MS);
-            await say(inbound, '已准备好默认承接会话，请直接发送你的问题。');
+            setBounded(skipPickerOnce, key, now() + BOT_PICKER_REPLAY_MS);
+            await say(inbound, replayExpired ? `已切换到默认承接会话。${nextMessage}` : '已准备好默认承接会话，请直接发送你的问题。');
             return false;
         }
         const entry = picker.entries[choice - 1];
@@ -1882,13 +1888,23 @@ export function createDingtalkBotBridge(deps: {
             await onBeforeStashedTurn?.(`已切换到「${title}」（${ENGINE_LABELS[attached.engine]}），正在处理你刚才的消息…\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
             return continueSession(resumed, sender, runtime, access, key, stored, stash.text);
         }
-        await say(inbound, `已切换到「${title}」（${ENGINE_LABELS[attached.engine]}），直接发送消息即可继续。\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
+        await say(inbound, `已切换到「${title}」（${ENGINE_LABELS[attached.engine]}）。${nextMessage}\n\n[在 Yulor 中查看](${origin}/session/${attached.sessionId})`);
         return false;
     }
 
     function openPicker(key: string): BotPicker | null {
         const picker = pickers.get(key);
-        return picker && now() < picker.expiresAt ? picker : null;
+        if (!picker) return null;
+        const time = now();
+        if (time >= picker.expiresAt) {
+            pickers.delete(key);
+            return null;
+        }
+        if (picker.stash && time >= picker.stash.replayUntil) {
+            picker.stash = null;
+            picker.replayExpired = true;
+        }
+        return picker;
     }
 
     /** What the list may offer besides the landing session, or null when it cannot be read right now. */
@@ -1908,13 +1924,13 @@ export function createDingtalkBotBridge(deps: {
     async function showPicker(inbound: BotInbound, key: string, recent: BotRecentList, stash: BotStashedMessage | null): Promise<void> {
         const current = rememberedSession(key)?.sessionId ?? null;
         const landing = landingOf(key);
-        // Nobody's waiting message outlives its list by long.
-        for (const [other, picker] of pickers) if (now() >= picker.expiresAt) pickers.delete(other);
+        // Drop expired messages and media references even while their lists remain selectable.
+        for (const other of pickers.keys()) openPicker(other);
         setBounded(pickers, key, { entries: recent.entries, stash, expiresAt: now() + BOT_PICKER_WINDOW_MS });
         const state = (entry: BotRecentSession) =>
             ` · ${entry.active ? '进行中' : '已休眠'} · ${ENGINE_LABELS[entry.engine]} · ${relativeTime(entry.updatedAt)}${entry.sessionId === current ? ' · 当前单聊' : ''}`;
         await say(inbound, [
-            '**要接着哪个会话继续？** 2 分钟内回复编号即可。',
+            '**要接着哪个会话继续？** 30 分钟内回复编号即可。',
             // Bullets, not an ordered list: Markdown would renumber the trailing 0.
             [
                 ...recent.entries.map((entry, index) => `- **${index + 1}** [${sessionTitle(entry.title)}](${origin}/session/${entry.sessionId})${state(entry)} · ${dtmdLink('选择', `/use ${index + 1}`)}`),
@@ -1923,7 +1939,7 @@ export function createDingtalkBotBridge(deps: {
                     : `- **0** 进入默认承接会话 · ${dtmdLink('进入', '/use 0')}`,
             ].join('\n'),
             stash
-                ? `你刚才的消息${stash.text ? `「${sessionTitle(stash.text)}」` : ''}已保留，选好后会直接处理，不用重发。`
+                ? `你刚才的消息${stash.text ? `「${sessionTitle(stash.text)}」` : ''}已保留，发出后 2 分钟内选好会话会自动处理，之后请重新发送。`
                 : current
                     ? '不选择、直接发送消息，会继续当前单聊的会话。'
                     : '不选择、直接发送消息，会在默认承接会话中处理。',
@@ -2898,7 +2914,7 @@ export function createDingtalkBotBridge(deps: {
                 return {
                     title: '切换会话',
                     body: picker?.stash
-                        ? `点击下方按钮选择要续接的会话，刚才的消息${picker.stash.text ? `「${sessionTitle(picker.stash.text)}」` : ''}会在切换后自动处理（2 分钟内有效）。`
+                        ? `点击按钮或在 30 分钟内回复编号。刚才的消息${picker.stash.text ? `「${sessionTitle(picker.stash.text)}」` : ''}仅在发出后 2 分钟内自动处理，之后请重新发送。`
                         : recent.length === 0 && !landingOf(key) && said
                             ? said
                             : current ? '点击下方按钮选择要续接的会话，或直接发消息继续当前会话。' : '点击下方按钮选择要续接的会话，或直接发消息进入默认承接会话。',

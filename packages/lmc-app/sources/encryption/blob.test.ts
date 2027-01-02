@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
-import sodium from 'libsodium-wrappers';
+import sodium from './libsodium.lib.web';
 
 // Mock expo-crypto to use Node.js crypto
 vi.mock('expo-crypto', () => ({
@@ -9,11 +9,8 @@ vi.mock('expo-crypto', () => ({
     },
 }));
 
-// Mock the libsodium.lib import to use the Node.js libsodium-wrappers
-vi.mock('@/encryption/libsodium.lib', () => {
-    const s = require('libsodium-wrappers');
-    return { default: s };
-});
+// Wait for the same instance the web adapter uses. ESM and CommonJS initialize separately.
+vi.mock('@/encryption/libsodium.lib', () => import('./libsodium.lib.web'));
 
 import { encryptBlob, decryptBlob } from './blob';
 

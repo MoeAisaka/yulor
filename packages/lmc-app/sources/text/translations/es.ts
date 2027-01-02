@@ -4093,6 +4093,9 @@ export const es: TranslationStructure = {
             open: ({ name }: { name: string }) => `Abrir la credencial de ${name}`,
         },
         specialists: {
+            fallbackEngines: 'Motores de respaldo automático',
+            fallbackHint: 'Si no seleccionas otros motores, solo se usará el principal.',
+            retentionHint: 'Se incluyen hasta 300 ejecuciones recientes guardadas.',
             reliability7d: 'Fiabilidad de la colaboración · 7 días',
             completedOfTotal: 'Completadas / total',
             firstPassRate: 'Éxito inicial',

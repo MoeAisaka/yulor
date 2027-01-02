@@ -54,6 +54,7 @@ type Loaded = { source: DiffSource } | { error: string } | null;
 export const FileDiffPane = React.memo(function FileDiffPane({ sessionId, change }: { sessionId: string; change: GitFileStatus }) {
     const { theme } = useUnistyles();
     const sessionRoot = useSession(sessionId)?.metadata?.path ?? null;
+    const truncated = useSessionGitStatusFiles(sessionId)?.truncated;
     const [loaded, setLoaded] = React.useState<Loaded>(null);
     const signature = `${change.fullPath}|${change.status}|${change.isStaged ? 1 : 0}|${change.linesAdded}|${change.linesRemoved}`;
 
@@ -69,6 +70,7 @@ export const FileDiffPane = React.memo(function FileDiffPane({ sessionId, change
                 return { source: { kind: 'contents', path: change.fullPath, oldText: '', newText: contents } };
             }
             const res = await sessionBash(sessionId, { command: buildGitDiffCommand(resolved.relativePath), cwd: sessionRoot, timeout: 5000 });
+            if (res.truncated) return { error: t('codeReader.resultsTruncated') };
             if (!res.success) return { error: res.error || t('files.failedToRead') };
             return { source: { kind: 'patch', patch: res.stdout ?? '' } };
         };
@@ -87,7 +89,7 @@ export const FileDiffPane = React.memo(function FileDiffPane({ sessionId, change
         return <View style={styles.centered}><Text style={styles.message}>{loaded.error}</Text></View>;
     }
     if (doc.files.length === 0) {
-        return <View style={styles.centered}><Text style={styles.message}>{t('diff.noChanges')}</Text></View>;
+        return <View style={styles.centered}><Text style={styles.message}>{truncated ? t('codeReader.resultsTruncated') : t('diff.noChanges')}</Text></View>;
     }
     return (
         <ScrollView style={styles.scroll} testID="file-diff-pane">

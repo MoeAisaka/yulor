@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { Text } from '@/components/StyledText';
+import { uiFont } from '@/components/ui/tokens';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { ReliabilityOverview } from '@/sync/apiSpecialists';
@@ -84,6 +85,7 @@ export function SpecialistReliabilityCard({ overview, width }: { overview: Relia
                 ))}
             </View>
             {failures.length > 0 && <Text style={{ fontSize: 12, lineHeight: 18, color: c.sub }}>{t('lmc.specialists.failureCategories')} · {failures.join('   ·   ')}</Text>}
+            {totalRuns7d > 0 && <Text style={{ ...uiFont.micro, color: c.sub }}>{t('lmc.specialists.retentionHint')}</Text>}
         </View>
     );
 }

@@ -22,7 +22,8 @@ it.skipIf(process.env.LMC_LIVE_TESTS!=='1')('preserves real HTTP messages, accou
  const other=await lmcAuth.createAccount('test-'+randomBytes(8).toString('hex'),randomBytes(24).toString('hex'));ids.push(other);
  expect((await request('/v3/sessions/'+sid+'/messages?before_seq=2147483647&limit=20',undefined,await lmcAuth.createToken(other))).status).toBe(404);
  const connect=async(auth:Record<string,string>)=>{const socket=io(origin,{path:'/v1/updates',transports:['websocket'],auth,reconnection:false});sockets.push(socket);await new Promise<void>((resolve,reject)=>{socket.once('connect',resolve);socket.once('connect_error',reject);});return socket;};
- const device=await connect({token,clientType:'session-scoped',sessionId:sid}),web=await connect({token,clientType:'user-scoped'});
+ await expect(connect({token,clientType:'session-scoped',sessionId:sid})).rejects.toThrow('Web token cannot bind session or machine scope');
+ const device=await connect({token:await lmcAuth.createToken(id,undefined,'device'),clientType:'session-scoped',sessionId:sid}),web=await connect({token,clientType:'user-scoped'});
  device.on('rpc-request',(_data,ack)=>ack('encrypted-response'));
  const registered=new Promise<void>(resolve=>device.once('rpc-registered',()=>resolve()));device.emit('rpc-register',{method:sid+':lmc-check'});await registered;
  const result=await web.timeout(3000).emitWithAck('rpc-call',{method:sid+':lmc-check',params:'encrypted-request'});expect(result).toMatchObject({ok:true,result:'encrypted-response'});

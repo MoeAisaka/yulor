@@ -256,7 +256,8 @@ export interface SpecialistCreatorOptions {
     defaultWebhookTemplate: string;
 }
 
-export interface SpecialistExecutionInput extends Omit<SpecialistExecution, 'machineName' | 'effort'> {
+export interface SpecialistExecutionInput extends Omit<SpecialistExecution, 'machineName' | 'effort' | 'allowedEngines'> {
+    allowedEngines?: SpecialistAgent[] | null;
     effort?: SpecialistEffort | null;
 }
 
