@@ -11,6 +11,16 @@ export function motionIsOff(): boolean {
         || Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
+/** Calls `stop` as soon as motion is switched off, here or by the system. Returns how to stop watching. */
+export function watchMotionOff(stop: () => void): () => void {
+    const check = () => { if (motionIsOff()) stop(); };
+    const system = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const setting = new MutationObserver(check);
+    setting.observe(document.documentElement, { attributes: true, attributeFilter: ['data-lmc-motion'] });
+    system?.addEventListener?.('change', check);
+    return () => { setting.disconnect(); system?.removeEventListener?.('change', check); };
+}
+
 const rowsIn = (list: HTMLElement) => Array.from(list.querySelectorAll<HTMLElement>(ROW));
 
 /** Where the rows are just before a new order is committed. */

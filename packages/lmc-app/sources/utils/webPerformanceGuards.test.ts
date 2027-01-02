@@ -298,6 +298,29 @@ describe('text gleam and spinners stay on the compositor, in one rhythm', () => 
         expect(css).toMatch(/yulor-modal-panel-in 210ms cubic-bezier\(\.22, 1\.08, \.36, 1\) backwards/);
     });
 
+    it('runs overlays, thumbs and meters on transform and opacity on the web', () => {
+        const css = stripComments(src('interaction.css'));
+        for (const attribute of ['data-yulor-segment-thumb="true"', 'data-yulor-checklist-fill', 'data-yulor-progress-fill="true"']) {
+            const rule = css.match(new RegExp(`(?:^|\\n)\\[${attribute}[^\\]]*\\] \\{([^}]*)\\}`))?.[1];
+            expect(rule, attribute).toMatch(/transition: transform [^;]*;/);
+            expect(rule, attribute).not.toMatch(/\b(?:width|height|left|top) \d/);
+        }
+        for (const name of ['lmc-toast-in', 'lmc-toast-out', 'yulor-drill-a', 'yulor-drill-b', 'lmc-shimmer-sweep']) {
+            const body = css.match(new RegExp(`@keyframes ${name} \\{((?:[^{}]*\\{[^}]*\\})*)`))![1];
+            expect([...body.matchAll(/([\w-]+)\s*:/g)].map((match) => match[1]).filter((property) => property !== 'opacity' && property !== 'transform'), name).toEqual([]);
+        }
+        const drawer = src('components/lmc/FloatingSessionDrawer.tsx');
+        expect(drawer).toContain("transform: presence.shown ? 'none' : `translate3d(${-travel}px, 0, 0)`");
+        expect(drawer).toContain('if (WEB) return;');
+        // The deck's blur has one strength; only its layer fades.
+        const deck = src('components/lmc/SidebarStageManager.web.tsx');
+        expect(deck).not.toMatch(/stage-deck="open"\]\{[^}]*backdrop-filter/);
+        expect(deck).not.toMatch(/transition:[^;}]*backdrop-filter/);
+        for (const file of ['components/usage/leaderboard/AchievementBadge.tsx', 'components/usage/leaderboard/ArenaParts.tsx', 'components/usage/leaderboard/ChaseBar.tsx', 'components/usage/leaderboard/ProfileCard.tsx', 'components/lmc/LiveStepChecklistBar.tsx', 'components/lmc/settings/MarketplacePane.tsx']) {
+            expect(src(file), file).toContain('progressFillStyle(');
+        }
+    });
+
     it('turns every status spinner once per 1.2s', () => {
         expect(src('theme.css')).toContain('lmc-ring-spin 1.2s linear infinite');
         // The checklist's ring counts steps; it does not spin.

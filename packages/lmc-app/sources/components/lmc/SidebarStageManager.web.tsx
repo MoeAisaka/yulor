@@ -23,16 +23,17 @@ import { describeLmcSessionStatus, type LmcSessionStatusLine } from '@/utils/lmc
 import { selectStageManagerSessions, STAGE_MANAGER_SLOTS, type StageManagerItem } from '@/utils/lmc/stageManagerSessions';
 import { isTouchInteraction, readEventPoint } from '@/utils/pointerEvents';
 import { getSessionName } from '@/utils/sessionUtils';
-import { DESKTOP_NAV_RAIL_WIDTH } from './desktopShell';
+import { DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_INSET, DESKTOP_SIDEBAR_RADIUS } from './desktopShell';
 import { lmcPopoverRowSelected, lmcPopoverSurface, lmcSurfaceBorder } from './elevation';
 import { lmcColors } from './lmcColors';
 import { SessionStatusRing } from './SessionStatusRing';
+import { useShellTheme } from './shellSkinContext';
 import type { SidebarStageManagerProps } from './SidebarStageManager';
 
 export const STAGE_LEAVE_MS = 180;
 
-const THUMB_WIDTH = 48;
-const THUMB_HEIGHT = 38;
+const THUMB_WIDTH = 38;
+const THUMB_HEIGHT = 34;
 /** Thumbnails and deck rows share one pitch, so a card opens level with its own thumbnail. */
 const PITCH = 48;
 const THUMB_LEFT = (DESKTOP_NAV_RAIL_WIDTH - THUMB_WIDTH) / 2;
@@ -40,7 +41,7 @@ const THUMB_LEFT = (DESKTOP_NAV_RAIL_WIDTH - THUMB_WIDTH) / 2;
 const FRAME_MARGIN = 8;
 const FRAME_PADDING = 3;
 const FRAME = (FRAME_MARGIN + 1 + FRAME_PADDING) * 2;
-const HAIRLINE_WIDTH = 32;
+const HAIRLINE_WIDTH = 28;
 const DECK_GAP = 6;
 const DECK_WIDTH = 252;
 const DECK_HEADER = 34;
@@ -53,7 +54,7 @@ const MODAL_FOCUS_RESTORE_GUARD_MS = 260;
 const STYLE_ID = 'lmc-stage-manager-motion';
 const EASING = 'cubic-bezier(.2,.8,.2,1)';
 
-/** Only opacity and transform move, so opening the deck never lays anything out again. */
+/** Only opacity and transform move, so opening the deck never lays anything out again; the blur behind it is one fixed strength. */
 function installStageMotion() {
     if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
@@ -61,9 +62,8 @@ function installStageMotion() {
     style.textContent = `
 [data-lmc-stage-thumb]{transform:perspective(220px) rotateY(16deg);transform-origin:center;transition:transform 200ms ${EASING}}
 [data-lmc-stage-strip="open"] [data-lmc-stage-thumb]{transform:perspective(220px) rotateY(6deg)}
-[data-lmc-stage-deck]{transform-origin:left center;transition:opacity 200ms ${EASING},transform 200ms ${EASING},visibility 0s}
+[data-lmc-stage-deck]{-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);transform-origin:left center;transition:opacity 200ms ${EASING},transform 200ms ${EASING},visibility 0s}
 [data-lmc-stage-deck="closed"]{opacity:0;transform:translateX(-10px) scale(.98);visibility:hidden;transition-delay:0s,0s,200ms}
-[data-lmc-stage-deck="open"]{-webkit-backdrop-filter:blur(24px) saturate(1.4);backdrop-filter:blur(24px) saturate(1.4)}
 html[data-lmc-motion="gentle"] :is([data-lmc-stage-deck],[data-lmc-stage-thumb]){transition-duration:140ms}
 html[data-lmc-motion="gentle"] [data-lmc-stage-deck="closed"]{transform:none;transition-duration:140ms,140ms,0s;transition-delay:0s,0s,140ms}
 html[data-lmc-motion="off"] [data-lmc-stage-deck]{transition:none;transform:none}
@@ -120,6 +120,8 @@ function useNow(open: boolean): number {
  */
 export const SidebarStageManager = React.memo(function SidebarStageManager({ visible, maxHeight, onExpand }: SidebarStageManagerProps) {
     const { theme } = useUnistyles();
+    // The strip stands on the rail's card; the deck hangs over the page and keeps the page's look.
+    const railTheme = useShellTheme('sidebar');
     const colors = lmcColors(theme);
     const { height } = useLayoutWindowDimensions();
     const pathname = usePathname();
@@ -366,7 +368,7 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
         : t('lmc.common.expandList');
     const name = zh ? '会话速览' : 'Sessions';
     const popover = lmcPopoverSurface(theme);
-    const hairline = <View style={{ alignSelf: 'center', width: HAIRLINE_WIDTH, height: 1, backgroundColor: colors.border }} />;
+    const hairline = <View style={{ alignSelf: 'center', width: HAIRLINE_WIDTH, height: 1, backgroundColor: lmcColors(railTheme).border }} />;
 
     return (
         <>
@@ -412,7 +414,7 @@ export const SidebarStageManager = React.memo(function SidebarStageManager({ vis
                         style={[
                             popover as unknown as ViewStyle,
                             {
-                                width: DECK_WIDTH, borderRadius: 16, paddingHorizontal: 5,
+                                width: DECK_WIDTH, borderRadius: DESKTOP_SIDEBAR_RADIUS, paddingHorizontal: 7,
                                 backgroundColor: `color-mix(in srgb, ${popover.backgroundColor} 84%, transparent)`,
                             },
                         ]}
@@ -473,7 +475,7 @@ const StageThumb = React.memo(function StageThumb({ item, menuOpen, onOpen, onOp
     onOpenMenu: (id: string, point: { x: number; y: number }, closer: () => void, openedByKeyboard?: boolean) => void;
     onCloseMenu: (id: string, closer: () => void) => void;
 }) {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const colors = lmcColors(theme);
     const { session, tone, active } = item;
     const live = tone === 'attention' || tone === 'working' || tone === 'done';
@@ -510,11 +512,11 @@ const StageThumb = React.memo(function StageThumb({ item, menuOpen, onOpen, onOp
             } as object)}
             style={[{ height: PITCH, width: THUMB_WIDTH, justifyContent: 'center', cursor: 'pointer' }, SESSION_ROW_MENU_STYLE]}
         >
-            {active ? <View testID="stage-thumb-active" style={{ position: 'absolute', left: -THUMB_LEFT, width: 3, height: 20, borderTopRightRadius: 3, borderBottomRightRadius: 3, backgroundColor: colors.brandInk }} /> : null}
+            {active ? <View testID="stage-thumb-active" style={{ position: 'absolute', left: DESKTOP_SIDEBAR_INSET + 1 - THUMB_LEFT, width: 3, height: 20, borderTopRightRadius: 3, borderBottomRightRadius: 3, backgroundColor: colors.brandInk }} /> : null}
             <View
                 {...data({ lmcStageThumb: 'true' })}
                 style={[
-                    { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: 9, paddingHorizontal: 7, paddingVertical: 6, justifyContent: 'space-between', position: 'relative' },
+                    { width: THUMB_WIDTH, height: THUMB_HEIGHT, borderRadius: 9, paddingHorizontal: 5, paddingVertical: 5, justifyContent: 'space-between', position: 'relative' },
                     lmcSurfaceBorder(theme) as ViewStyle,
                     // Frost without a live blur: there is only the rail's plain surface behind it.
                     { backgroundColor: `color-mix(in srgb, ${colors.subtle} 70%, ${theme.colors.surface})` } as object,

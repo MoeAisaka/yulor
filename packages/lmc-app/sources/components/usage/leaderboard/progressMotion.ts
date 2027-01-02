@@ -1,9 +1,21 @@
-import { Platform } from 'react-native';
+import { Platform, type ViewStyle } from 'react-native';
 
 const web = Platform.OS === 'web';
 
-/** Spread on a meter's fill: its width glides to the next value (interaction.css). */
+/** Spread on a meter's fill, next to `progressFillStyle`: it glides to the next value (interaction.css). */
 export const PROGRESS_FILL = (web ? { dataSet: { yulorProgressFill: 'true' } } : {}) as object;
+
+/**
+ * How far a meter is filled, from 0 to 1. On the web the fill is as long as its track and slides in from
+ * the left, which the browser can do without laying anything out; the track has to clip. Its leading
+ * corner stays round at every value, which a stretched fill's would not.
+ */
+export function progressFillStyle(ratio: number): ViewStyle {
+    const percent = Math.round(Math.min(1, Math.max(0, ratio)) * 1000) / 10;
+    return web
+        ? { width: '100%', transform: `translate3d(${percent - 100}%, 0, 0)` as unknown as ViewStyle['transform'] }
+        : { width: `${percent}%` };
+}
 /** Spread on an SVG stroke whose length is set by `strokeDashoffset`. SVG nodes take raw attributes. */
 export const PROGRESS_ARC = (web ? { 'data-yulor-progress-arc': 'true' } : {}) as object;
 

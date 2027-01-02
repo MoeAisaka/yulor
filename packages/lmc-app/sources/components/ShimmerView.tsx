@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, StyleSheet, ViewStyle } from 'react-native';
+import { Platform, View, StyleSheet, ViewStyle } from 'react-native';
 import Animated, {
     cancelAnimation,
     useSharedValue,
@@ -16,6 +16,8 @@ import MaskedView from '@react-native-masked-view/masked-view';
 
 const AnimatedLinearGradient = Animated.createAnimatedComponent(LinearGradient);
 
+const DEFAULT_COLORS = ['#E0E0E0', '#F0F0F0', '#F8F8F8', '#F0F0F0', '#E0E0E0'] as const;
+
 interface ShimmerViewProps {
     children: React.ReactNode;
     shimmerColors?: readonly [string, string, ...string[]];
@@ -24,9 +26,34 @@ interface ShimmerViewProps {
     style?: ViewStyle;
 }
 
-export const ShimmerView = React.memo<ShimmerViewProps>(({
+/**
+ * On the web a strip of light crosses the content, moved by a CSS animation of `transform` alone
+ * (`[data-lmc-shimmer-sweep]` in interaction.css), so it never waits for the JS thread. The masked
+ * gradient below is native's: the web stand-in for MaskedView draws the mask and no gradient.
+ */
+const WebShimmerView = React.memo<ShimmerViewProps>(({ children, shimmerColors = DEFAULT_COLORS, shimmerWidthPercent = 80, duration = 1500, style }) => (
+    <View style={[style, { position: 'relative', overflow: 'hidden' }]}>
+        {children}
+        <View
+            aria-hidden
+            pointerEvents="none"
+            testID="shimmer-sweep"
+            {...({ dataSet: { lmcShimmerSweep: 'true' } } as object)}
+            style={{
+                position: 'absolute', top: 0, bottom: 0, left: 0, width: `${shimmerWidthPercent}%`,
+                backgroundImage: `linear-gradient(90deg, transparent, ${shimmerColors[Math.floor(shimmerColors.length / 2)]}, transparent)`,
+                mixBlendMode: 'soft-light',
+                // From just outside the left edge to just outside the right one, in widths of the strip itself.
+                '--lmc-sweep-to': `${(100 / shimmerWidthPercent * 100).toFixed(1)}%`,
+                '--lmc-sweep-duration': `${duration}ms`,
+            } as unknown as ViewStyle}
+        />
+    </View>
+));
+
+const NativeShimmerView = React.memo<ShimmerViewProps>(({
     children,
-    shimmerColors = ['#E0E0E0', '#F0F0F0', '#F8F8F8', '#F0F0F0', '#E0E0E0'],
+    shimmerColors = DEFAULT_COLORS,
     shimmerWidthPercent = 80,
     duration = 1500,
     style,
@@ -93,6 +120,8 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
         </Animated.View>
     );
 });
+
+export const ShimmerView = Platform.OS === 'web' ? WebShimmerView : NativeShimmerView;
 
 const styles = StyleSheet.create({
     maskContainer: {

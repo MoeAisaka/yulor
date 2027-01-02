@@ -123,7 +123,7 @@ import { FilesSidebar, SidebarMode } from '@/components/FilesSidebar';
 import { SessionPreviewDialog } from '@/components/lmc/SessionPreviewDialog';
 import { GitFileStatus } from '@/sync/gitStatusFiles';
 import { useOverlayNav } from '@/-session/sessionOverlayNav';
-import { useDesktopPane } from '@/components/lmc/desktopShell';
+import { macWindowButtonsDrop, useDesktopPane } from '@/components/lmc/desktopShell';
 import { useSidebarMetrics } from '@/components/lmc/sidebarMetrics';
 import { openSessionDrawer } from '@/components/lmc/sessionDrawerStore';
 import { useToolOverlay } from '@/components/lmc/toolOverlayStore';
@@ -1318,7 +1318,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             // 8pt padding provides the gutter); when collapsed, clear
                             // the persistent top-left sidebar toggle header cleanly.
                             ? {
-                                top: effectiveTopInset + (zenMode ? DESKTOP_HEADER_HEIGHT + 8 : STATUS_CARD_INSET),
+                                top: effectiveTopInset + (zenMode ? DESKTOP_HEADER_HEIGHT + 8 : STATUS_CARD_INSET + macWindowButtonsDrop()),
                                 left: zenMode ? 16 : 0,
                                 width: statusCardWidth,
                             }

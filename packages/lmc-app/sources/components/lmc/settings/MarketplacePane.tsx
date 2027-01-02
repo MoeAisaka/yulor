@@ -1,3 +1,4 @@
+import { progressFillStyle } from '@/components/usage/leaderboard/progressMotion';
 import * as React from 'react';
 import { contextSessionId } from '@/components/lmc/standaloneNavigation';
 import {
@@ -1446,7 +1447,7 @@ export const MarketplacePane = React.memo(function MarketplacePane({
                                     >
                                         <View
                                             {...(Platform.OS === 'web' ? ({ dataSet: { yulorChecklistFill: 'true' } } as object) : {})}
-                                            style={{ width: `${Math.min(100, Math.round(contextBudget.ratio * 100))}%`, height: 4, borderRadius: 2, backgroundColor: contextBudget.truncated ? uiTones(theme).warning.fg : colors.brandInk }}
+                                            style={{ ...progressFillStyle(contextBudget.ratio), height: 4, borderRadius: 2, backgroundColor: contextBudget.truncated ? uiTones(theme).warning.fg : colors.brandInk }}
                                         />
                                     </View>
                                 </View>

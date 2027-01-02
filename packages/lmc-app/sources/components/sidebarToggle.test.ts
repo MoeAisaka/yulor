@@ -26,8 +26,6 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(railSrc).toContain('setCollapsed(false)');
         expect(navigatorSrc).not.toContain('testID="sidebar-toggle-button"');
         expect(navigatorSrc).toContain("lmcSidebarPanel: collapsed ? 'collapsed' : 'open'");
-        expect(navigatorSrc).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
-        expect(navigatorSrc).toContain("transitionProperty: 'margin-left, background-color',");
         expect(navigatorSrc).toContain('useInert(ref, collapsed)');
         expect(navigatorSrc).toContain("lmcSidebarShell: 'true'");
         expect(navigatorSrc).toContain('left: DESKTOP_NAV_RAIL_WIDTH');
@@ -59,9 +57,9 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         expect(navigator.match(/<DesktopBrandLogo /g)).toHaveLength(1);
         expect(sidebar).toMatch(/Platform\.OS === 'web' \? null : <YulorLogoEasterEgg/);
         expect(rail).toContain("Platform.OS === 'web' ? null : <RailLogo />");
-        expect(navigator).toContain('top={showSidebar ? webTopInset + DESKTOP_LOGO_TOP : railTopInset + RAIL_LOGO_OFFSET}');
+        expect(navigator).toContain('top={shellTop + DESKTOP_LOGO_TOP} />');
         expect(SIDEBAR_MOTION_CSS).not.toMatch(/brand-logo|rail-logo/);
-        for (const rule of SIDEBAR_MOTION_CSS.match(/[^}]*\[data-lmc-desktop-logo[^{]*\{[^}]*\}/g)!) expect(rule).not.toMatch(/visibility|delay/);
+        for (const rule of SIDEBAR_MOTION_CSS.match(/[^}]*\[data-lmc-desktop-logo[^{]*\{[^}]*\}/g)!) expect(rule).not.toMatch(/visibility|delay|[ ,:]top /);
     });
 
     it('lets the panel icon replace the logo only while the rail is on screen', () => {
@@ -71,29 +69,45 @@ describe('desktop sidebar toggle & focus mode contract', () => {
         for (const rule of SIDEBAR_MOTION_CSS.match(/[^{}]*\[data-lmc-rail-toggle-icon\]\{opacity:1[^}]*\}/g)!) expect(rule).toContain('[data-lmc-nav-rail="open"]');
     });
 
-    it('slides the edge over a sidebar that stands still', () => {
+    it('lays the page out once and moves only layers', () => {
         const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
-        // What the drawer's margin takes, the content's `left` gives back.
-        expect(navigator).toContain('marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth');
-        expect(navigator).toContain('left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0');
-        expect(navigator).toContain("transitionProperty: 'left, opacity, visibility'");
-        expect(navigator).toContain('transitionDuration: `${MOTION}, calc(');
-        expect(navigator).toContain('transitionDuration: MOTION,');
-        // Only the content fades and hides; the drawer stays as the web rail's own ground.
-        expect(navigator).not.toMatch(/(opacity|visibility): \(?showSidebar/);
+        expect(navigator).not.toMatch(/marginLeft|transitionProperty|willChange/);
+        expect(navigator).toContain('width: drawerWidth, flexShrink: 0');
+        const moved = [...SIDEBAR_MOTION_CSS.matchAll(/transition:([^;}]+)/g)].flatMap(([, value]) =>
+            value.replace(/\([^()]*(?:\([^()]*\)[^()]*)*\)/g, '').split(',').map((part) => part.trim().split(/\s+/)[0]));
+        expect(new Set(moved)).toEqual(new Set(['opacity', 'transform', 'visibility', 'background-color', 'none!important']));
+    });
+
+    it('fades what leaves before what comes, and narrows the card into the rail', () => {
+        expect(SIDEBAR_MOTION_CSS).toMatch(/="collapsed"\] \[data-lmc-sidebar-content\]\{opacity:0;transition-duration:calc\([^}]*\* \.2\);transition-delay:0s\}/);
+        expect(SIDEBAR_MOTION_CSS).toMatch(/\[data-lmc-rail-fade\]\{transition:opacity [^}]*\* \.7\) ease calc\([^}]*\* \.3\)\}/);
+        expect(SIDEBAR_MOTION_CSS).toContain('transform:scaleX(var(--lmc-rail-card-scale,.2))');
+        expect(SIDEBAR_MOTION_CSS).toContain('html[data-lmc-motion="gentle"] [data-lmc-sidebar-surface]{transform:none!important}');
+    });
+
+    it('is one card with zones in it, and the rail wears the same card', () => {
+        const sidebar = readFileSync(resolve(sourcesDir, 'components/SidebarView.tsx'), 'utf8');
+        const shelf = readFileSync(resolve(sourcesDir, 'components/lmc/PinnedMiniAppsShelf.tsx'), 'utf8');
+        const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
+        for (const source of [sidebar, rail]) {
+            expect(source.match(/lmcSurface: 'panel'/g)).toHaveLength(1);
+            expect(source.match(/lmcSurfaceBorder\(theme\)/g)).toHaveLength(1);
+            expect(source.match(/lmcElevation\(theme, 2\)/g)).toHaveLength(1);
+            expect(source).toContain('borderRadius: DESKTOP_SIDEBAR_RADIUS');
+        }
+        expect(shelf).not.toMatch(/lmcSurface|lmcElevation|borderRadius: 12, backgroundColor/);
     });
 
     it('stands on the page\'s own ground with no line between them', () => {
         const navigator = readFileSync(resolve(sourcesDir, 'components/SidebarNavigator.tsx'), 'utf8');
         const rail = readFileSync(resolve(sourcesDir, 'components/lmc/DesktopNavRail.tsx'), 'utf8');
         expect(navigator).toContain('const pageCanvas = useDesktopShellCanvas();');
-        expect(navigator).toContain('sidebarBg ?? pageCanvas');
-        expect(navigator).toContain('backgroundColor: canvas,');
+        expect(navigator).toContain('canvasBg ?? pageCanvas');
+        expect(navigator).toContain('backgroundColor: canvas }}');
         expect(navigator).toContain('borderRightWidth: 0');
         expect(navigator).not.toMatch(/borderRightColor|groupped/);
-        // The cards get the drawer's full width, so its edge does not cut their shadow.
+        // The card gets its full width, whatever the drawer's is.
         expect(navigator).toContain('style={[{ flex: 1, width }');
-        expect(navigator).toContain("transitionProperty: 'margin-left, background-color'");
         expect(rail).toContain('backgroundColor: canvas');
         expect(rail).not.toMatch(/hairline|borderRight|divider|groupped/);
     });

@@ -139,7 +139,7 @@ html[data-lmc-motion="off"] [data-yulor-scroll-pill] { transition: none; transfo
 /* Content-width segmented control (SettingsSegmentedControl): same curve and
    duration as the `base` motion token, driven by transform only. */
 [data-yulor-segment-thumb="true"] {
-    transition: transform 200ms cubic-bezier(.16, 1, .3, 1), width 200ms cubic-bezier(.16, 1, .3, 1), height 200ms cubic-bezier(.16, 1, .3, 1);
+    transition: transform 200ms cubic-bezier(.16, 1, .3, 1);
 }
 [data-yulor-segment-thumb="true"][data-armed="false"] { transition: none; }
 html[data-lmc-motion="gentle"] [data-yulor-segment-thumb="true"] { transition-duration: 140ms; }
@@ -734,7 +734,7 @@ html[data-lmc-motion="off"] [data-lmc-quote-bar="true"] {
     transform: rotate(180deg);
 }
 [data-yulor-checklist-fill] {
-    transition: width 280ms var(--yulor-interaction-ease);
+    transition: transform 280ms var(--yulor-interaction-ease);
 }
 [data-yulor-checklist-arc="true"] {
     transition: stroke-dashoffset 320ms var(--yulor-interaction-ease);
@@ -863,7 +863,7 @@ html[data-lmc-motion="off"] [data-yulor-step-pulse="true"] {
 
 /* Leaderboard rings, gauges and meter fills glide to the next member's value. */
 [data-yulor-progress-arc="true"] { transition: stroke-dashoffset 360ms cubic-bezier(.22, 1, .36, 1); }
-[data-yulor-progress-fill="true"] { transition: width 300ms cubic-bezier(.22, 1, .36, 1); }
+[data-yulor-progress-fill="true"] { transition: transform 300ms cubic-bezier(.22, 1, .36, 1); }
 
 /* Diagram viewer: buttons and double-click glide; drag and wheel stay 1:1 with the pointer. */
 [data-yulor-mermaid-zoom="smooth"] { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
@@ -1187,4 +1187,27 @@ html[data-lmc-motion="off"] .yulor-hol-twinkle {
     [data-yulor-egg-pill] {
         animation: yulor-surface-fade 220ms ease both;
     }
+}
+
+/* Messages at the foot of the window, and the two pages of the composer's model panel: entered and left
+   on the compositor, so an answer streaming in next to them cannot make them stutter. */
+@keyframes lmc-toast-in { from { opacity: 0; transform: translate3d(0, 10px, 0); } to { opacity: 1; transform: none; } }
+@keyframes lmc-toast-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate3d(0, 10px, 0); } }
+[data-lmc-toast="in"] { animation: lmc-toast-in 180ms cubic-bezier(.22, 1, .36, 1) backwards; }
+[data-lmc-toast="out"] { animation: lmc-toast-out 200ms cubic-bezier(.4, 0, 1, 1) forwards; }
+@keyframes yulor-drill-a { from { opacity: 0; transform: translate3d(var(--yulor-drill-from, 14px), 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes yulor-drill-b { from { opacity: 0; transform: translate3d(var(--yulor-drill-from, 14px), 0, 0); } to { opacity: 1; transform: none; } }
+[data-yulor-drill="a"] { animation: yulor-drill-a 160ms cubic-bezier(.22, 1, .36, 1) backwards; }
+[data-yulor-drill="b"] { animation: yulor-drill-b 160ms cubic-bezier(.22, 1, .36, 1) backwards; }
+@keyframes lmc-shimmer-sweep { from { transform: translateX(-100%); } to { transform: translateX(var(--lmc-sweep-to, 125%)); } }
+[data-lmc-shimmer-sweep="true"] { animation: lmc-shimmer-sweep var(--lmc-sweep-duration, 1500ms) linear infinite; }
+html[data-lmc-motion="gentle"] [data-lmc-toast="in"] { animation-name: yulor-surface-fade; animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-lmc-toast="out"] { animation-name: yulor-modal-backdrop-out; animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-yulor-drill] { animation-duration: 140ms; }
+html[data-lmc-motion="gentle"] [data-lmc-shimmer-sweep="true"] { animation: none; opacity: 0; }
+html[data-lmc-motion="off"] :is([data-lmc-toast], [data-yulor-drill], [data-lmc-shimmer-sweep="true"]) { animation: none; }
+html[data-lmc-motion="off"] [data-lmc-shimmer-sweep="true"] { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+    [data-lmc-toast], [data-yulor-drill], [data-lmc-shimmer-sweep="true"] { animation: none; }
+    [data-lmc-shimmer-sweep="true"] { opacity: 0; }
 }

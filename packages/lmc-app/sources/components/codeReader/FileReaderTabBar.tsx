@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -76,7 +76,10 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
                         <Pressable
                             key={path}
                             {...thumb.segmentProps(path)}
+                            testID={`file-reader-tab-${path}`}
                             accessibilityRole="tab"
+                            accessibilityLabel={name}
+                            tooltip={name}
                             accessibilityState={{ selected: active }}
                             onPress={() => onSelectTab(path)}
                             style={[
@@ -86,13 +89,14 @@ export const FileReaderTabBar = React.memo(function FileReaderTabBar({
                                     : { backgroundColor: 'transparent', borderColor: 'transparent' },
                             ]}
                         >
-                            <FileIcon fileName={name} size={14} />
+                            <View style={styles.tabIcon}><FileIcon fileName={name} size={14} /></View>
                             <StableTabLabel
                                 label={name}
                                 active={active}
                                 color={active ? theme.colors.text : theme.colors.textSecondary}
                                 style={styles.tabText}
                                 align="flex-start"
+                                truncate
                             />
                             {dirty && <View style={[styles.dirtyDot, { backgroundColor: theme.colors.warning }]} />}
                             <Pressable
@@ -240,7 +244,8 @@ const styles = StyleSheet.create((theme) => ({
     navGroup: { flexDirection: 'row', alignItems: 'center', gap: 2 },
     navBtn: { width: 26, height: 26, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
     tabsScroll: { flex: 1, minWidth: 0 },
-    tabsContent: { alignItems: 'center', gap: 4, paddingRight: 8 },
+    // Contained: the thumb's new width is nobody else's business.
+    tabsContent: { alignItems: 'center', gap: 4, paddingRight: 8, ...(Platform.OS === 'web' ? ({ contain: 'layout style' } as object) : {}) },
     tab: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -250,13 +255,16 @@ const styles = StyleSheet.create((theme) => ({
         height: 28,
         borderRadius: 7,
         borderWidth: StyleSheet.hairlineWidth,
-        maxWidth: 200,
+        // The thumb takes the tab's own box, so nothing may reach past it: the name gives way, the icon, dot and close button do not.
+        maxWidth: 248,
+        overflow: 'hidden',
     },
+    tabIcon: { flexShrink: 0 },
     tabThumb: { height: 28, borderRadius: 7, borderWidth: StyleSheet.hairlineWidth },
     tabText: { fontSize: 12, flexShrink: 1, ...Typography.default() },
     tabTextActive: { ...Typography.default('semiBold') },
-    dirtyDot: { width: 6, height: 6, borderRadius: 3 },
-    tabClose: { width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+    dirtyDot: { flexShrink: 0, width: 6, height: 6, borderRadius: 3 },
+    tabClose: { flexShrink: 0, width: 18, height: 18, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
     quickBtn: {
         flexDirection: 'row',
         alignItems: 'center',

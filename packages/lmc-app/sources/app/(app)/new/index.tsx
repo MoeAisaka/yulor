@@ -2818,7 +2818,7 @@ function NewSessionScreen() {
                         />
                     )}
                     {deviceCapsuleNode && (
-                        <View style={styles.desktopDeviceBar}>
+                        <View style={styles.desktopDeviceBar} {...(Platform.OS === 'web' ? { dataSet: { lmcPaneAnchor: 'center' } } : {})}>
                             {deviceCapsuleNode}
                         </View>
                     )}
@@ -2830,7 +2830,7 @@ function NewSessionScreen() {
                         ]}
                         keyboardShouldPersistTaps="handled"
                     >
-                        <View style={styles.heroCluster}>
+                        <View style={styles.heroCluster} {...(Platform.OS === 'web' ? { dataSet: { lmcPaneAnchor: 'center' } } : {})}>
                             <NewSessionHeroGreeting style={styles.desktopPromptTitle} />
                             <View ref={composerAreaRef} style={{ width: '100%' }}>
                                 <View ref={skinComposerRef}>{composerNode}</View>

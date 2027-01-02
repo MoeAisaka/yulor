@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 vi.mock('expo-router', () => ({ usePathname: () => '/new' }));
@@ -7,7 +7,7 @@ vi.mock('@/hooks/useLayoutWindowDimensions', () => ({ useLayoutWindowDimensions:
 vi.mock('@/sync/storage', () => ({ useSettingMutable: () => [false, vi.fn()] }));
 vi.mock('@/utils/responsive', () => ({ useIsTablet: () => true }));
 
-import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, resolveDesktopLeftInset, resolveDesktopShellCanvas, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
+import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_LOGO_TOP, DESKTOP_SIDEBAR_RADIUS, desktopShellTop, railCardScale, resolveDesktopLeftInset, resolveDesktopShellCanvas, resolveSidebarCollapsed, useDesktopShell } from './desktopShell';
 
 describe('desktop shell', () => {
     beforeEach(() => useDesktopShell.setState({ standaloneExpanded: false, searchRequests: 0 }));
@@ -53,5 +53,30 @@ describe('desktop shell', () => {
             expect(at(path, true, '#18231E', true)).toBe('#18231E');
         }
         expect([at('/briefings', false, '#FFFFFF', false), at('/resources', true, '#212121', false)]).toEqual(['#FAFAFA', 'rgb(25,25,25)']);
+    });
+});
+
+describe('the sidebar card', () => {
+    it('narrows into exactly the rail\'s card', () => {
+        // 300px open: a 284px card that ends as the rail's 48px one.
+        expect(railCardScale(300)).toBeCloseTo(48 / 284);
+        expect(DESKTOP_SIDEBAR_RADIUS).toBeGreaterThanOrEqual(20);
+        // The logo stands in the middle of it.
+        expect(DESKTOP_LOGO_LEFT + DESKTOP_LOGO_SIZE / 2).toBe(DESKTOP_NAV_RAIL_WIDTH / 2);
+    });
+});
+
+describe('the logo in the Mac shell', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('stands below the window buttons, on one line for the open sidebar and the rail', () => {
+        vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: '', maxTouchPoints: 0 });
+        vi.stubGlobal('window', {});
+        expect(desktopShellTop(0) + DESKTOP_LOGO_TOP).toBe(22);
+        vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+        // The header strip with the window buttons is 48px tall.
+        for (const safeArea of [0, 28]) expect(desktopShellTop(safeArea) + DESKTOP_LOGO_TOP).toBe(safeArea + 53);
+        vi.stubGlobal('navigator', { platform: 'Win32', userAgent: '', maxTouchPoints: 0 });
+        expect(desktopShellTop(0) + DESKTOP_LOGO_TOP).toBe(22);
     });
 });

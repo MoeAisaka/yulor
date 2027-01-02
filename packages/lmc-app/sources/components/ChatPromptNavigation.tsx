@@ -143,7 +143,7 @@ export const ChatPromptNavigation = React.memo(function ChatPromptNavigation(pro
     };
 
     return (
-        <View style={styles.frame} pointerEvents="box-none">
+        <View style={styles.frame} pointerEvents="box-none" {...({ dataSet: { lmcPanePinned: 'true' } } as object)}>
             <View ref={rootRef} style={styles.rail} testID="chat-prompt-navigation">
                 <Pressable
                     ref={triggerRef}

@@ -1,4 +1,5 @@
 import { conversationRowPadding } from '@/constants/PersonalizationStyles';
+import { useWebPresence } from '@/hooks/useWebPresence';
 import { usePersonalizationMotion } from '@/hooks/usePersonalizationMotion';
 import { motionDuration } from '@/sync/personalization';
 import * as React from 'react';
@@ -267,7 +268,9 @@ export interface SessionSearchRowProps {
     focusRequest?: number;
 }
 
-/** Search field plus the new-session button; the sidebar renders it in its own capsule. */
+const SearchLayer = (Platform.OS === 'web' ? View : Animated.View) as typeof Animated.View;
+
+/** Search field plus the new-session button, right under the brand row in the sidebar. */
 export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, focusRequest = 0 }: SessionSearchRowProps) => {
     const theme = useShellTheme('sidebar');
     const colors = shellListColors(lmcColors(theme), useMainShellSkin());
@@ -281,18 +284,23 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
     const open = searching || !!query;
     const motion = usePersonalizationMotion();
     const progress = useSharedValue(0);
-    const [mounted, setMounted] = React.useState(false);
+    const web = Platform.OS === 'web';
+    const panelRef = React.useRef<View>(null);
+    const presence = useWebPresence(open, panelRef, 260, 190);
+    const [nativeMounted, setNativeMounted] = React.useState(false);
+    const mounted = web ? presence.mounted : nativeMounted;
 
     React.useEffect(() => {
+        if (web) return;
         if (open) {
-            setMounted(true);
+            setNativeMounted(true);
             progress.value = withTiming(1, { duration: motionDuration(motion, 260), easing: Easing.out(Easing.cubic) });
         } else {
             progress.value = withTiming(0, { duration: motionDuration(motion, 190), easing: Easing.in(Easing.cubic) }, (done) => {
-                if (done) runOnJS(setMounted)(false);
+                if (done) runOnJS(setNativeMounted)(false);
             });
         }
-    }, [open, progress, motion]);
+    }, [open, progress, motion, web]);
 
     // The panel grows leftward out of the toggle, so the glyph reads as the
     // seed of the field rather than a button that swaps a panel in.
@@ -302,6 +310,14 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
     }));
     const contentStyle = useAnimatedStyle(() => ({ opacity: Math.max(0, (progress.value - 0.45) / 0.55) }));
     const composeStyle = useAnimatedStyle(() => ({ opacity: 1 - progress.value }));
+    // On the web the field has its full width from the start and only settles out of the toggle's side,
+    // so opening it lays nothing out.
+    const webTiming = `${presence.durationMs}ms cubic-bezier(.22,1,.36,1)`;
+    const webPanelStyle = {
+        width: '100%', opacity: presence.shown ? 1 : 0, transformOrigin: 'right center',
+        transform: presence.shown || motion !== 'full' ? 'none' : 'scaleX(.86)', transition: `opacity ${webTiming}, transform ${webTiming}`,
+    } as object;
+    const webComposeStyle = { opacity: open ? 0 : 1, transition: `opacity ${webTiming}` } as object;
 
     const close = React.useCallback(() => { setSearching(false); onQueryChange(''); }, [onQueryChange]);
     // The field mounts closed, so the cursor goes in once it is there.
@@ -315,7 +331,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
 
     return (
         <View style={styles.searchRow} onLayout={(event) => setRowWidth(event.nativeEvent.layout.width)}>
-            <Animated.View style={[{ flex: 1, minWidth: 0 }, composeStyle]} pointerEvents={open ? 'none' : 'auto'}>
+            <SearchLayer style={[{ flex: 1, minWidth: 0 }, web ? webComposeStyle : composeStyle]} pointerEvents={open ? 'none' : 'auto'}>
                 <NewSessionButton
                     onPress={() => { onNavigate?.(); router.navigate('/new'); }}
                     style={({ pressed }) => [
@@ -327,7 +343,7 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
                     <Ionicons name="create-outline" size={18} color={colors.onBrand} />
                     <Text style={[styles.composeLabel, { color: colors.onBrand }]}>{t('lmc.list.newSession')}</Text>
                 </NewSessionButton>
-            </Animated.View>
+            </SearchLayer>
             <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={open ? t('lmc.list.closeSearch') : t('lmc.list.search')}
@@ -340,11 +356,13 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
             </Pressable>
 
             {mounted && (
-                <Animated.View
+                <SearchLayer
+                    ref={panelRef}
+                    testID="session-search-panel"
                     pointerEvents={open ? 'auto' : 'none'}
-                    style={[styles.searchPanel, { backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 3), panelStyle]}
+                    style={[styles.searchPanel, { backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 3), web ? webPanelStyle : panelStyle]}
                 >
-                    <Animated.View style={[styles.searchPanelInner, contentStyle]}>
+                    <SearchLayer style={[styles.searchPanelInner, web ? null : contentStyle]}>
                         <Ionicons name="search-outline" size={18} color={colors.tertiary} />
                         <TextInput
                             ref={inputRef}
@@ -358,8 +376,8 @@ export const SessionSearchRow = React.memo(({ query, onQueryChange, onNavigate, 
                         <Pressable accessibilityRole="button" accessibilityLabel={t('lmc.list.closeSearch')} onPress={close} hitSlop={8} style={styles.searchClose}>
                             <Ionicons name="close" size={18} color={colors.tertiary} />
                         </Pressable>
-                    </Animated.View>
-                </Animated.View>
+                    </SearchLayer>
+                </SearchLayer>
             )}
         </View>
     );

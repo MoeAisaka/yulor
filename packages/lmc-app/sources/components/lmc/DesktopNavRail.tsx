@@ -19,7 +19,8 @@ import { AutomationCrewPopover, CREW_POPOVER_REPLACES_TOOLTIP } from './Automati
 import { openResourceCenter } from './resourceHub/resourceHubController';
 import { useAutomationAttention } from './automationHub';
 import { useBriefings } from './briefings/briefingsStore';
-import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './desktopShell';
+import { DESKTOP_LOGO_SIZE, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_INSET, DESKTOP_SIDEBAR_RADIUS, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './desktopShell';
+import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { lmcColors } from './lmcColors';
 import { NavCountBadge, NavDot } from './NavBadge';
 import { openNotificationInbox } from './NotificationInboxDialog';
@@ -72,8 +73,10 @@ const RailButton = React.memo(function RailButton({ testID, icon, label, tooltip
  * The collapsed desktop sidebar: the same destinations as the open one, as icons. It stays mounted
  * under the open sidebar so the two can cross-fade; hidden, it takes no clicks and no Tab stop.
  */
-export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topInset, bottomInset }: {
+export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, cardTop = DESKTOP_SIDEBAR_INSET, topInset, bottomInset }: {
     visible: boolean;
+    /** Where the card starts, level with the open sidebar's. */
+    cardTop?: number;
     topInset: number;
     bottomInset: number;
 }) {
@@ -111,7 +114,7 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
     }, [visible, account.canViewBriefings, account.resourceHub, measureMiddle]);
     const expand = React.useCallback(() => setCollapsed(false), [setCollapsed]);
     const pageCanvas = useDesktopShellCanvas();
-    const canvas = useMainShellSkin()?.tokens.sidebarBg ?? pageCanvas;
+    const canvas = useMainShellSkin()?.tokens.canvasBg ?? pageCanvas;
     useShellSkinVars(railRef, 'sidebar');
 
     const search = React.useCallback(() => {
@@ -138,13 +141,24 @@ export const DesktopNavRail = React.memo(function DesktopNavRail({ visible, topI
             style={[
                 {
                     position: 'absolute', left: 0, top: 0, bottom: 0, width: DESKTOP_NAV_RAIL_WIDTH, zIndex: 20,
-                    paddingTop: topInset, paddingBottom: bottomInset + 10, alignItems: 'center',
+                    paddingTop: topInset, paddingBottom: bottomInset + DESKTOP_SIDEBAR_INSET + 8, alignItems: 'center',
                 },
                 Platform.OS !== 'web' && !visible ? { display: 'none' } : null,
             ]}
         >
             {/* On the web the rail stands on the drawer (SidebarNavigator); native needs its own ground. Either is the page's, with no line beside it. */}
             {Platform.OS === 'web' ? null : <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: canvas }} />}
+            {/* The open sidebar's card at the rail's width: same corner, border, shadow and skin. */}
+            <View
+                pointerEvents="none"
+                testID="rail-surface"
+                {...data({ lmcSurface: 'panel', lmcRailFade: 'true' })}
+                style={[
+                    { position: 'absolute', top: cardTop, bottom: bottomInset + DESKTOP_SIDEBAR_INSET, left: DESKTOP_SIDEBAR_INSET, right: DESKTOP_SIDEBAR_INSET, borderRadius: DESKTOP_SIDEBAR_RADIUS, backgroundColor: theme.colors.surface },
+                    lmcSurfaceBorder(theme),
+                    lmcElevation(theme, 2),
+                ]}
+            />
             <View accessibilityRole="toolbar" style={{ gap: GAP, alignItems: 'center' }}>
                 {/* On the web the logo over this button is DesktopBrandLogo; native draws its own, only a picture. The button has the press, the name and the Tab stop. */}
                 <View {...data({ lmcRailToggle: 'true' })} style={{ width: BUTTON, height: BUTTON, alignItems: 'center', justifyContent: 'center' }}>

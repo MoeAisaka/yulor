@@ -1,3 +1,4 @@
+import { progressFillStyle } from '@/components/usage/leaderboard/progressMotion';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
@@ -553,7 +554,7 @@ export const LiveStepChecklistBar = React.memo(function LiveStepChecklistBar({
                             style={{
                                 height: 3.5,
                                 borderRadius: 2,
-                                width: `${Math.round(progressRatio * 100)}%`,
+                                ...progressFillStyle(progressRatio),
                                 backgroundColor: progressFillColor,
                             }}
                         />

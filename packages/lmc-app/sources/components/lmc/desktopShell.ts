@@ -7,6 +7,8 @@ import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
 import { useSettingMutable } from '@/sync/storage';
 import { useIsTablet } from '@/utils/responsive';
 import { isStandalonePath } from '@/utils/lmc/standalonePages';
+import { resolveWebTopSafeAreaInset } from '@/components/navigation/headerMetrics';
+import { isTauri } from '@/utils/isTauri';
 import { runSidebarTransition } from '@/utils/sidebarMotion';
 import { hasCustomBackground, resolveDesktopShellCanvas } from './shellCanvas';
 import { resolveDesktopSidebarWidth } from './sidebarMetrics';
@@ -19,6 +21,11 @@ export const DESKTOP_LOGO_SIZE = 26;
 /** The logo stands on this one spot, from the window's left edge and the top safe area, whether the sidebar is open or not. */
 export const DESKTOP_LOGO_LEFT = (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_LOGO_SIZE) / 2;
 export const DESKTOP_LOGO_TOP = 22;
+/** The open sidebar and the rail are the same floating card: one inset from the window, one corner, two widths. */
+export const DESKTOP_SIDEBAR_INSET = 8;
+export const DESKTOP_SIDEBAR_RADIUS = 20;
+/** How much lower both cards start in the Mac shell, whose window buttons lie over the page's top-left corner. */
+export const MAC_WINDOW_BUTTONS_DROP = 31;
 const NATIVE_SIDEBAR_WIDTH = 360;
 
 interface DesktopShellState {
@@ -46,6 +53,21 @@ export function resolveSidebarCollapsed(input: { standalone: boolean; standalone
 export function resolveDesktopLeftInset(input: { desktop: boolean; collapsed: boolean; sidebarWidth: number }): number {
     if (!input.desktop) return 0;
     return input.collapsed ? DESKTOP_NAV_RAIL_WIDTH : input.sidebarWidth;
+}
+
+export const isMacTauriShell = () => isTauri() && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+
+/** Zero everywhere but in the Mac shell. */
+export const macWindowButtonsDrop = () => (isMacTauriShell() ? MAC_WINDOW_BUTTONS_DROP : 0);
+
+/** The line the open sidebar, the rail and the logo over them are all measured from, so none of them moves when one gives way to the other. */
+export function desktopShellTop(safeAreaTop: number): number {
+    return (Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeAreaTop) : safeAreaTop) + macWindowButtonsDrop();
+}
+
+/** How wide the rail's card is beside the open one, for the card that narrows into it. */
+export function railCardScale(sidebarWidth: number): number {
+    return (DESKTOP_NAV_RAIL_WIDTH - DESKTOP_SIDEBAR_INSET * 2) / (sidebarWidth - DESKTOP_SIDEBAR_INSET * 2);
 }
 
 /** Takes everything inside out of the Tab order and away from screen readers; a faded-out panel needs more than opacity. */

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { useUnistyles } from 'react-native-unistyles';
+import { getDefaultFont } from '@/constants/Typography';
 import {
     computeHoverTooltipPosition,
     HOVER_TOOLTIP_OPEN_DELAY_MS,
@@ -265,6 +266,8 @@ export const HoverTooltipLayer = React.memo(function HoverTooltipLayer() {
                 maxWidth: 320,
                 padding: '6px 10px',
                 borderRadius: 8,
+                // The body has no font of its own, and the app's may not be loaded: never fall back to a serif.
+                fontFamily: `${getDefaultFont()}, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`,
                 fontSize: 12,
                 lineHeight: '18px',
                 fontWeight: 500,

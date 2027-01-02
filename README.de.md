@@ -114,7 +114,7 @@ Code, Repos und bestehende **Claude Code-, OpenAI Codex- und Antigravity**-Abos 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.249` · `Agent 1.2.386`** — Bei Versandfehlern bleiben Entwürfe und Anhänge erhalten. Beendete Worker erscheinen nicht mehr als aktiv. Gruppenbestätigungen in DingTalk blenden interne Notizen und E-Mail-Adressen aus.
+> **`v2.10.250` · `Agent 1.2.386`** — Die Desktop-Seitenleiste bildet jetzt eine Karte. Beim Einklappen wird der Chat nicht mehr ständig neu umbrochen. Lange Dateinamen werden gekürzt, damit die Schaltfläche zum Schließen sichtbar bleibt.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

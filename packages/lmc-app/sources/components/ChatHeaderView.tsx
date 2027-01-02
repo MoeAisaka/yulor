@@ -203,6 +203,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             // Option A: the title reads as the head of the
                             // transcript, not as chrome floating over it.
                             <Pressable
+                                dataSet={{ lmcPaneAnchor: 'start' }}
                                 style={({ pressed }) => [{ borderRadius: 8 }, styles.webTitleColumn, pressed && onTitlePress ? { opacity: 0.6 } : null]}
                                 onPress={onTitlePress}
                                 disabled={!onTitlePress}

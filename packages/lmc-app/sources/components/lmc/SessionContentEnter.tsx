@@ -14,13 +14,32 @@ export const SESSION_ENTER = { durationMs: 180, offsetPx: 8 } as const;
  * With reduced motion it is a plain fade.
  */
 export const SessionContentEnter = React.memo(function SessionContentEnter({ children }: { children: React.ReactNode }) {
+    return Platform.OS === 'web' ? <WebEnter>{children}</WebEnter> : <NativeEnter>{children}</NativeEnter>;
+});
+
+/** The browser plays the fade by itself (`[data-lmc-pane-enter]` in theme.css); no worklet stands behind it. */
+function WebEnter({ children }: { children: React.ReactNode }) {
     const reduceMotion = useReducedMotion();
     // The circular reveal already carries the pane in; fading underneath it
     // would only blur the edge of the circle.
     const [revealing] = React.useState(revealJustPlayed);
+    return (
+        <View
+            testID="session-content-enter"
+            {...(!reduceMotion && !revealing ? ({ dataSet: { lmcPaneEnter: 'true' } } as any) : {})}
+            style={{ flex: 1 }}
+        >
+            {children}
+        </View>
+    );
+}
+
+function NativeEnter({ children }: { children: React.ReactNode }) {
+    const reduceMotion = useReducedMotion();
+    const [revealing] = React.useState(revealJustPlayed);
     const progress = useSharedValue(revealing ? 1 : 0);
     React.useEffect(() => {
-        if (Platform.OS === 'web' || revealing) return;
+        if (revealing) return;
         progress.value = withTiming(1, { duration: SESSION_ENTER.durationMs, easing: Easing.out(Easing.cubic) });
         return () => cancelAnimation(progress);
     }, [progress, revealing]);
@@ -28,19 +47,8 @@ export const SessionContentEnter = React.memo(function SessionContentEnter({ chi
         opacity: progress.value,
         transform: [{ translateY: reduceMotion ? 0 : (1 - progress.value) * SESSION_ENTER.offsetPx }],
     }));
-    if (Platform.OS === 'web') {
-        return (
-            <View
-                testID="session-content-enter"
-                {...(!reduceMotion && !revealing ? ({ dataSet: { lmcPaneEnter: 'true' } } as any) : {})}
-                style={{ flex: 1 }}
-            >
-                {children}
-            </View>
-        );
-    }
     return <Animated.View testID="session-content-enter" style={[{ flex: 1 }, style]}>{children}</Animated.View>;
-});
+}
 
 /**
  * Stand-in rows while a session's messages load, instead of a spinner that

@@ -8,6 +8,7 @@ import { YulorLogoEasterEgg } from './YulorLogoEasterEgg';
  * swapped for another, so collapsing and expanding have nothing to line up and nothing to blink.
  * Open, it takes its own clicks; collapsed, they go through it to the rail's expand button, whose
  * hover turns it into the panel icon (see `sidebarMotion.web.ts`).
+ * `top` is one number for both states, in the Mac shell too: there both cards start below the window buttons.
  */
 export const DesktopBrandLogo = React.memo(function DesktopBrandLogo({ collapsed, top }: { collapsed: boolean; top: number }) {
     const ref = React.useRef<View>(null);

@@ -114,7 +114,7 @@ Mantén tu código, repositorios y suscripciones de **Claude Code, OpenAI Codex 
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.249` · `Agent 1.2.386`** — Si el envío falla, se conservan el borrador y los archivos adjuntos. Los agentes que ya terminaron dejan de aparecer como activos. Las confirmaciones de los grupos de DingTalk ocultan notas internas y direcciones de correo.
+> **`v2.10.250` · `Agent 1.2.386`** — La barra lateral de escritorio se reúne en una sola tarjeta. Al contraerla, el chat deja de reajustarse en cada fotograma. Los nombres largos se acortan para que el botón de cerrar siga visible.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

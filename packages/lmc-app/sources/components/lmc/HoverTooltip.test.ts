@@ -212,6 +212,8 @@ describe('HoverTooltipLayer & InteractionPressable integration', () => {
             vi.advanceTimersByTime(HOVER_TOOLTIP_OPEN_DELAY_MS);
         });
         const tip1 = document.body.querySelector('[data-testid="yulor-hover-tooltip"]') as HTMLElement;
+        // It hangs on the body, which has no font of its own.
+        expect(tip1.style.fontFamily).toMatch(/, sans-serif$/);
         expect(tip1).toBeTruthy();
         expect(tip1.textContent).toBe('搜索消息');
 

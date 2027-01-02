@@ -29,7 +29,7 @@ import { leaderboardV3Palette } from '@/utils/lmc/leaderboardV3Tokens';
 import { leaderboardTierName } from './ChaseBar';
 import { TierCrest } from './TierCrest';
 import { formatBoardDelta, LEADERBOARD_AXIS_ICONS, leaderboardBoardColor, leaderboardBoardGuide, leaderboardBoardLabel } from './leaderboardTheme';
-import { PROGRESS_FILL } from './progressMotion';
+import { PROGRESS_FILL, progressFillStyle } from './progressMotion';
 
 const pad2 = (value: number) => String(value).padStart(2, '0');
 
@@ -379,7 +379,7 @@ export const SelfAnchorBar = React.memo(function SelfAnchorBar({ me, ranked, boa
                     accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.ratio * 100) }}
                     style={[styles.anchorTrack, { backgroundColor: colors.subtle }]}
                 >
-                    <View {...PROGRESS_FILL} style={{ width: `${progress.ratio * 100}%`, backgroundColor: palette.champagne, borderRadius: 2 }} />
+                    <View {...PROGRESS_FILL} style={{ ...progressFillStyle(progress.ratio), height: '100%', backgroundColor: palette.champagne, borderRadius: 2 }} />
                 </View>
             </View>
             <Pressable

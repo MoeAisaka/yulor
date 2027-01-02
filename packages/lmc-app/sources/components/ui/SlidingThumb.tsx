@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { currentMotion } from '@/hooks/usePaneMotion';
+import { motionDuration } from '@/sync/personalization';
+import { watchMotionOff } from '@/utils/lmc/sessionListMotion';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 
 type Box = { x: number; width: number };
@@ -69,9 +72,21 @@ export function useSlidingThumb(activeKey: string | null, layoutKey: string): Sl
     return { box, armed: !placed || armed, segmentProps };
 }
 
+const THUMB_MS = 200;
+const THUMB_EASE = 'cubic-bezier(.16, 1, .3, 1)';
+
+/** Where a moving thumb is right now. */
+function currentX(node: HTMLElement, fallback: number): number {
+    const values = /^matrix(3d)?\((.+)\)$/.exec(getComputedStyle(node).transform);
+    const x = values ? Number(values[2].split(',')[values[1] ? 12 : 4]) : NaN;
+    return Number.isFinite(x) ? x : fallback;
+}
+
 /**
- * The moving part: transform and width only, driven by `[data-yulor-segment-thumb]`
- * in interaction.css. Render it before the segments so their labels stay on top.
+ * The moving part. On the web one script animation of its transform carries every move, so there is never a
+ * second one underneath to fall back to. A new choice takes over from wherever the thumb is at that moment.
+ * The width is the next segment's from the start and is not animated: stretching would bend the round ends.
+ * Render it before the segments so their labels stay on top.
  * `inset` trims both ends, e.g. for an underline that follows the label.
  */
 export function SlidingThumb({ state, style, inset = 0, testID }: {
@@ -81,18 +96,57 @@ export function SlidingThumb({ state, style, inset = 0, testID }: {
     testID?: string;
 }) {
     const { box, armed } = state;
-    if (!box) return null;
     const web = Platform.OS === 'web';
-    const x = box.x + inset;
+    const nodeRef = React.useRef<View>(null);
+    const lastRef = React.useRef<Box | null>(null);
+    const movingRef = React.useRef<Animation | null>(null);
+    const unwatchRef = React.useRef<(() => void) | null>(null);
+    const halt = React.useCallback(() => {
+        unwatchRef.current?.();
+        unwatchRef.current = null;
+        movingRef.current?.cancel();
+        movingRef.current = null;
+    }, []);
+    const placed = box !== null;
+    const x = box ? box.x + inset : 0;
+    const width = box ? Math.max(0, box.width - inset * 2) : 0;
+    React.useLayoutEffect(() => {
+        if (!web) return;
+        const node = nodeRef.current as unknown as HTMLElement | null;
+        const last = lastRef.current;
+        const moving = movingRef.current;
+        lastRef.current = placed ? { x, width } : null;
+        // Read before the old animation goes: with it goes the place it had reached.
+        const at = last && moving?.playState === 'running' && node ? currentX(node, last.x) : last?.x;
+        halt();
+        const duration = motionDuration(currentMotion(), THUMB_MS);
+        if (!placed || !armed || !last || at === undefined || duration <= 0 || typeof node?.animate !== 'function') return;
+        // Growing towards the left it keeps its right end, so it never reaches past the strip on that side.
+        const from = x < at && width > last.width ? Math.max(x, at + last.width - width) : at;
+        if (Math.abs(from - x) < 0.5) return;
+        const next = node.animate(
+            [{ transform: `translate3d(${from}px, 0, 0)` }, { transform: `translate3d(${x}px, 0, 0)` }],
+            { duration, easing: THUMB_EASE },
+        );
+        movingRef.current = next;
+        next.onfinish = () => { if (movingRef.current === next) halt(); };
+        // Motion can be switched off while it is under way, with no new place to render.
+        unwatchRef.current = watchMotionOff(halt);
+    }, [armed, halt, placed, web, width, x]);
+    React.useEffect(() => halt, [halt]);
+    if (!box) return null;
     return (
         <View
+            ref={nodeRef}
             testID={testID}
             pointerEvents="none"
             {...(web ? ({ dataSet: { yulorSegmentThumb: 'true', armed: armed ? 'true' : 'false' } } as object) : {})}
             style={[
-                { position: 'absolute', left: 0, width: Math.max(0, box.width - inset * 2) },
+                { position: 'absolute', left: 0, width },
                 style,
                 { transform: web ? (`translate3d(${x}px, 0, 0)` as unknown as ViewStyle['transform']) : [{ translateX: x }] },
+                // The stylesheet's transition is for thumbs without a script; here it would run under the animation.
+                web ? ({ transition: 'none' } as object) : null,
             ]}
         />
     );

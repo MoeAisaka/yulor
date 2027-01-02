@@ -38,6 +38,10 @@ const DURATION = 3600;
 // A toast that offers something to undo stays up longer — the reader has to
 // read the action, not just the outcome.
 const ACTION_DURATION = 4000;
+const LEAVE_MS = 200;
+const WEB = Platform.OS === 'web';
+/** On the web `[data-lmc-toast]` in interaction.css carries the motion; native runs it in a worklet. */
+const Pill = (WEB ? View : Animated.View) as typeof Animated.View;
 
 const useToastStore = create<{ current: ToastMessage | null; show: (message: ToastMessage) => void; clear: (id: number) => void }>((set, get) => ({
     current: null,
@@ -94,30 +98,42 @@ export const ToastLayer = React.memo(() => {
     const current = useToastStore((state) => state.current);
     const clear = useToastStore((state) => state.clear);
     const [shown, setShown] = React.useState<ToastMessage | null>(null);
+    const [leaving, setLeaving] = React.useState(false);
     const progress = useSharedValue(0);
     const rise = currentMotion() === 'full' ? 10 : 0;
 
+    const leave = React.useCallback(() => {
+        if (WEB) { setLeaving(true); return; }
+        progress.value = withTiming(0, { duration: motionDuration(currentMotion(), LEAVE_MS), easing: Easing.in(Easing.cubic) }, (done) => {
+            if (done) runOnJS(setShown)(null);
+        });
+    }, [progress]);
+    React.useEffect(() => {
+        if (!leaving) return;
+        const timer = setTimeout(() => { setLeaving(false); setShown(null); }, motionDuration(currentMotion(), LEAVE_MS));
+        return () => clearTimeout(timer);
+    }, [leaving]);
+
     React.useEffect(() => {
         if (!current) return;
+        setLeaving(false);
         setShown(current);
-        progress.value = 0;
-        progress.value = withTiming(1, { duration: motionDuration(currentMotion(), 180), easing: Easing.out(Easing.cubic) });
+        if (!WEB) {
+            progress.value = 0;
+            progress.value = withTiming(1, { duration: motionDuration(currentMotion(), 180), easing: Easing.out(Easing.cubic) });
+        }
         const timer = setTimeout(() => {
-            progress.value = withTiming(0, { duration: motionDuration(currentMotion(), 200), easing: Easing.in(Easing.cubic) }, (done) => {
-                if (done) runOnJS(setShown)(null);
-            });
+            leave();
             clear(current.id);
         }, current.action ? ACTION_DURATION : DURATION);
         return () => clearTimeout(timer);
-    }, [clear, current, progress]);
+    }, [clear, current, leave, progress]);
 
     const dismiss = React.useCallback(() => {
         if (!shown) return;
         clear(shown.id);
-        progress.value = withTiming(0, { duration: motionDuration(currentMotion(), 200), easing: Easing.in(Easing.cubic) }, (done) => {
-            if (done) runOnJS(setShown)(null);
-        });
-    }, [clear, progress, shown]);
+        leave();
+    }, [clear, leave, shown]);
 
     const style = useAnimatedStyle(() => ({
         opacity: progress.value,
@@ -130,11 +146,15 @@ export const ToastLayer = React.memo(() => {
             style={[styles.layer, Platform.OS === 'web' ? ({ pointerEvents: 'none' } as any) : null]}
             pointerEvents="box-none"
         >
-            <Animated.View
+            <Pill
+                // A new message enters anew, even over one that is still up.
+                key={WEB ? shown.id : 'pill'}
+                testID="toast"
+                {...(WEB ? ({ dataSet: { lmcToast: leaving ? 'out' : 'in' } } as object) : {})}
                 style={[
                     styles.pill,
                     lmcElevation(theme, 4),
-                    style,
+                    WEB ? null : style,
                     Platform.OS === 'web' ? ({ pointerEvents: 'auto' } as any) : null,
                 ]}
                 pointerEvents="auto"
@@ -155,7 +175,7 @@ export const ToastLayer = React.memo(() => {
                         <Text style={styles.action}>{shown.action.label}</Text>
                     </Pressable>
                 )}
-            </Animated.View>
+            </Pill>
         </View>
     );
     if (Platform.OS === 'web' && typeof document !== 'undefined') {

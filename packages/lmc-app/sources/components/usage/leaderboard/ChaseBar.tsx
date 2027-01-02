@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
-import { PROGRESS_FILL } from './progressMotion';
+import { PROGRESS_FILL, progressFillStyle } from './progressMotion';
 import { lmcColors, withAlpha } from '@/components/lmc/lmcColors';
 import { t } from '@/text';
 import {
@@ -157,7 +157,7 @@ export const ChaseBar = React.memo(function ChaseBar({ data, me, myAxes, board, 
                         accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.ratio * 100) }}
                         style={[styles.progressTrack, { backgroundColor: colors.subtle }]}
                     >
-                        <View {...PROGRESS_FILL} style={{ width: `${progress.ratio * 100}%`, backgroundColor: leaderboardTierColor(theme, me.tier.level), borderRadius: 2 }} />
+                        <View {...PROGRESS_FILL} style={{ ...progressFillStyle(progress.ratio), height: '100%', backgroundColor: leaderboardTierColor(theme, me.tier.level), borderRadius: 2 }} />
                     </View>
                     <Text style={[styles.hint, { color: theme.colors.textSecondary }]}>
                         {progress.pointsToNext === null || !nextTier

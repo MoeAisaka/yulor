@@ -66,11 +66,16 @@ export const ChatSearchBar = React.memo(function ChatSearchBar(props: {
         <View
             testID="in-chat-search-bar"
             {...(Platform.OS === 'web'
-                ? popoverMotionDataSet(
-                    presence.phase,
-                    anchorBottom ? 'bottom-center' : 'top-right',
-                    anchorBottom ? 'up' : 'down',
-                )
+                ? {
+                    dataSet: {
+                        ...popoverMotionDataSet(
+                            presence.phase,
+                            anchorBottom ? 'bottom-center' : 'top-right',
+                            anchorBottom ? 'up' : 'down',
+                        ).dataSet,
+                        lmcPanePinned: 'true',
+                    },
+                } as object
                 : {})}
             style={{
                 position: Platform.OS === 'web' && anchorBottom && keyboardInset > 40 ? ('fixed' as any) : 'absolute',

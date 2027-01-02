@@ -1,6 +1,11 @@
 {
-  "latestTitle": "Yulor 2.10.249 — Message confirmation and DingTalk receipts",
+  "latestTitle": "Yulor 2.10.250 — One-piece sidebar and smoother motion",
   "entries": [
+    {
+      "title": "Yulor 2.10.250 — One-piece sidebar and smoother motion",
+      "summary": "2027-01-02 · The desktop sidebar is now a single rounded card, and collapsing it no longer reflows the chat on every frame.",
+      "markdown": "- **Sidebar** The brand row, search, session list and account now share one floating card with thin dividers, which leaves more room for the list. Collapsed, it becomes a narrow card in the same style. The logo stays in place and shows the expand icon on hover.\n- **Motion** On the web, collapsing the sidebar lays the page out once and animates only position and opacity. The mobile session drawer, toasts, model panel, segmented controls and progress bars now work the same way, so they stay steady while a reply streams in.\n- **File tabs** Long file names are shortened inside the tab and the close button always stays within it. Hover to see the full name.\n- **Version** Web only. Agent remains at 1.2.386."
+    },
     {
       "title": "Yulor 2.10.249 — Message confirmation and DingTalk receipts",
       "summary": "2027-01-02 · Failed sends keep drafts and open questions. DingTalk checks the target session before switching.",

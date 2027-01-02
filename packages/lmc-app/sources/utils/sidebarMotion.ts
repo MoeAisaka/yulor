@@ -37,3 +37,6 @@ export function runSidebarTransition(update: () => void) {
     }
     start.call(document, update);
 }
+
+/** Only the web page glides; see `sidebarMotion.web.ts`. */
+export function playSidebarShift() {}

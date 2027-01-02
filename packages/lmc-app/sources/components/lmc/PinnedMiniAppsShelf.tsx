@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { InteractionPressable as Pressable } from '@/components/InteractionPressable';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -10,12 +10,12 @@ import { getCurrentLanguage } from '@/text';
 import { getV280CopyA } from '@/utils/lmc/v280CopyA';
 import { lmcColors } from './lmcColors';
 import { useWorkspaceBus } from './workspaceBusStore';
-import { lmcElevation, lmcSurfaceBorder } from './elevation';
+import { useShellTheme } from './shellSkinContext';
 import { SmoothChevron, SmoothCollapsible } from './SmoothCollapsible';
 
-/** Compact collapsible list of saved mini-apps; hidden while the list is empty. */
+/** A zone of the sidebar's card, so its inks are the card's: saved mini-apps in a compact collapsible list; hidden while the list is empty. */
 export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
-    const { theme } = useUnistyles();
+    const theme = useShellTheme('sidebar');
     const [apps, setApps] = useSettingMutable('pinnedMiniApps');
     const [open, setOpen] = React.useState(true);
     const copy = getV280CopyA(getCurrentLanguage()).miniApps;
@@ -29,8 +29,7 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
 
     return (
         <View
-            {...(Platform.OS === 'web' ? { dataSet: { lmcSurface: 'panel' } } : {})}
-            style={[styles.card, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
+            style={[styles.zone, { borderTopColor: theme.colors.divider }]}
             testID="pinned-mini-apps-shelf"
         >
             <Pressable dataSet={{ yulorHover: 'inset' }}
@@ -41,8 +40,8 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
                 style={styles.header}
             >
                 <Ionicons name="apps-outline" size={14} color={theme.colors.textSecondary} />
-                <Text style={styles.headerText}>{copy.shelfTitle}</Text>
-                <Text style={styles.count}>{apps.length}</Text>
+                <Text style={[styles.headerText, { color: theme.colors.textSecondary }]}>{copy.shelfTitle}</Text>
+                <Text style={[styles.count, { color: theme.colors.textSecondary }]}>{apps.length}</Text>
                 <SmoothChevron expanded={open} mode="down-up" size={14} color={theme.colors.textSecondary} />
             </Pressable>
             <SmoothCollapsible expanded={open} unmountWhenCollapsed>{apps.map(app => (
@@ -55,7 +54,7 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
                         testID="pinned-mini-app-open"
                     >
                         <View style={[styles.dot, { backgroundColor: lmcColors(theme).brand }]} />
-                        <Text numberOfLines={1} style={styles.title}>{app.title}</Text>
+                        <Text numberOfLines={1} style={[styles.title, { color: theme.colors.text }]}>{app.title}</Text>
                     </Pressable>
                     <Pressable
                         accessibilityRole="button"
@@ -73,14 +72,14 @@ export const PinnedMiniAppsShelf = React.memo(function PinnedMiniAppsShelf() {
     );
 });
 
-const styles = StyleSheet.create((theme) => ({
-    card: { borderRadius: 12, backgroundColor: theme.colors.surface, paddingVertical: 4, overflow: 'hidden' },
+const styles = StyleSheet.create(() => ({
+    zone: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 4, overflow: 'hidden' },
     header: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32, paddingHorizontal: 12 },
-    headerText: { flex: 1, fontSize: 12.5, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default('semiBold') },
-    count: { fontSize: 12, lineHeight: 18, color: theme.colors.textSecondary, ...Typography.default() },
+    headerText: { flex: 1, fontSize: 12.5, lineHeight: 18, ...Typography.default('semiBold') },
+    count: { fontSize: 12, lineHeight: 18, ...Typography.default() },
     row: { flexDirection: 'row', alignItems: 'center', minHeight: 32, paddingLeft: 12, paddingRight: 6 },
     openArea: { borderRadius: 6, flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
     dot: { width: 6, height: 6, borderRadius: 3 },
-    title: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: theme.colors.text, ...Typography.default() },
+    title: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, ...Typography.default() },
     remove: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 6 },
 }));

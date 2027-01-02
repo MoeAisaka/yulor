@@ -149,6 +149,8 @@ function SmoothPopoverHeight(props: { children: React.ReactNode; contentKey: str
                 style={{
                     height: height !== undefined ? `${height}px` : undefined,
                     overflow: 'hidden',
+                    // The card is the only thing that has to follow its height.
+                    contain: 'layout style',
                     transition: armed && duration > 0 ? `height ${duration}ms ${SLIDE_EASING_CSS}` : 'none',
                     willChange: armed && duration > 0 ? 'height' : undefined,
                 }}
@@ -161,11 +163,20 @@ function SmoothPopoverHeight(props: { children: React.ReactNode; contentKey: str
     );
 }
 
-function useDrillIn(from: number, trigger: unknown, skipInitial = false) {
+/** On the web `[data-yulor-drill]` in interaction.css slides the page in; native runs it in a worklet. */
+const MotionView = (Platform.OS === 'web' ? View : Animated.View) as typeof Animated.View;
+
+/** Props for a page that slides in from `from` px when it appears, or each time `trigger` changes. */
+function useDrillIn(from: number, trigger: unknown, skipInitial = false): { style?: object; dataSet?: Record<string, string> } {
+    const web = Platform.OS === 'web';
     const motion = usePersonalizationMotion();
     const progress = useSharedValue(1);
     const initialRef = React.useRef(true);
+    // Two names for one animation, because the browser only starts an animation whose name has changed.
+    const [run, setRun] = React.useState({ trigger, count: skipInitial ? 0 : 1 });
+    if (web && run.trigger !== trigger) setRun({ trigger, count: run.count + 1 });
     React.useEffect(() => {
+        if (web) return;
         if (skipInitial && initialRef.current) {
             initialRef.current = false;
             return;
@@ -178,11 +189,13 @@ function useDrillIn(from: number, trigger: unknown, skipInitial = false) {
         }
         progress.value = 0;
         progress.value = withTiming(1, { duration, easing: Easing.out(Easing.cubic) });
-    }, [motion, progress, skipInitial, trigger]);
-    return useAnimatedStyle(() => ({
+    }, [motion, progress, skipInitial, trigger, web]);
+    const style = useAnimatedStyle(() => ({
         opacity: progress.value,
         transform: [{ translateX: from * (1 - progress.value) }],
     }));
+    if (!web) return { style };
+    return run.count > 0 ? { dataSet: { yulorDrill: run.count % 2 ? 'a' : 'b' }, style: { '--yulor-drill-from': `${from}px` } } : {};
 }
 
 /**
@@ -230,7 +243,7 @@ export function ComposerModelPanel(props: ComposerModelPanelProps) {
     const { theme } = useUnistyles();
     const currentAccount = useCurrentLmcAccount();
     const [showingModels, setShowingModels] = React.useState(false);
-    const panelStyle = useDrillIn(-14, showingModels, true);
+    const panelMotion = useDrillIn(-14, showingModels, true);
 
     const groups = React.useMemo(() => (
         props.onEngineSwitch ? engineModelGroups(props.flavor, props.metadata, t, props.modelMode?.key, props.allowedEngines, currentAccount.effectivePolicy, { accountRole: currentAccount.role, sessionRole: 'interactive' }) : null
@@ -278,7 +291,7 @@ export function ComposerModelPanel(props: ComposerModelPanelProps) {
                     onBack={() => setShowingModels(false)}
                 />
             ) : (
-                <Animated.View style={panelStyle}>
+                <MotionView {...panelMotion}>
                     {props.engineTabs && props.engineTabs.length > 1 && (
                         <>
                             <SlidingCreationEngineBar tabs={props.engineTabs} />
@@ -368,7 +381,7 @@ export function ComposerModelPanel(props: ComposerModelPanelProps) {
                     ))}
                 </>
             ) : null}
-                </Animated.View>
+                </MotionView>
             )}
         </SmoothPopoverHeight>
     );
@@ -510,12 +523,16 @@ function FastModeSwitchRow(props: {
     onToggle: () => void;
 }) {
     const { theme } = useUnistyles();
+    const web = Platform.OS === 'web';
     const thumbX = useSharedValue(props.active ? 20 : 0);
     const iconPulse = useSharedValue(1);
 
+    const motion = usePersonalizationMotion();
+    const [taps, setTaps] = React.useState(0);
+
     React.useEffect(() => {
-        thumbX.value = withSpring(props.active ? 20 : 0, FAST_SPRING);
-    }, [props.active, thumbX]);
+        if (!web) thumbX.value = withSpring(props.active ? 20 : 0, FAST_SPRING);
+    }, [props.active, thumbX, web]);
 
     const thumbStyle = useAnimatedStyle(() => ({
         transform: [{ translateX: thumbX.value }],
@@ -557,8 +574,11 @@ function FastModeSwitchRow(props: {
             disabled={!props.supported}
             onPress={() => {
                 if (!props.supported) return;
-                iconPulse.value = 1.14;
-                iconPulse.value = withSpring(1, FAST_SPRING);
+                if (web) setTaps((count) => count + 1);
+                else {
+                    iconPulse.value = 1.14;
+                    iconPulse.value = withSpring(1, FAST_SPRING);
+                }
                 props.onToggle();
             }}
             {...webAriaProps}
@@ -575,13 +595,16 @@ function FastModeSwitchRow(props: {
                 !props.supported && styles.fastRowDisabled,
             ]}
         >
-            <Animated.View style={[styles.fastMedallion, { backgroundColor: medallionBg }, medallionAnimStyle]}>
+            <MotionView
+                {...(web && taps > 0 ? ({ dataSet: { yulorTactilePop: taps % 2 ? 'a' : 'b' } } as object) : {})}
+                style={[styles.fastMedallion, { backgroundColor: medallionBg }, web ? null : medallionAnimStyle]}
+            >
                 <Ionicons
                     name={props.active ? 'flash' : 'flash-outline'}
                     size={15}
                     color={props.active ? amberColor : theme.colors.textSecondary}
                 />
-            </Animated.View>
+            </MotionView>
             <View style={styles.fastTextCol}>
                 <View style={styles.fastTitleLine}>
                     <Text style={styles.fastTitle} numberOfLines={1}>
@@ -609,11 +632,12 @@ function FastModeSwitchRow(props: {
                     props.active && styles.fastSwitchTrackActive,
                 ]}
             >
-                <Animated.View
+                <MotionView
+                    testID="fast-mode-thumb"
                     style={[
                         styles.fastSwitchThumb,
                         { backgroundColor: '#FFFFFF' },
-                        thumbStyle,
+                        web ? ({ transform: `translate3d(${props.active ? 20 : 0}px, 0, 0)`, transition: `transform ${motionDuration(motion, TAB_SLIDE_DURATION_MS)}ms ${SLIDE_EASING_CSS}` } as object) : thumbStyle,
                     ]}
                 >
                     <Ionicons
@@ -621,7 +645,7 @@ function FastModeSwitchRow(props: {
                         size={11}
                         color={props.active ? '#D97706' : '#94A3B8'}
                     />
-                </Animated.View>
+                </MotionView>
             </View>
         </Pressable>
     );
@@ -830,9 +854,9 @@ function SlidingModelEngineTabs(props: {
                         height: `${webThumb.height}px`,
                         transform: `translate3d(${webThumb.x}px, ${webThumb.y}px, 0)`,
                         transition: webThumb.animate && duration > 0
-                            ? `transform ${duration}ms ${SLIDE_EASING_CSS}, width ${duration}ms ${SLIDE_EASING_CSS}, height ${duration}ms ${SLIDE_EASING_CSS}`
+                            ? `transform ${duration}ms ${SLIDE_EASING_CSS}`
                             : 'none',
-                        willChange: webThumb.animate && duration > 0 ? 'transform, width, height' : undefined,
+                        willChange: webThumb.animate && duration > 0 ? 'transform' : undefined,
                     }}
                 />
             )}
@@ -906,7 +930,7 @@ function ModelList(props: {
     onBack: () => void;
 }) {
     const { theme } = useUnistyles();
-    const listStyle = useDrillIn(14, true);
+    const listMotion = useDrillIn(14, true);
     const notifyOuterHeight = React.useContext(SmoothHeightMeasureContext);
     const tabsId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '');
     const [browsedEngine, setBrowsedEngine] = React.useState<SwitchableEngine | undefined>(() => props.groups?.find(group => group.current)?.engine);
@@ -945,7 +969,7 @@ function ModelList(props: {
     const hasMultipleGroups = Boolean(props.groups && props.groups.length > 1 && visibleGroup);
 
     return (
-        <Animated.View style={listStyle}>
+        <MotionView {...listMotion}>
             <Pressable
                 accessibilityRole="button"
                 onPress={props.onBack}
@@ -999,7 +1023,7 @@ function ModelList(props: {
                     isCurrentEngine: true,
                 })
             )}
-        </Animated.View>
+        </MotionView>
     );
 }
 

@@ -1,5 +1,5 @@
 import { useLayoutWindowDimensions } from '@/hooks/useLayoutWindowDimensions';
-import { installSidebarMotion } from '@/utils/sidebarMotion';
+import { installSidebarMotion, playSidebarShift } from '@/utils/sidebarMotion';
 import { useAuth } from '@/auth/AuthContext';
 import * as React from 'react';
 import { Drawer } from 'expo-router/drawer';
@@ -21,7 +21,7 @@ import { useBrowserNavigationStore } from '@/navigation/browserNavigationStore';
 import { FloatingSessionDrawer } from './lmc/FloatingSessionDrawer';
 import { DesktopNavRail, RAIL_LOGO_OFFSET } from './lmc/DesktopNavRail';
 import { DesktopBrandLogo } from './lmc/DesktopBrandLogo';
-import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './lmc/desktopShell';
+import { DESKTOP_LOGO_TOP, DESKTOP_NAV_RAIL_WIDTH, DESKTOP_SIDEBAR_INSET, desktopShellTop, isMacTauriShell, railCardScale, useDesktopShell, useDesktopShellCanvas, useInert, useSidebarCollapse } from './lmc/desktopShell';
 import { AccountMenuLayer } from './lmc/AccountMenu';
 import { ToastLayer } from './lmc/Toast';
 import { HoverTooltipLayer } from './lmc/HoverTooltip';
@@ -35,17 +35,10 @@ import { isStandaloneFilePreviewParams } from '@/utils/lmc/sessionFileUrl';
 
 const TAURI_HEADER_CONTROL_LEFT = Math.ceil(92 / DEFAULT_APP_ZOOM);
 
-/** The Mac shell draws its window buttons over the page's top-left corner. */
-const isMacTauriShell = () => isTauri() && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
-
-const MOTION = 'var(--lmc-motion-duration, 220ms)';
-const MOTION_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
-
 /**
- * The drawer slides, its content does not: `left` gives back exactly what the drawer's margin takes, on
- * the same clock and both in layout, so the sidebar stands still while the drawer's edge passes over it
- * and nothing is dragged behind the logo. It is gone before the rail's icons come (`sidebarMotion.web.ts`),
- * then hidden, so Tab goes to the rail and not through an invisible list.
+ * The open sidebar. It lies over the page at its full width and never changes size: collapsing fades
+ * what is on the card and narrows the card's face into the rail's (`sidebarMotion.web.ts`), then hides
+ * it all, so Tab goes to the rail and not through an invisible list.
  */
 const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     const { collapsed } = useSidebarCollapse();
@@ -55,15 +48,7 @@ const DesktopSidebarSlot = React.memo(({ width }: { width: number }) => {
     return (
         <View
             ref={ref}
-            style={[{ flex: 1, width }, Platform.OS === 'web' ? ({
-                left: collapsed ? width - DESKTOP_NAV_RAIL_WIDTH : 0,
-                opacity: collapsed ? 0 : 1,
-                visibility: collapsed ? 'hidden' : 'visible',
-                transitionProperty: 'left, opacity, visibility',
-                transitionDuration: `${MOTION}, calc(${MOTION} * ${collapsed ? 0.45 : 0.75}), 0ms`,
-                transitionDelay: `0ms, calc(${MOTION} * ${collapsed ? 0 : 0.2}), ${collapsed ? MOTION : '0ms'}`,
-                transitionTimingFunction: `${MOTION_EASE}, ease, linear`,
-            } as object) : null]}
+            style={[{ flex: 1, width }, Platform.OS === 'web' ? ({ '--lmc-rail-card-scale': railCardScale(width).toFixed(4) } as object) : null]}
             aria-hidden={collapsed}
             pointerEvents={collapsed ? 'none' : 'auto'}
             {...(Platform.OS === 'web'
@@ -93,7 +78,7 @@ const SidebarShell = React.memo(() => {
     const { collapsed, standalone } = useSidebarCollapse();
     const inLounge = isBriefingsPath(pathname);
     const pageCanvas = useDesktopShellCanvas();
-    const canvas = useMainShellSkin()?.tokens.sidebarBg ?? pageCanvas;
+    const canvas = useMainShellSkin()?.tokens.canvasBg ?? pageCanvas;
     const currentAccount = useCurrentLmcAccount();
     // An account awaiting admin approval sees only the waiting screen: no sidebar, drawer or account menu.
     const pendingApproval = auth.isAuthenticated && currentAccount.loaded && currentAccount.approvalPending;
@@ -102,6 +87,8 @@ const SidebarShell = React.memo(() => {
     const showSidebar = isDesktopLayout && !collapsed;
     // Standalone pages open on the rail every time, so what was opened there ends with the visit.
     React.useEffect(() => { if (!standalone) useDesktopShell.getState().setStandaloneExpanded(false); }, [standalone]);
+    // The page has its final layout by now; what stood in it glides over from where it was.
+    React.useLayoutEffect(() => { playSidebarShift(); }, [showSidebar]);
     const { width: windowWidth } = useLayoutWindowDimensions();
     const safeArea = useSafeAreaInsets();
 
@@ -128,36 +115,21 @@ const SidebarShell = React.memo(() => {
             };
         }
 
-        // Desktop Web keeps the drawer at its full width and slides it off-screen
-        // (all but the rail's width) via negative marginLeft inside the same flex row as the main pane, so
-        // the sidebar edge and chat content move in 1:1 lockstep with zero squishing
-        // and zero View Transitions cross-fade lag.
-        const webLockstepDrawerStyle = Platform.OS === 'web'
-            ? {
-                width: fullDrawerWidth,
-                flexShrink: 0,
-                marginLeft: showSidebar ? 0 : DESKTOP_NAV_RAIL_WIDTH - fullDrawerWidth,
-                pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none',
-                // The ground dissolves from one room's to the next one's.
-                transitionProperty: 'margin-left, background-color',
-                transitionDuration: MOTION,
-                transitionTimingFunction: `${MOTION_EASE}, ease`,
-                willChange: 'margin-left',
-            }
-            : {
-                width: drawerWidth,
-            };
+        // On the web the drawer only holds the sidebar's place in the row. It takes its new width in one
+        // step, so the page is laid out once; what is seen moving are layers (`sidebarMotion.web.ts`).
+        // The card keeps its full width inside and may reach past the drawer while it narrows.
+        const platformDrawerStyle = Platform.OS === 'web'
+            ? { width: drawerWidth, flexShrink: 0, overflow: 'visible', backgroundColor: 'transparent', pointerEvents: (showSidebar ? 'auto' : 'none') as 'auto' | 'none' }
+            : { width: drawerWidth, overflow: 'hidden', backgroundColor: canvas };
 
         return {
             lazy: false,
             headerShown: false,
             drawerType: 'permanent' as const,
             drawerStyle: {
-                // The page's own ground, and no line: sidebar, rail and page are one surface. The zero overrides the drawer's default border.
-                backgroundColor: canvas,
+                // No line: the card floats on the page's own ground. The zero overrides the drawer's default border.
                 borderRightWidth: 0,
-                overflow: 'hidden' as const,
-                ...webLockstepDrawerStyle,
+                ...platformDrawerStyle,
             } as any,
             swipeEnabled: false,
             drawerActiveTintColor: 'transparent',
@@ -165,10 +137,9 @@ const SidebarShell = React.memo(() => {
             drawerItemStyle: { display: 'none' as const },
             drawerLabelStyle: { display: 'none' as const },
         };
-    }, [isDesktopLayout, fullDrawerWidth, drawerWidth, showSidebar, canvas]);
+    }, [isDesktopLayout, drawerWidth, showSidebar, canvas]);
 
-    const webTopInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
-    const railTopInset = webTopInset + (isMacTauriShell() ? DESKTOP_HEADER_HEIGHT : DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET);
+    const shellTop = desktopShellTop(safeArea.top);
 
     const drawerContent = React.useCallback(
         () => <DesktopSidebarSlot width={fullDrawerWidth} />,
@@ -180,16 +151,25 @@ const SidebarShell = React.memo(() => {
             style={{ flex: 1, overflow: Platform.OS === 'web' ? 'hidden' : undefined }}
             {...(Platform.OS === 'web' ? ({ dataSet: { lmcSidebarShell: 'true' } } as any) : {})}
         >
+            {/* The page's own ground under the sidebar and the rail. The page paints over the part it takes back. */}
+            {isDesktopLayout && Platform.OS === 'web' && (
+                <View
+                    pointerEvents="none"
+                    {...({ dataSet: { lmcSidebarGround: 'true' } } as object)}
+                    style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: drawerWidth, backgroundColor: canvas }}
+                />
+            )}
             {/* First in the page, so Tab starts on it as it would on the open sidebar. */}
             {isDesktopLayout && (
                 <DesktopNavRail
                     visible={!showSidebar}
-                    topInset={railTopInset}
+                    cardTop={shellTop + DESKTOP_SIDEBAR_INSET}
+                    topInset={shellTop + DESKTOP_LOGO_TOP - RAIL_LOGO_OFFSET}
                     bottomInset={safeArea.bottom}
                 />
             )}
             {isDesktopLayout && Platform.OS === 'web' && (
-                <DesktopBrandLogo collapsed={!showSidebar} top={showSidebar ? webTopInset + DESKTOP_LOGO_TOP : railTopInset + RAIL_LOGO_OFFSET} />
+                <DesktopBrandLogo collapsed={!showSidebar} top={shellTop + DESKTOP_LOGO_TOP} />
             )}
             <Drawer
                 screenOptions={drawerNavigationOptions}

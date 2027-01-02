@@ -31,7 +31,7 @@ import { pointsSplit, streakMetric } from './combatStats';
 import { RadarChart } from './RadarChart';
 import { RankDeltaBadge } from './ArenaParts';
 import { TierCrest } from './TierCrest';
-import { arcDash, PROGRESS_ARC, PROGRESS_FILL } from './progressMotion';
+import { arcDash, PROGRESS_ARC, PROGRESS_FILL, progressFillStyle } from './progressMotion';
 import { formatPercent, leaderboardAxisColors, leaderboardAxisLabel, leaderboardBoardLabel } from './leaderboardTheme';
 
 /** The raw numbers behind one member's points, grouped by usage / knowledge / ecosystem. */
@@ -144,7 +144,7 @@ function AxisBars({ axes }: { axes: LeaderboardAxesMap | null | undefined }) {
                     <View key={axis} style={styles.barRow}>
                         <Text numberOfLines={1} style={[styles.barLabel, { color: axisColors[axis].ink }]}>{leaderboardAxisLabel(axis)}</Text>
                         <View style={[styles.barTrack, { backgroundColor: colors.subtle }]}>
-                            <View {...PROGRESS_FILL} style={{ width: `${score}%`, backgroundColor: axisColors[axis].fill, borderRadius: 3 }} />
+                            <View {...PROGRESS_FILL} style={{ ...progressFillStyle(score / 100), height: '100%', backgroundColor: axisColors[axis].fill, borderRadius: 3 }} />
                         </View>
                         <Text style={[styles.barScore, { color: theme.colors.text }]}>{score}</Text>
                         <View style={[styles.topBadge, { backgroundColor: metric?.topPercent ? axisColors[axis].soft : 'transparent' }]}>

@@ -19,8 +19,7 @@ import { isBriefingsPath, isResourcesPath } from '@/utils/lmc/briefingsViewModel
 import { useBriefings } from './lmc/briefings/briefingsStore';
 import { openNotificationInbox } from './lmc/NotificationInboxDialog';
 import { SidebarNavRow } from './lmc/SidebarNavRow';
-import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_LOGO_TOP, useDesktopShell, useSidebarCollapse } from './lmc/desktopShell';
-import { resolveWebTopSafeAreaInset } from './navigation/headerMetrics';
+import { DESKTOP_LOGO_LEFT, DESKTOP_LOGO_SIZE, DESKTOP_LOGO_TOP, DESKTOP_SIDEBAR_INSET, DESKTOP_SIDEBAR_RADIUS, desktopShellTop, useDesktopShell, useSidebarCollapse } from './lmc/desktopShell';
 import { openReflectDialog } from './lmc/ReflectDialog';
 import { openWiki } from './lmc/wiki/WikiDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -38,37 +37,53 @@ import { useSidebarMetrics } from './lmc/sidebarMetrics';
 import { PinnedMiniAppsShelf } from './lmc/PinnedMiniAppsShelf';
 import { touchTarget, uiHeight, uiRadius, uiTones } from './ui/tokens';
 
-const CONTAINER_PADDING = 8;
+const CONTAINER_PADDING = DESKTOP_SIDEBAR_INSET;
 const CARD_BORDER = 1;
 const CARD_PADDING_TOP = 6;
 const CARD_PADDING_BOTTOM = 8;
 const CARD_PADDING_LEFT = 8;
+const CARD_PADDING_RIGHT = 6;
 const BRAND_ROW_HEIGHT = 40;
-/** The buttons touch, which still leaves 11px between their icons: four of them fit the narrowest sidebar. */
-const ACTION_GAP = 0;
+/** Five of these with their gaps are as wide as five touching 28px ones were, so they fit the narrowest sidebar. */
+const ACTION_WIDTH = 26;
+const ACTION_GAP = 2;
 
-/** The header card's own padding and border around its lead part. */
+/** From the card's top edge to its lead part, and from there to the line below the header. */
 const HEADER_CARD_CHROME = CARD_PADDING_TOP + CARD_PADDING_BOTTOM + CARD_BORDER * 2;
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        gap: 8,
         paddingHorizontal: CONTAINER_PADDING,
-        paddingBottom: 8,
+        paddingBottom: CONTAINER_PADDING,
     },
-    // Three cards rather than one panel: what the workspace is, what is running
-    // on it, and who is signed in — each reads as its own surface.
+    // One card for the whole sidebar. It never clips: the search field, the seasonal logo and the
+    // account's avatar pendants all reach past their own zone. Only the list scrolls inside its zone.
     card: {
-        borderRadius: 16,
-        backgroundColor: theme.colors.surface,
-        overflow: 'hidden',
+        flex: 1,
+        minHeight: 0,
+        overflow: 'visible',
     },
-    headerCard: {
-        // The search panel overlays this card's own row, so it must not clip.
+    // The card's face is a layer of its own, so it can narrow into the rail while what is on it only fades.
+    surface: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        borderRadius: DESKTOP_SIDEBAR_RADIUS,
+    },
+    content: {
+        flex: 1,
+        minHeight: 0,
+        padding: CARD_BORDER,
+        overflow: 'visible',
+    },
+    headerZone: {
         overflow: 'visible',
         zIndex: 5,
-        paddingHorizontal: CARD_PADDING_LEFT,
+        paddingLeft: CARD_PADDING_LEFT,
+        paddingRight: CARD_PADDING_RIGHT,
         paddingTop: CARD_PADDING_TOP,
         paddingBottom: CARD_PADDING_BOTTOM,
         gap: 4,
@@ -92,13 +107,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: 6,
     },
     brandText: {
-        flexShrink: 0,
+        flexShrink: 1,
         fontSize: 15,
         color: theme.colors.text,
         ...Typography.default('semiBold'),
     },
     brandAction: {
-        width: uiHeight.sm,
+        width: ACTION_WIDTH,
         height: uiHeight.sm,
         borderRadius: uiRadius.control,
         alignItems: 'center',
@@ -107,17 +122,21 @@ const stylesheet = StyleSheet.create((theme) => ({
     headerLead: { gap: 4, zIndex: 1 },
     brandActions: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP },
     navRows: { gap: 2, marginTop: 2 },
-    listCard: {
+    listZone: {
         flex: 1,
         minHeight: 0,
+        overflow: 'hidden',
+        borderTopWidth: StyleSheet.hairlineWidth,
         paddingHorizontal: 6,
-        paddingTop: 6,
-        paddingBottom: 6,
+        paddingTop: 4,
     },
-    accountCard: {
-        // Together with the 1px border, a uniform 4px inset: 16 - 4 = 12.
-        padding: 3,
-        // Tall avatar pendants (e.g. illustrated toppers) rise above the card rim and must stay unclipped above siblings.
+    accountZone: {
+        borderTopWidth: StyleSheet.hairlineWidth,
+        // The row's own 12px corner follows the card's: 20 - 1 - 7 = 12.
+        paddingHorizontal: 7,
+        paddingTop: 5,
+        paddingBottom: 7,
+        // Tall avatar pendants (e.g. illustrated toppers) rise above the line and must stay unclipped above siblings.
         overflow: 'visible',
         zIndex: 4,
     },
@@ -162,8 +181,8 @@ export const SidebarView = React.memo(() => {
     const styles = stylesheet;
     const theme = useShellTheme('sidebar');
     const safeArea = useSafeAreaInsets();
-    const topInset = Platform.OS === 'web' ? resolveWebTopSafeAreaInset(safeArea.top) : safeArea.top;
-    const accountCardRef = React.useRef<View>(null);
+    const topInset = desktopShellTop(safeArea.top);
+    const accountZoneRef = React.useRef<View>(null);
     const realtimeStatus = useRealtimeStatus();
 
     const [query, setQuery] = React.useState('');
@@ -186,9 +205,15 @@ export const SidebarView = React.memo(() => {
 
     return (
         <View style={[styles.container, { paddingTop: topInset + DESKTOP_LOGO_TOP - (BRAND_ROW_HEIGHT - DESKTOP_LOGO_SIZE) / 2 - CARD_PADDING_TOP - CARD_BORDER }]}>
-            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel'}} : {})}
-                style={[styles.card, styles.headerCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}
-            >
+            <View style={styles.card} testID="sidebar-panel">
+            <View
+                pointerEvents="none"
+                testID="sidebar-surface"
+                {...(Platform.OS === 'web' ? { dataSet: { lmcSurface: 'panel', lmcSidebarSurface: 'true' } } : {})}
+                style={[styles.surface, { backgroundColor: theme.colors.surface }, lmcSurfaceBorder(theme), lmcElevation(theme, 2)]}
+            />
+            <View style={styles.content} {...(Platform.OS === 'web' ? { dataSet: { lmcSidebarContent: 'true' } } : {})}>
+            <View style={styles.headerZone}>
                 {/* The chat's status card lines up with this part, whatever the rows below add. */}
                 <View style={styles.headerLead} onLayout={(event) => setHeaderCardHeight(event.nativeEvent.layout.height + HEADER_CARD_CHROME)}>
                     <View style={styles.brandRow}>
@@ -271,14 +296,16 @@ export const SidebarView = React.memo(() => {
                 <VoiceAssistantStatusBar variant="sidebar" />
             )}
 
-            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel'}} : {})} style={[styles.card, styles.listCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
+            <View testID="sidebar-list-zone" style={[styles.listZone, { borderTopColor: theme.colors.divider }]}>
                 <DeviceEngineSessionList hideSearch hideAccount query={query} />
             </View>
 
             <PinnedMiniAppsShelf />
-            <DingtalkLinkPrompt inset={0} />
-            <View {...(Platform.OS === 'web' ? {dataSet: {lmcSurface: 'panel', lmcTourAnchor: 'account-settings'}} : {})} ref={accountCardRef} style={[styles.card, styles.accountCard, lmcSurfaceBorder(theme), lmcElevation(theme, 1)]}>
-                <AccountSettingsRow menuCardRef={accountCardRef} />
+            <DingtalkLinkPrompt inset={6} />
+            <View {...(Platform.OS === 'web' ? {dataSet: {lmcTourAnchor: 'account-settings'}} : {})} ref={accountZoneRef} testID="sidebar-account-zone" style={[styles.accountZone, { borderTopColor: theme.colors.divider }]}>
+                <AccountSettingsRow menuCardRef={accountZoneRef} />
+            </View>
+            </View>
             </View>
         </View>
     );

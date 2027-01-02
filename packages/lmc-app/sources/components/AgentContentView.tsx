@@ -8,6 +8,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMainShellSkin, useShellTheme } from './lmc/shellSkinContext';
 import { installWebComposerViewport } from '@/utils/webComposerViewport';
 
+/** Glides with the dock when the sidebar changes the pane's width, so the two never part (`sidebarMotion.web.ts`). */
+const PANE_ANCHOR = (Platform.OS === 'web' ? { dataSet: { lmcPaneAnchor: 'dock' } } : {}) as object;
+
 interface AgentContentViewProps {
     input?: React.ReactNode | null;
     content?: React.ReactNode | null;
@@ -77,7 +80,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
         return (
             <View ref={containerRef} style={{ flexBasis: 0, flexGrow: 1 }}>
                 {content && (
-                    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: webDock ? dockBottom(0) : 0 }}>
+                    <View {...PANE_ANCHOR} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: webDock ? dockBottom(0) : 0 }}>
                         {content}
                     </View>
                 )}
@@ -122,7 +125,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({
                     </View>
                 )}
                 <View
-                    {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true' } } : {})}
+                    {...(Platform.OS === 'web' ? { dataSet: { lmcBottomDock: 'true', lmcPaneAnchor: 'center' } } : {})}
                     onLayout={handleDockLayout}
                     pointerEvents="box-none"
                     style={{

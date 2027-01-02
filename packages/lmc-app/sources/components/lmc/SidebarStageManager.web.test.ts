@@ -30,7 +30,7 @@ vi.mock('react-native-unistyles', () => ({
     useUnistyles: () => ({ theme: { dark: false, colors: { text: 'black', textSecondary: 'gray', surface: 'white', status: { connected: 'green' } } } }),
 }));
 vi.mock('expo-router', () => ({ usePathname: () => state.path }));
-vi.mock('./desktopShell', () => ({ DESKTOP_NAV_RAIL_WIDTH: 64 }));
+vi.mock('./desktopShell', () => ({ DESKTOP_NAV_RAIL_WIDTH: 64, DESKTOP_SIDEBAR_INSET: 8, DESKTOP_SIDEBAR_RADIUS: 20 }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 vi.mock('@/components/InteractionPressable', () => ({ InteractionPressable: dom('button') }));
 // Mirrors SessionActionsPopover's 145ms fade-out + RNModal's ModalFocusTrap:

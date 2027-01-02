@@ -114,7 +114,7 @@ Keep your code, repos, and existing **Claude Code, OpenAI Codex, and Antigravity
 
 <!-- YULOR-V230-MILESTONE-BEGIN -->
 > [!TIP]
-> **`v2.10.249` · `Agent 1.2.386`** — Failed sends keep drafts and attachments. Finished workers no longer appear active. DingTalk group receipts hide internal notes and email addresses.
+> **`v2.10.250` · `Agent 1.2.386`** — The desktop sidebar now fits in one card and collapses without repeatedly reflowing the chat. Long file names shorten to keep the tab’s close button visible.
 <!-- YULOR-V230-MILESTONE-END -->
 
 <a id="highlights"></a>

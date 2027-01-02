@@ -28,11 +28,16 @@ import { lmcElevation, lmcSurfaceBorder } from './elevation';
 import { touchTarget } from '@/components/ui/tokens';
 import { t } from '@/text';
 import { currentMotion } from '@/hooks/usePaneMotion';
+import { useWebPresence } from '@/hooks/useWebPresence';
 import { motionDuration } from '@/sync/personalization';
 
 const DRAWER_MARGIN = 12;
 const DRAWER_MAX_WIDTH = 326;
 const OPEN_MS = 260;
+const CLOSE_MS = OPEN_MS - 40;
+const WEB = Platform.OS === 'web';
+/** On the web the browser moves both layers itself; native runs them in a worklet. */
+const Layer = (WEB ? View : Animated.View) as typeof Animated.View;
 const HEADER_ACTION_SIZE = 32;
 const HEADER_ACTION_GAP = 2;
 const HEADER_TOUCH_TARGET = touchTarget(HEADER_ACTION_SIZE, HEADER_ACTION_GAP);
@@ -135,15 +140,18 @@ export const FloatingSessionDrawer = React.memo(() => {
     const panelHeight = !open && frozenGeometryRef.current ? frozenGeometryRef.current.height : livePanelHeight;
 
     const progress = useSharedValue(0);
-    const [mounted, setMounted] = React.useState(open);
+    const presence = useWebPresence(open, panelRef, OPEN_MS, CLOSE_MS);
+    const [nativeMounted, setNativeMounted] = React.useState(open);
+    const mounted = WEB ? presence.mounted : nativeMounted;
+    React.useEffect(() => { if (open) refreshAdminSharingOverviewIfStale(15_000); }, [open]);
     React.useEffect(() => {
+        if (WEB) return;
         if (open) {
-            setMounted(true);
-            refreshAdminSharingOverviewIfStale(15_000);
+            setNativeMounted(true);
             progress.value = withTiming(1, { duration: motionDuration(currentMotion(), OPEN_MS), easing: Easing.out(Easing.cubic) });
         } else {
-            progress.value = withTiming(0, { duration: motionDuration(currentMotion(), OPEN_MS - 40), easing: Easing.in(Easing.cubic) }, (finished) => {
-                if (finished) runOnJS(setMounted)(false);
+            progress.value = withTiming(0, { duration: motionDuration(currentMotion(), CLOSE_MS), easing: Easing.in(Easing.cubic) }, (finished) => {
+                if (finished) runOnJS(setNativeMounted)(false);
             });
         }
     }, [open, progress]);
@@ -167,18 +175,26 @@ export const FloatingSessionDrawer = React.memo(() => {
         opacity: progress.value,
         transform: [{ translateX: (1 - progress.value) * -travel }],
     }), [travel]);
+    const webTiming = `${presence.durationMs}ms ${open ? 'cubic-bezier(.22,1,.36,1)' : 'cubic-bezier(.4,0,1,1)'}`;
+    const webScrim = { opacity: presence.shown ? 1 : 0, transition: `opacity ${webTiming}` } as object;
+    const webPanel = {
+        opacity: presence.shown ? 1 : 0,
+        // `none` at rest: a settled drawer must not be the containing block of what opens inside it.
+        transform: presence.shown ? 'none' : `translate3d(${-travel}px, 0, 0)`,
+        transition: `transform ${webTiming}, opacity ${webTiming}`,
+    } as object;
 
     if (!mounted) return null;
     return (
         <View style={styles.layer} pointerEvents={open ? 'auto' : 'none'}>
-            <Animated.View style={[styles.scrim, scrimStyle]}>
+            <Layer testID="floating-session-drawer-scrim" style={[styles.scrim, WEB ? webScrim : scrimStyle]}>
                 <Pressable interaction="none" accessibilityRole="button" accessibilityLabel={t('lmc.list.closeDrawer')} onPress={close} style={{ flex: 1 }} />
-            </Animated.View>
+            </Layer>
             <GestureDetector gesture={swipeClose} touchAction="pan-y">
-                <Animated.View
+                <Layer
                     ref={panelRef}
                     testID="floating-session-drawer"
-                    style={[styles.panel, panelStyle, { top: effectiveTop, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
+                    style={[styles.panel, WEB ? webPanel : panelStyle, { top: effectiveTop, width: panelWidth, height: panelHeight, backgroundColor: theme.colors.surface }]}
                 >
                     <View style={styles.brandRow}>
                         <YulorLogoEasterEgg size={24} borderRadius={7} />
@@ -222,7 +238,7 @@ export const FloatingSessionDrawer = React.memo(() => {
                         </View>
                     </View>
                     <DeviceEngineSessionList onNavigate={close} accountMenuPanelRef={panelRef} searchPlacement="bottom" />
-                </Animated.View>
+                </Layer>
             </GestureDetector>
         </View>
     );
