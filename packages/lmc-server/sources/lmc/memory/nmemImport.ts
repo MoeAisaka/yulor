@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '@/storage/db';
 import { requestJson } from './config';
@@ -21,13 +21,21 @@ const record = z.strictObject({
     evolves_from: sourceId.nullable().optional(), evolves_relation: relation.nullable().optional(),
 });
 export const importInput = z.strictObject({
-    spaceId, sourceSpaceId: sourceSpace, dryRun: z.boolean().default(false),
+    spaceId, sourceSpaceId: sourceSpace, dryRun: z.boolean().default(false), overwriteLocal: z.boolean().default(false),
     memories: z.array(record).max(10000).optional(),
     remote: z.strictObject({ baseUrl: z.url().max(2048), apiKey: z.string().max(8192).optional(),
         allowPrivateEndpoint: z.boolean().default(false) }).optional(),
 }).refine(i => !!i.memories !== !!i.remote);
 type Input = z.output<typeof importInput>;
 type RecordInput = z.output<typeof record>;
+
+// Unlike the search hash, this baseline covers exact prose and editable metadata.
+// Only a successful import advances it. Local edits leave it intact.
+function importHash(row: Pick<ReturnType<typeof unitData>, 'title' | 'content' | 'labelsJson' | 'importance'
+    | 'claimStatus' | 'unitType' | 'eventStart' | 'eventEnd'>) {
+    return createHash('sha256').update(JSON.stringify([row.title, row.content, row.labelsJson, row.importance,
+        row.claimStatus, row.unitType, row.eventStart, row.eventEnd])).digest('hex');
+}
 
 async function fetchRecords(remote: NonNullable<Input['remote']>, source: string) {
     const results: RecordInput[] = [];
@@ -95,13 +103,13 @@ export async function importNmem(access: Access, input: Input) {
     if (space.kind === 'dept' && source !== space.id && source !== 'dept-' + space.deptId) denied();
     const items = input.memories ?? await fetchRecords(input.remote!, source);
     const replaced = lineage(items);
-    const { fresh, edits } = await db.$transaction(async tx => {
+    const { fresh, edits, conflicts } = await db.$transaction(async tx => {
         await lockSpace(tx, space);
         const refs = new Set(items.flatMap(item => [item.id, ...(item.evolves_from ? [item.evolves_from] : [])]));
         const previous = await tx.lmcMemoryUnit.findMany({ where: {
             spaceId: space.id, sourceKind: 'nmem_import', sourceRef: { in: [...refs].map(id => 'nmem:' + id) },
         },
-            select: { id: true, sourceRef: true, evolvesFromId: true, evolvesRelation: true,
+            select: { id: true, sourceRef: true, lastImportHash: true, evolvesFromId: true, evolvesRelation: true,
                 title: true, content: true, labelsJson: true, importance: true, claimStatus: true, unitType: true,
                 eventStart: true, eventEnd: true, lifecycleState: true, updatedAt: true } });
         const ids = new Map(previous.map(r => [r.sourceRef!.slice(5), r.id]));
@@ -123,13 +131,21 @@ export async function importNmem(access: Access, input: Input) {
                 eventStart: item.event_start === undefined ? prior?.eventStart ?? null : item.event_start,
                 eventEnd: item.event_end === undefined ? prior?.eventEnd ?? null : item.event_end,
             }, ref);
-            return { ...values, id, sourceKind: 'nmem_import', createdAt, updatedAt: item.updated_at ?? createdAt,
+            return { ...values, lastImportHash: importHash(values), id, sourceKind: 'nmem_import', createdAt, updatedAt: item.updated_at ?? createdAt,
                 lifecycleState: item.lifecycle_state ?? (replaced.has(item.id) ? 'superseded' : prior?.lifecycleState ?? 'active') };
         });
         for (const [i, row] of data.entries()) {
             await guardCopy(tx, space.id, row.content, recordId(items[i].id, i));
         }
-        const fresh = data.filter(row => !existing.has(row.id));
+        const blocked = new Map<string, string>();
+        const conflict = (prior: typeof previous[number], incoming?: Date) => {
+            if (input.overwriteLocal) return;
+            if (prior.lifecycleState === 'archived') return 'local_archived';
+            if (prior.lifecycleState === 'superseded') return 'local_superseded';
+            if (incoming && prior.updatedAt > incoming) return 'local_newer';
+            if (!prior.lastImportHash) return 'missing_baseline';
+            if (prior.lastImportHash !== importHash(prior)) return 'local_modified';
+        };
         const edits: typeof data = [];
         const links = items.map((item, i) => {
             const row = data[i];
@@ -141,16 +157,40 @@ export async function importNmem(access: Access, input: Input) {
                 prior.evolvesRelation !== (parent ? item.evolves_relation ?? 'replaces' : null))) {
                 throw new MemoryError(409, 'import_source_conflict', undefined, recordId(item.id, i));
             }
-            if (prior.title !== row.title || prior.content !== row.content || prior.labelsJson !== row.labelsJson
-                || prior.importance !== row.importance || prior.claimStatus !== row.claimStatus || prior.unitType !== row.unitType
-                || prior.eventStart !== row.eventStart || prior.eventEnd !== row.eventEnd || prior.lifecycleState !== row.lifecycleState
+            if (importHash(prior) !== row.lastImportHash || prior.lifecycleState !== row.lifecycleState
                 || (item.updated_at && prior.updatedAt.getTime() !== item.updated_at.getTime())) {
-                row.updatedAt = item.updated_at ?? new Date();
-                edits.push(row);
+                const reason = conflict(prior, item.updated_at);
+                if (reason) blocked.set(row.id, reason);
+                else {
+                    row.updatedAt = item.updated_at ?? new Date();
+                    edits.push(row);
+                }
             }
             return parent;
         });
-        if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits };
+        // A new replacement can implicitly supersede an existing parent even
+        // when that parent is absent from the delta. Skip dependent inserts too.
+        const children = new Map<string, string[]>();
+        for (const [i, parent] of links.entries()) {
+            const row = data[i];
+            if (!parent || existing.has(row.id)) continue;
+            const siblings = children.get(parent) ?? [];
+            siblings.push(row.id);
+            children.set(parent, siblings);
+            const prior = existing.get(parent);
+            if (prior?.lifecycleState === 'active' && (items[i].evolves_relation ?? 'replaces') === 'replaces'
+                && conflict(prior, items[i].updated_at)) blocked.set(row.id, 'parent_conflict');
+        }
+        // Map iteration includes newly visited descendants, regardless of input order.
+        for (const parent of blocked.keys()) {
+            for (const child of children.get(parent) ?? []) blocked.set(child, 'parent_conflict');
+        }
+        const conflicts = data.flatMap((row, i) => {
+            const reason = blocked.get(row.id);
+            return reason ? [{ recordId: recordId(items[i].id, i), reason }] : [];
+        });
+        const fresh = data.filter(row => !existing.has(row.id) && !blocked.has(row.id));
+        if (input.dryRun || (!fresh.length && !edits.length)) return { fresh, edits, conflicts };
         for (const { id, createdAt, ...fields } of edits) {
             await tx.lmcMemoryUnit.update({ where: { id, spaceId: space.id }, data: fields });
             await tx.lmcMemoryEmbedding.deleteMany({ where: { memoryId: id, spaceId: space.id } });
@@ -160,7 +200,7 @@ export async function importNmem(access: Access, input: Input) {
         }
         for (const [i, parent] of links.entries()) {
             const row = data[i];
-            if (!parent || existing.has(row.id)) continue;
+            if (!parent || existing.has(row.id) || blocked.has(row.id)) continue;
             const evolvesRelation = items[i].evolves_relation ?? 'replaces';
             await tx.lmcMemoryUnit.update({ where: { id: row.id, spaceId: space.id },
                 data: { evolvesFromId: parent, evolvesRelation, updatedAt: row.updatedAt } });
@@ -170,9 +210,9 @@ export async function importNmem(access: Access, input: Input) {
             }
         }
         await tx.lmcMemoryWorkingSnapshot.deleteMany({ where: { spaceId: space.id } });
-        return { fresh, edits };
+        return { fresh, edits, conflicts };
     }, { timeout: 60000 });
     if (!input.dryRun) for (const row of [...fresh, ...edits]) changed(space.id, row.id);
-    return { dryRun: input.dryRun, inserted: input.dryRun ? 0 : fresh.length, updated: input.dryRun ? 0 : edits.length,
+    return { dryRun: input.dryRun, conflicts, inserted: input.dryRun ? 0 : fresh.length, updated: input.dryRun ? 0 : edits.length,
         wouldInsert: fresh.length, wouldUpdate: edits.length, skipped: items.length - fresh.length - edits.length };
 }

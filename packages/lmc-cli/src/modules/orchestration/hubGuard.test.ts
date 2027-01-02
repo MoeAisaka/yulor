@@ -51,13 +51,22 @@ it('pre-approves only offered specialist memory writes for writable parent sessi
     expect(Object.keys(hubCodexMcpTools(null, null, offered)!)).toEqual(['memory_search']);
 });
 
+it('limits child pre-approval to reporting unless the host toolchain is preserved', () => {
+    const child = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'yolo', specialistChildWorker: true } as const;
+    const offered = ['publish_file', 'resource_hub_sync', 'change_title', 'memory_search', 'memory_add', 'report_task'];
+    for (const role of [null, worker, hub]) {
+        expect(Object.keys(hubCodexMcpTools(role, child, offered)!)).toEqual(['report_task']);
+        expect(hubCodexMcpTools(role, child, offered.slice(0, -1))).toEqual({});
+    }
+});
+
 it('uses specialist birth and the offered bridge surface even without a hub role', () => {
     const birth = { specialistId: 'sp_12345678', runId: 'sr_1234567890', permissionMode: 'yolo' as const };
     const offered = ['team_specialist', 'publish_file', 'spawn_worker', 'assign_task', 'report_task', 'admin_manage_members', 'exec_command'];
     const lead = hubCodexMcpTools(null, { ...birth, allowChildWorkers: true }, offered)!;
     expect(Object.keys(lead).sort()).toEqual(['assign_task', 'publish_file', 'spawn_worker', 'team_specialist']);
     expect(Object.values(lead).every(t => t.approval_mode === 'approve')).toBe(true);
-    const child = hubCodexMcpTools(hub, { ...birth, specialistChildWorker: true }, offered)!;
+    const child = hubCodexMcpTools(hub, { ...birth, specialistChildWorker: true }, offered, true)!;
     expect(Object.keys(child).sort()).toEqual(['publish_file', 'report_task']);
     expect(hubCodexMcpTools({ specialist: { ...birth, allowChildWorkers: true } } as any)).toBeUndefined();
 });

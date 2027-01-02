@@ -13,9 +13,9 @@ export function contentHash(title: string, content: string) {
     return createHash('sha256').update(normalize(title) + '\n' + normalize(content)).digest('hex');
 }
 
-type PrivateFields = 'authorAccountId' | 'labelsText' | 'contentHash';
+type PrivateFields = 'authorAccountId' | 'labelsText' | 'contentHash' | 'lastImportHash';
 type Result = Omit<LmcMemoryUnit, PrivateFields> & Partial<Pick<LmcMemoryUnit, PrivateFields>>;
-export function present({ labelsJson, labelsText, contentHash, authorAccountId, ...rest }: Result) {
+export function present({ labelsJson, labelsText, contentHash, lastImportHash, authorAccountId, ...rest }: Result) {
     return { ...rest, labels: JSON.parse(labelsJson) as string[] };
 }
 

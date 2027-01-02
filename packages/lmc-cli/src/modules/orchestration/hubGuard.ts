@@ -41,11 +41,15 @@ export function hubCodexMcpTools(
     metadata: Metadata | null | undefined,
     birth?: SpecialistBirthContext | null,
     offered: readonly string[] = HAPPY_MCP_TOOL_NAMES,
+    preserveHostToolchain = false,
 ): Record<string, { approval_mode: 'approve' }> | undefined {
     // Specialist delegation comes from the launch envelope, never mutable orchestration metadata.
     const memoryApproved = (name: string) => !birth?.specialistChildWorker && (isMemoryRead(name)
         || ((birth?.permissionMode === 'default' || birth?.permissionMode === 'yolo') && isMemoryWrite(name)));
     if (birth?.allowChildWorkers || birth?.specialistChildWorker || birth?.memberRun) {
+        if (birth.specialistChildWorker && !preserveHostToolchain) {
+            return offered.includes('report_task') ? { report_task: { approval_mode: 'approve' } } : {};
+        }
         const delivery = ['team_specialist', 'collab_room', 'publish_file', 'resource_hub_sync', 'change_title'];
         if (birth.memberRun && !birth.specialistChildWorker) {
             delivery.push('list_marketplace', 'list_machines', 'get_quota_status', 'read_session_transcript', 'read_member_workspace');

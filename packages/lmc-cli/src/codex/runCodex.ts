@@ -2104,7 +2104,7 @@ export async function runCodex(opts: {
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
-            tools: marketplaceBundle?.groupSafeOnly
+            tools: marketplaceBundle?.groupSafeOnly && !specialistBirth?.specialistChildWorker
                 ? Object.fromEntries(happyServer.toolNames.filter(name => isMemoryRead(name, true) || name === 'team_specialist' || name === 'collab_room' || name === 'resource_hub_sync' || name === 'publish_file')
                     .map(name => [name, { approval_mode: 'approve' as const }]))
                 : hubCodexMcpTools(session.getMetadata(),
@@ -2112,7 +2112,7 @@ export async function runCodex(opts: {
                         : specialistBirth?.memberRun && marketplaceBundle?.specialistMemberRun
                             ? { ...specialistBirth, allowChildWorkers: undefined }
                             : specialistBirth ? { ...specialistBirth, allowChildWorkers: undefined, memberRun: undefined } : null,
-                    happyServer.toolNames),
+                    happyServer.toolNames, !!sharedPolicyRuntime?.preserveHostToolchain && !marketplaceBundle?.groupSafeOnly),
         },
     });
     let threadToolsKey = JSON.stringify(mcpServersForRole().happy.tools);

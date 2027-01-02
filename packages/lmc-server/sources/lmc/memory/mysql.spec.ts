@@ -355,6 +355,82 @@ describe.runIf(process.env.LMC_MEMORY_MYSQL_TEST === '1')('MySQL native memory',
         expect((await request('export?spaceId=' + spaceId)).json().units).toEqual(expect.arrayContaining(dump.units));
     });
 
+    it('protects local edits on dated and undated replays and still accepts clean deltas in the same batch', async () => {
+        const spaceId = personal + ':delta';
+        await request('spaces', { subspace: 'delta' });
+        const load = async (memories: object[], options = {}) => {
+            const response = await request('import', { spaceId, sourceSpaceId: 'default', memories, ...options });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const get = (key: string) => db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId, sourceRef: 'nmem:' + key } });
+        const base = { title: 'before', content: 'initial', updated_at: '2020-01-01T00:00:00Z' };
+        const rows = ['edited', 'metadata', 'clean', 'archived', 'superseded', 'stale'].map(id => ({ ...base, id }));
+        await load(rows);
+        const patch = async (key: string, patch: object) => {
+            const response = await request('memories', { spaceId, id: (await get(key)).id, patch }, actor.id, 'PATCH');
+            expect(response.statusCode).toBe(200);
+        };
+        await patch('edited', { content: 'local text' });
+        await patch('metadata', { labels: ['local'] });
+        await patch('archived', { lifecycleState: 'archived' });
+        const evolved = await request('evolve', { spaceId, id: (await get('superseded')).id, relation: 'replaces', memory: note });
+        expect(evolved.statusCode).toBe(200);
+        const delta = rows.map(row => ({ ...row, title: 'revision ' + row.id, lifecycle_state: 'active',
+            updated_at: row.id === 'stale' ? '2019-01-01T00:00:00Z' : row.id === 'metadata' ? undefined : '2021-01-01T00:00:00Z' }));
+        const expected = ['edited', 'metadata', 'archived', 'superseded', 'stale'];
+        const dry = await load(delta, { dryRun: true });
+        expect(dry).toMatchObject({ updated: 0, wouldUpdate: 1 });
+        expect((await get('clean')).title).toBe('before');
+        const actual = await load(delta);
+        expect(actual.conflicts).toEqual(expected.map(recordId => ({ recordId, reason: expect.any(String) })));
+        expect(dry.conflicts).toEqual(actual.conflicts);
+        expect(actual.updated).toBe(1);
+        expect((await get('clean')).title).toBe('revision clean');
+        expect((await get('edited')).content).toBe('local text');
+        expect((await get('metadata')).labelsJson).toBe(JSON.stringify(['local']));
+        expect((await get('archived')).lifecycleState).toBe('archived');
+        expect((await get('superseded')).lifecycleState).toBe('superseded');
+        expect((await get('stale')).title).toBe('before');
+        const undated = { ...delta[0], updated_at: undefined };
+        expect((await load([undated])).conflicts).toMatchObject([{ recordId: 'edited' }]);
+        expect((await get('edited')).content).toBe('local text');
+        expect(await load(delta, { overwriteLocal: true })).toMatchObject({ updated: 5, conflicts: [] });
+        expect((await get('edited')).content).toBe('initial');
+        expect((await get('archived')).lifecycleState).toBe('active');
+        expect((await get('superseded')).lifecycleState).toBe('active');
+        expect(await load(delta)).toMatchObject({ updated: 0, conflicts: [] });
+        expect(await load([{ ...undated, content: 'another change' }])).toMatchObject({ updated: 1, conflicts: [] });
+    });
+
+    it('protects edited parents from implicit replacements and treats pre-migration rows conservatively', async () => {
+        const spaceId = personal + ':parent';
+        await request('spaces', { subspace: 'parent' });
+        const load = async (memories: object[], overwriteLocal = false) => {
+            const result = await request('import', { spaceId, sourceSpaceId: 'default', memories, overwriteLocal });
+            expect(result.statusCode, result.body).toBe(200);
+            return result.json();
+        };
+        const base = { id: 'base', title: 'base', content: 'first' };
+        await load([base]);
+        const parent = await db.lmcMemoryUnit.findFirstOrThrow({ where: { spaceId } });
+        expect((await request('get', { spaceId, id: parent.id })).json()).not.toHaveProperty('lastImportHash');
+        await db.lmcMemoryUnit.update({ where: { id: parent.id }, data: { lastImportHash: null } });
+        const revised = { ...base, content: 'revision' };
+        expect(await load([revised])).toMatchObject({ updated: 0,
+            conflicts: [{ recordId: 'base', reason: 'missing_baseline' }] });
+        expect(await load([revised], true)).toMatchObject({ updated: 1, conflicts: [] });
+        const patch = await request('memories', { spaceId, id: parent.id, patch: { title: 'local' } }, actor.id, 'PATCH');
+        expect(patch.statusCode).toBe(200);
+        const chain = [{ ...base, id: 'leaf', evolves_from: 'child' }, { ...base, id: 'child', evolves_from: 'base' }];
+        const other = { ...base, id: 'independent' };
+        expect(await load([...chain, other])).toMatchObject({ inserted: 1,
+            conflicts: [{ recordId: 'leaf', reason: 'parent_conflict' }, { recordId: 'child', reason: 'parent_conflict' }] });
+        expect(await db.lmcMemoryUnit.findUnique({ where: { id: parent.id } })).toMatchObject({ title: 'local', lifecycleState: 'active' });
+        expect(await load(chain, true)).toMatchObject({ inserted: 2, conflicts: [] });
+        expect(await db.lmcMemoryUnit.findUnique({ where: { id: parent.id } })).toMatchObject({ lifecycleState: 'superseded' });
+    });
+
     it('reads paginated remote records and resolves cross-page metadata links', async () => {
         const spaceId = personal + ':remote';
         await request('spaces', { subspace: 'remote' });

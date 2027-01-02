@@ -17,6 +17,7 @@ const unit = fields.omit({ labels: true }).extend({
     evolvesFromId: memoryId.nullable(), evolvesRelation: relation.nullable(),
     sourceKind: z.string().regex(/^[\w-]{1,32}$/), sourceRef: z.string().max(255).nullable(),
     contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    lastImportHash: z.string().regex(/^[a-f0-9]{64}$/).nullish(),
 });
 const embedding = z.strictObject({
     memoryId, spaceId, updatedAt: date, modelId: z.string().max(128),

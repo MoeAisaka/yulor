@@ -1,13 +1,16 @@
-import { scrubSecretPatterns } from '../access/secretScrub';
+import { LOCAL_PATH_SCRUB_PATTERN, scrubSecretPatterns } from '../access/secretScrub';
 import { MemoryError } from './types';
 
 const rules: Record<string, RegExp> = {
     secret: /(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{4,}|BEGIN (?:[A-Z]+ )*PRIVATE KEY|\bBearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i,
-    local_path: /(?:\/(?:Users|home|Volumes|root|private|tmp|etc|opt|var|srv|mnt|data|usr|Library)\/|(?<![a-z0-9])[a-z]:[\\/]|~\/|\.ssh[\\/])/i,
+    // Clone without the global flag so successive tests never share lastIndex.
+    local_path: new RegExp(LOCAL_PATH_SCRUB_PATTERN.re.source
+        + String.raw`|\.ssh[\\/]|(?<![a-z0-9._/-])/(?:etc|opt|var|srv|mnt|data)/?(?=\s|$)`, 'i'),
     privileged_command: /\b(?:ssh|scp|sudo|sshpass)\b/i,
     email: /[\w.+-]{1,128}@[\w.-]{1,255}\.[a-z]{2,63}\b/i,
-    phone: /(?<![a-z0-9])(?:(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}|(?:\+?1[ -]?)?(?:\(\d{3}\)|\d{3})[ -]?\d{3}[ -]?\d{4}|\+[1-9](?:[ ()-]{0,3}\d){8,14})(?![a-z0-9])/i,
-    personal_id: /(?<![a-z0-9])(?:\d{17}[\dx]|\d{3}-\d{2}-\d{4})(?![a-z0-9])/i,
+    // A ten-digit sequence requires formatting or a country code. Bare epochs are common.
+    phone: /(?<!\d)(?:(?:\+?86[ -]?)?1[3-9]\d(?:[ -]?\d{4}[ -]?\d{4}|\d{2}[ -]\d{6})|(?:\(0\d{2,3}\)[ -]?|0\d{2,3}[ -])\d{3,4}[ -]?\d{4}|(?:\+?1[ -]?\d{3}[ -]?|\(\d{3}\)[ -]?|\d{3}[ -])\d{3}[ -]?\d{4}|\+[1-9](?:[ ()-]{0,3}\d){8,14})(?![a-z0-9])/i,
+    personal_id: /(?<!\d)(?:\d{17}[\dx]|\d{3}-\d{2}-\d{4})(?![a-z0-9])/i,
     confidential: /exec[-_ ]?conf\b|高管机密|机密信息|\bconfidential\b|personal:[\w-]+:|family[-_ ]only|家庭私密/i,
 };
 

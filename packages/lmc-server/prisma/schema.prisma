@@ -797,6 +797,7 @@ model LmcMemoryUnit {
   sourceKind      String   @default("manual") @db.VarChar(32)
   sourceRef       String?  @db.VarChar(255)
   contentHash     String   @db.Char(64)
+  lastImportHash  String?  @db.Char(64)
   eventStart      String?  @db.VarChar(32)
   eventEnd        String?  @db.VarChar(32)
   createdAt       DateTime @default(now())
