@@ -1034,6 +1034,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     persistFallbackHandoff,
     env: nativeEnvironment,
     agyHomeDir: agyIsolation?.agyCliHomeDir,
+    nativeMemory: marketplaceBundle?.memoryBackend === 'native' || marketplaceBundle?.memoryBackend === 'dual-shadow',
     groupSafeOnly: marketplaceBundle?.groupSafeOnly === true,
     groupSafeMcpServers: initialGroupSafeAccess.mcpServers,
     groupSafeDirectSqlServers: initialGroupSafeAccess.directSqlServers,
@@ -1550,6 +1551,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     actorRole: policyAccountId ? 'member' : 'admin',
     sharedProject: sharedRuntime?.project,
     ...(ownerDirectSqlServers.length > 0 ? { directSqlServers: ownerDirectSqlServers } : {}),
+    memoryBackend: marketplaceBundle?.memoryBackend,
     isGroupBot: marketplaceBundle?.groupSafeOnly === true,
     isQuickAsk: isQuickAskSession,
     getPermissionMode: () => permissionMode,
@@ -1566,6 +1568,7 @@ export async function runAgy(opts: RunAgyOptions): Promise<'stopped' | 'refresh-
     nativeEnvironment.LMC_MCP_GROUP_TOOLS = happyServer.toolNames.join(',');
     nativeEnvironment.LMC_MCP_GROUP_SESSION = session.sessionId;
   }
+  nativeEnvironment.LMC_MCP_MEMORY_TOOLS = happyServer.toolNames.filter(name => name.startsWith('memory_')).join(',');
   nativeEnvironment.HAPPY_HTTP_MCP_URL = happyServer.url;
   nativeEnvironment.HAPPY_HTTP_MCP_TOKEN = happyServer.authToken;
   nativeEnvironment.LMC_MCP_ACTOR_ROLE = happyServer.actorRole;

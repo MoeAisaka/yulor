@@ -163,6 +163,7 @@ export interface AgyBackendOptions {
   /** Optional override for capturing the agy executable fingerprint (used by unit tests). */
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
   /** True when running in DingTalk group-bot sandbox (`groupSafeOnly`). */
+  nativeMemory?: boolean;
   groupSafeOnly?: boolean;
   /** True when running under Autopilot Mission deterministic gating. */
   missionGated?: boolean;
@@ -391,6 +392,7 @@ export class AgyBackend implements AgentBackend {
             closeSigtermMs: opts.acpCloseSigtermMs,
             closeSigkillMs: opts.acpCloseSigkillMs,
             captureBinaryFingerprint: opts.captureBinaryFingerprint,
+            nativeMemory: opts.nativeMemory,
             groupSafeOnly: opts.groupSafeOnly,
             groupSafeMcpServers: opts.groupSafeMcpServers,
             groupSafeDirectSqlServers: opts.groupSafeDirectSqlServers,

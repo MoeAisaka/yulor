@@ -113,6 +113,9 @@ export interface MarketplaceAudienceMemberOption {
 }
 
 export interface MarketplaceRouteDeps {
+    memoryRuntime?: typeof import('../memory/runtime').memoryRuntime;
+    memoryRevision?: typeof import('../memory/runtime').memoryRevision;
+    relayMemory?: typeof import('../memory/operations').relayMemory;
     origin: string;
     verifyToken: (token: string) => Promise<{ userId: string; kind: string; extras?: unknown } | null>;
     loadAccountRole: (userId: string) => Promise<{ id: string; role: AccountRole; enabled: boolean } | null>;
@@ -619,10 +622,14 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
                 ...(allowedPersonalPrivateIps && allowedPersonalPrivateIps.length > 0 ? { allowedPersonalPrivateIps } : {}),
                 ...(activeSpecialists && activeSpecialists.length > 0 ? { activeSpecialists } : {}),
             } as const;
-            if (!specialistServiceOnly && !groupSafeOnly) return marketplaceStore.getRevisions(actor.id, actor.role, identity, options);
+            if (!specialistServiceOnly && !groupSafeOnly) {
+                const values = marketplaceStore.getRevisions(actor.id, actor.role, identity, options);
+                return deps.memoryRevision ? deps.memoryRevision(values) : values;
+            }
             const base = marketplaceStore.resolveRuntimeBundle(actor.id, actor.role, identity, { ...options, skipCommunityUsage: true });
             const { revision, hotRevision, mcpRevision } = extendRunBundle(base, member, business, source, reservedGroupServers(specScope));
-            return { revision, hotRevision, mcpRevision };
+            const values = { revision, hotRevision, mcpRevision };
+            return deps.memoryRevision ? deps.memoryRevision(values) : values;
         });
 
         scope.get('/v1/lmc/marketplace/personalization', async (req) => {
@@ -1925,7 +1932,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             });
             const runtime = extendRunBundle(base, member, business, source, reservedGroupServers(specScope));
             if (runtime.specialistMemberRun && project) runtime.specialistMemberProject = project;
-            return runtime;
+            return deps.memoryRuntime ? deps.memoryRuntime(runtime) : runtime;
         });
 
         scope.put('/v1/lmc/marketplace/runtime/local-inventory', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
@@ -1956,6 +1963,10 @@ export function registerMarketplaceRoutes(app: FastifyInstance, deps: Marketplac
             const specScope = specialistServiceScope(actor);
             const group = groupPrincipal(actor);
             const fromGroup = isGroupBotSession(actor) || isGroupRun(specScope);
+            if (id === 'lmc' && req.method === 'POST' && deps.relayMemory) {
+                if (fromGroup && !group) throw new AccessError(403, 'group_session_forbidden', 'Group unavailable');
+                return deps.relayMemory({ userId: actor.id, kind: actor.tokenKind, extras: actor.tokenExtras }, req.body);
+            }
             const rpc = req.body as { id?: unknown; method?: string; params?: { name?: string } } | undefined;
             let identity: MarketplaceRuntimeIdentity | null = null;
             let target: ReturnType<typeof marketplaceStore.resolveTeamMcpRelayTarget> = null;

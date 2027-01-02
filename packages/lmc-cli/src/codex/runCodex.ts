@@ -1,3 +1,4 @@
+import { isMemoryRead } from '@/modules/yulor/memoryTools';
 import { hasCurrentReply, TurnReliability, RESCUE, SILENT_FAILURE } from '@/modules/common/turnReliability';
 import { isBackgroundWorker } from '@/modules/orchestration/roles';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
@@ -2039,6 +2040,7 @@ export async function runCodex(opts: {
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: policyAccountId ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        memoryBackend: marketplaceBundle?.memoryBackend,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         isQuickAsk: isQuickAskSession,
         getPermissionMode: () => remoteModeState.currentPermissionMode,
@@ -2095,13 +2097,14 @@ export async function runCodex(opts: {
             ],
             env: {
                 HAPPY_HTTP_MCP_TOKEN: happyServer.authToken,
+                LMC_MCP_MEMORY_TOOLS: happyServer.toolNames.filter(name => name.startsWith('memory_')).join(','),
                 ...(marketplaceBundle?.groupSafeOnly ? { LMC_MCP_GROUP_TOOLS: happyServer.toolNames.join(','), LMC_MCP_GROUP_SESSION: session.sessionId } : {}),
                 ...(specialistBirth ? buildSpecialistEnvVars(specialistBirth) : {}),
             },
             // Explicit per-tool trust preserves hub orchestration under `never`
             // without granting approval to other MCP servers or native tools.
             tools: marketplaceBundle?.groupSafeOnly
-                ? Object.fromEntries(happyServer.toolNames.filter(name => name === 'team_specialist' || name === 'collab_room' || name === 'resource_hub_sync' || name === 'publish_file')
+                ? Object.fromEntries(happyServer.toolNames.filter(name => isMemoryRead(name, true) || name === 'team_specialist' || name === 'collab_room' || name === 'resource_hub_sync' || name === 'publish_file')
                     .map(name => [name, { approval_mode: 'approve' as const }]))
                 : hubCodexMcpTools(session.getMetadata(),
                     sharedPolicyRuntime?.preserveHostToolchain ? specialistBirth

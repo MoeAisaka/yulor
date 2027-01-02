@@ -1,3 +1,4 @@
+import { isMemoryRead } from '@/modules/yulor/memoryTools';
 import { HAPPY_MCP_TOOL_NAMES } from '@/claude/utils/startHappyServer';
 import { specialistToolAllowed, specialistWorkerTool, type SpecialistBirthContext } from '@/modules/yulor/specialistRuntime';
 import type { Metadata } from '@/api/types';
@@ -48,10 +49,12 @@ export function hubCodexMcpTools(
             delivery.push('list_marketplace', 'list_machines', 'get_quota_status', 'read_session_transcript', 'read_member_workspace');
         }
         const names = offered.filter(name => specialistToolAllowed(name, birth)
-            && (specialistWorkerTool(name, birth) || delivery.includes(name)));
+            && (specialistWorkerTool(name, birth) || delivery.includes(name) || isMemoryRead(name)));
         return Object.fromEntries(names.map(name => [name, { approval_mode: 'approve' as const }]));
     }
-    if (metadata?.orchestration?.role === 'worker') return { report_task: { approval_mode: 'approve' } };
-    if (!isHub(metadata)) return undefined;
-    return Object.fromEntries(HAPPY_MCP_TOOL_NAMES.map(name => [name, { approval_mode: 'approve' as const }]));
+    const reads = offered.filter(name => isMemoryRead(name));
+    if (metadata?.orchestration?.role === 'worker') reads.push('report_task');
+    if (!isHub(metadata) && !reads.length) return undefined;
+    const approved = isHub(metadata) ? [...HAPPY_MCP_TOOL_NAMES, ...reads] : reads;
+    return Object.fromEntries(approved.map(name => [name, { approval_mode: 'approve' as const }]));
 }

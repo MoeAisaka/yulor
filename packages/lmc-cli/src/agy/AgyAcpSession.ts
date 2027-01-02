@@ -1,3 +1,4 @@
+import { isMemoryRead, isMemoryWrite } from '@/modules/yulor/memoryTools';
 import { allowsGroupAction, GROUP_OUTPUT_NAME, HUMAN_ROOM_ACTIONS } from '@/modules/yulor/groupActions';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -508,6 +509,7 @@ export interface AgyAcpSessionOptions {
   closeSigkillMs?: number;
   captureBinaryFingerprint?: (agyBin: string) => AgyBinaryFingerprint | null;
   /** True when running in DingTalk group-bot sandbox (`groupSafeOnly`): blocks broad readonly LMC auto-approvals. */
+  nativeMemory?: boolean;
   groupSafeOnly?: boolean;
   /** Server-attested team MCP servers whose tools are approved without a prompt. Empty by default. */
   groupSafeMcpServers?: Iterable<string>;
@@ -835,6 +837,7 @@ export function isSessionLmcPermissionRequest(params: Record<string, any>, mode:
   const toolCall = asPlainObject(params.toolCall);
   const call = parseMcpToolCall(toolCall);
   if (call?.server === 'lmc' || call?.server === 'happy') {
+    if (isMemoryRead(call.tool)) return true;
     if (call.tool === 'collab_room') {
       if (mode === 'read-only' || mode === 'plan') return call.args.action === 'list' || call.args.action === 'read';
       return HUMAN_ROOM_ACTIONS.some(action => call.args.action === action);
@@ -971,7 +974,7 @@ export function isGroupSafeMcpPermissionRequest(
   allowedServers: ReadonlySet<string>,
   directSqlServers: ReadonlySet<string> = new Set(),
   readOnlyNmem = false,
-  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean; groupFiles?: GroupTurnFiles; sharedReadOnlySpaceIds?: readonly string[] },
+  opts?: { agyHomeDir?: string; workspaceRoot?: string; groupSafeOnly?: boolean; nativeMemory?: boolean; groupFiles?: GroupTurnFiles; sharedReadOnlySpaceIds?: readonly string[] },
 ): boolean {
   if (opts?.groupSafeOnly) {
     const file = asPlainObject(params.toolCall);
@@ -980,6 +983,7 @@ export function isGroupSafeMcpPermissionRequest(
       if (file.name === 'write_file') return false;
     }
     const call = parseMcpToolCall(asPlainObject(params.toolCall));
+    if (opts.nativeMemory && call?.server === 'lmc' && isMemoryRead(call.tool, true)) return true;
     if (call?.server === 'lmc' && allowsGroupAction(call.tool, call.args.action)) return true;
     if (call?.server === 'lmc' && call.tool === 'publish_file' && !call.args.device_alias) return true;
   }
@@ -1157,7 +1161,7 @@ function isSpecialistSafeReadFileRequest(
           const hasSql = (opts.directSqlServers?.size ?? 0) > 0;
           serverAllowed = fileLower === 'instructions.md'
             || (fileLower.endsWith('.json') && (toolStem === 'change_title'
-              || (opts.groupSafeOnly && serverSeg === 'lmc' && (toolStem === 'collab_room' || toolStem === 'team_specialist' || toolStem === 'resource_hub_sync' || toolStem === 'publish_file'))
+              || (opts.groupSafeOnly && serverSeg === 'lmc' && (isMemoryRead(toolStem, true) || toolStem === 'collab_room' || toolStem === 'team_specialist' || toolStem === 'resource_hub_sync' || toolStem === 'publish_file'))
               || (hasSql && SQL_READONLY_TOOLS.has(toolStem))));
         }
       } else {
@@ -1257,6 +1261,7 @@ export function isSpecialistAuthorizedPermissionRequest(
   params: Record<string, any>,
   opts: {
     mode: SpecialistPermissionMode | null;
+    nativeMemory?: boolean;
     writableNmem?: boolean;
     allowedServers: ReadonlySet<string>;
     directSqlServers?: ReadonlySet<string>;
@@ -1318,6 +1323,7 @@ export function isSpecialistAuthorizedPermissionRequest(
   if (!call || !MCP_TOOL_NAME_RE.test(call.tool)) return false;
 
   if (call.server === 'lmc' || call.server === 'happy') {
+    if (opts.nativeMemory && (isMemoryRead(call.tool) || (opts.mode !== 'read-only' && isMemoryWrite(call.tool)))) return true;
     if (specialistWorkerTool(call.tool)) return true;
     if (['list_machines', 'list_marketplace', 'get_quota_status', 'read_session_transcript', 'read_member_workspace'].includes(call.tool)
       && specialistToolAllowed(call.tool)) return true;
@@ -1491,6 +1497,7 @@ export class AgyAcpSession {
   private appliedModeId: string | null = null;
 
   private currentPermissionMode: PermissionMode = 'default';
+  private readonly nativeMemory: boolean;
   private groupSafeOnly = false;
   private groupFiles?: GroupTurnFiles;
   private groupSafeMcpServers: ReadonlySet<string> = new Set();
@@ -1550,6 +1557,7 @@ export class AgyAcpSession {
   private lastClosePersistFailed = false;
 
   constructor(opts: AgyAcpSessionOptions) {
+    this.nativeMemory = opts.nativeMemory === true;
     this.cwd = opts.cwd;
     this.inboxRoots = opts.inboxRoots;
     this.spawnFn = opts.spawnFn;
@@ -3521,6 +3529,7 @@ export class AgyAcpSession {
       const allow = effectiveSpecialistMode
         ? isSpecialistAuthorizedPermissionRequest(params, {
             mode: effectiveSpecialistMode,
+            nativeMemory: this.nativeMemory,
             allowedServers: this.specialistAllowedMcpServers,
             directSqlServers: this.specialistDirectSqlServers,
             writableNmem: this.specialistWritableNmem,
@@ -3541,6 +3550,7 @@ export class AgyAcpSession {
               {
                 agyHomeDir: this.agyHomeDir ?? resolveDefaultAgyHomeDir(),
                 groupSafeOnly: this.groupSafeOnly,
+                nativeMemory: this.nativeMemory,
                 groupFiles: this.groupFiles,
                 sharedReadOnlySpaceIds: this.sharedReadOnlySpaceIds,
                 workspaceRoot: this.cwd,

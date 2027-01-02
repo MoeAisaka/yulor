@@ -1,3 +1,4 @@
+import { MEMORY_DEFS, MEMORY_WRITES, memoryTools, type MemoryBackend } from '@/modules/yulor/memoryTools';
 import { memberWorkspaceTool, readMemberProject } from '@/modules/yulor/memberWorkspace';
 import { fetchMarketplaceRuntimeBundle } from '@/modules/marketplace/marketplaceRuntime';
 /**
@@ -72,6 +73,7 @@ import {
 import type { DeterministicHookRunner } from '@/modules/missions/deterministicHooks';
 import {
     createHttpYulorPort,
+    runMemoryTool,
     runAdminManageMarketplace,
     runAdminManageMembers,
     runGetQuotaStatus,
@@ -124,6 +126,7 @@ export const HAPPY_MCP_TOOL_NAMES = [
  * chat permits only public specialist actions and public report reads on the two scoped tools.
  */
 export const GROUP_BOT_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+    ...MEMORY_WRITES, 'memory_browse',
     ...WORKSPACE_MUTATING_TOOL_NAMES,
     'manage_routines',
     'send_to_session',
@@ -222,6 +225,12 @@ function safeBearerTokenMatch(authHeader: string | string[] | undefined, expecte
     return timingSafeEqual(expectedHash, providedHash);
 }
 
+function nativeTools(backend: MemoryBackend | undefined, group: boolean, specialist: boolean, excluded: boolean) {
+    const birth = specialist ? readSpecialistBirthFromEnv() : null;
+    if (excluded || birth?.specialistChildWorker) return [];
+    return memoryTools(backend, group, specialist && (!birth || birth.permissionMode === 'read-only'));
+}
+
 export function createMcpServer(
     handler: (title: string) => Promise<{ success: boolean; title?: string; error?: string }>,
     mail: AgentMailClient | null,
@@ -237,6 +246,7 @@ export function createMcpServer(
     yulor: YulorToolPort | null = null,
     workspace: WorkspaceSessionHub | null = null,
     actorOptions?: {
+        memoryBackend?: MemoryBackend;
         role?: YulorActorRole;
         includeAdmin?: boolean;
         excludeAccountTools?: boolean;
@@ -596,6 +606,10 @@ export function createMcpServer(
             try { const r = await run(); return { content: [{ type: 'text' as const, text: r.text }], isError: r.isError }; }
             catch (error) { return { content: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true }; }
         };
+        for (const name of nativeTools(actorOptions?.memoryBackend, groupBot, specialistSession, excludeAccountTools)) {
+            if (offered(name)) mcp.registerTool(name, MEMORY_DEFS[name], args =>
+                wrapYulor(() => runMemoryTool(groupBot ? { ...yulor, isGroupBot: true } : yulor, name, args))());
+        }
         if (specialistSession && actorOptions?.memberRun && actorOptions.memberProject && offered('read_member_workspace')) {
             const read = actorOptions.memberProject;
             mcp.registerTool('read_member_workspace', memberWorkspaceTool, args => wrapYulor(() => read(args.path))());
@@ -760,6 +774,7 @@ export function createMcpServer(
 
 /** What the runner knows that the tools need: where it runs and on which machine. */
 export interface OrchestrationHost {
+    memoryBackend?: MemoryBackend;
     cwd: string;
     machineId: string;
     meter?: TaskMeter;
@@ -1185,6 +1200,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
             yulor,
             workspace,
             {
+                memoryBackend: host?.memoryBackend,
                 role: actorRole,
                 includeAdmin: includeAdminTools,
                 excludeAccountTools: isLegacyOverrideMember,
@@ -1286,7 +1302,7 @@ export async function startHappyServer(client: ApiSessionClient, mail: AgentMail
         actorRole,
         includeAdminTools,
         excludeAccountTools: isLegacyOverrideMember,
-        toolNames: [...HAPPY_MCP_TOOL_NAMES, 'read_member_workspace', 'report_specialist_progress'].filter(name => {
+        toolNames: [...HAPPY_MCP_TOOL_NAMES, ...nativeTools(host?.memoryBackend, !!host?.isGroupBot, isSpecialistSession, isLegacyOverrideMember), 'read_member_workspace', 'report_specialist_progress'].filter(name => {
             if (name === 'report_specialist_progress' && (!isSpecialistSession || host?.isGroupBot || isConfidential || isLegacyOverrideMember)) return false;
             if (name === 'read_member_workspace' && (!isSpecialistSession || !sharedRuntimeInfo?.specialistMemberRun)) return false;
             if (host?.isGroupBot === true && GROUP_BOT_EXCLUDED_TOOL_NAMES.has(name)) return false;

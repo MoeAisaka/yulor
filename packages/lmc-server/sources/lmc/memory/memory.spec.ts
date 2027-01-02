@@ -1,0 +1,135 @@
+import { describe, it, expect, vi } from 'vitest';
+import { grants, type Actor } from './rbac';
+import { readable, writable, type Access } from './spaces';
+import { sanitizeMemory, checkSharedWrite } from './sanitizer';
+import { quantize, cosine, IndexQueue } from './embeddings';
+import { lexical, rrf } from './search';
+import { search, edit } from './types';
+import { contentHash } from './store';
+import { allowsMemoryRuntime } from './routes';
+import { selectMemoryBackend } from './runtime';
+import { importInput, lineage } from './nmemImport';
+import { requestJson } from './config';
+import type { MarketplaceRuntimeBundle } from '../marketplace/types';
+
+const member: Actor = { id: 'member1', role: 'member', topDeptId: '42', web: true };
+function access(actor: Actor): Access {
+    const spaces = grants(actor);
+    return { spaces, actor, defaultId: spaces[0].id };
+}
+
+describe('exact memory grants', () => {
+    it('limits members and co-admins to their own writes and department/company reads', () => {
+        for (const role of ['member', 'co_admin'] as const) {
+            const a = access({ ...member, role });
+            expect(readable(a)).toEqual(['personal:member1', 'shared-all', 'dept:42']);
+            expect(writable(a).id).toBe('personal:member1');
+            for (const id of ['exec-conf', 'personal:member2', 'specialist:other', 'dept:43']) {
+                expect(() => readable(a, id)).toThrow();
+            }
+            for (const id of ['dept:42', 'shared-all']) expect(() => writable(a, id)).toThrow();
+        }
+    });
+    it('keeps confidential and isolated contexts out of implicit search', () => {
+        for (const role of ['admin', 'executive'] as const) {
+            const a = access({ ...member, role });
+            a.spaces.push({ ...a.spaces[0], id: 'personal:member1:lab', explicit: true });
+            for (const id of ['exec-conf', 'personal:member1:lab']) {
+                expect(readable(a)).not.toContain(id);
+                expect(writable(a, id).id).toBe(id);
+            }
+            expect(readable(access({ ...member, role, confidential: true }))).toEqual(['exec-conf']);
+        }
+        expect(() => grants({ ...member, confidential: true })).toThrow();
+    });
+    it('reduces even an admin-hosted group to four shared reads', () => {
+        const a = access({ ...member, role: 'admin', group: true });
+        expect(readable(a)).toEqual(['shared-all']);
+        expect(() => writable(a)).toThrow();
+        for (const path of ['search', 'context-bundle', 'get', 'browse', 'evolve', 'memories', 'import']) {
+            expect(allowsMemoryRuntime('POST', '/v1/lmc/memory/' + path, true)).toBe(['search', 'context-bundle', 'get'].includes(path));
+        }
+        expect(allowsMemoryRuntime('GET', '/v1/lmc/memory/spaces', true)).toBe(true);
+    });
+    it.each(['personal_only', 'department_readonly', 'public_shared_only'] as const)('isolates %s specialists', scope => {
+        const specialist = { id: 'sp_test', scope, owner: member, readOnly: false };
+        const a = access({ ...member, specialist });
+        expect(readable(a)).toEqual(['specialist:sp_test', ...(scope === 'personal_only' ? ['personal:member1']
+            : scope === 'department_readonly' ? ['shared-all', 'dept:42'] : ['shared-all'])]);
+        expect(writable(a).id).toBe('specialist:sp_test');
+        expect(() => writable(a, 'personal:member1')).toThrow();
+        expect(() => writable(access({ ...member, specialist: { ...specialist, readOnly: true } }))).toThrow();
+    });
+});
+
+describe('shared privacy gate', () => {
+    it.each(['sk-' + 'sample', 'ghp_' + 'sample', 'BEGIN PRIVATE KEY', 'eyJdemo.demo.demo',
+        ['', 'Users', 'sample'].join('/'), ['', 'home', 'sample'].join('/'), 'C:\\Users\\sample', 'D:\\files', 'sudo -v', 'ssh host',
+        '1'.repeat(11), '2'.repeat(17) + 'X', 'test' + '@' + 'invalid' + '.test',
+        'exec-conf: item', '高管机密', 'personal:member1:lab', 'family-only'])('rejects sensitive text %#', value => {
+        expect(sanitizeMemory(value).blocked).toBe(true);
+        for (const id of ['shared-all', 'dept:42']) expect(() => checkSharedWrite(id, 'ok', [value])).toThrow();
+        expect(() => checkSharedWrite('personal:member1', value)).not.toThrow();
+    });
+    it('accepts ordinary prose and does not inject defaults into a patch', () => {
+        expect(sanitizeMemory('发布流程\r\n分两次执行')).toEqual({ blocked: false, reasons: [] });
+        expect(sanitizeMemory('https://' + 'reference' + '/guide').blocked).toBe(false);
+        expect(edit.parse({ title: 'next' })).toEqual({ title: 'next' });
+        expect(contentHash('A', ' b\r\nc ')).toBe(contentHash(' A ', 'b\nc'));
+    });
+});
+
+describe('retrieval', () => {
+    it('uses parameterized ngram and escapes short LIKE terms', () => {
+        const expression = lexical('键 % _');
+        expect(expression.sql).toContain('MATCH(title, content, labelsText)');
+        expect(expression.sql).not.toContain('键');
+        expect(expression.values).toContain('%!%%');
+        expect(expression.values).toContain('%!_%');
+        expect(search.safeParse({ accountId: 'spoof' }).success).toBe(false);
+    });
+    it('bounds quantization error and fuses rank positions', () => {
+        const a = quantize([-1, .33, .6]);
+        expect(a.vector[0]).toBe(-127);
+        expect(a.vector[1] * a.scale / 127).toBeCloseTo(.33, 2);
+        expect(cosine(a, quantize([1, -.33, -.6]))).toBeCloseTo(-1);
+        expect(() => quantize([0, 0])).toThrow();
+        expect(rrf(['a','b'], ['b','c'], new Map()).map(r => r.id)).toEqual(['b','c','a']);
+    });
+    it('rejects unsuitable endpoint schemes before connecting', async () => {
+        await expect(requestJson('file:///ignored', { allowPrivateEndpoint: false, timeoutMs: 500 })).rejects.toThrow();
+        await expect(requestJson('http://localhost', { allowPrivateEndpoint: false, timeoutMs: 500 })).rejects.toThrow();
+    });
+    it('keeps only two indexing tasks in flight', async () => {
+        const unblock: (() => void)[] = [];
+        const queue = new IndexQueue(() => new Promise<void>(resolve => unblock.push(resolve)));
+        for (let i = 0; i < 4; i++) queue.enqueue(String(i));
+        expect(unblock.length).toBe(2);
+        unblock.shift()!();
+        await vi.waitFor(() => expect(unblock.length).toBe(2));
+        unblock.shift()!();
+        await vi.waitFor(() => expect(unblock.length).toBe(2));
+        unblock.forEach(done => done());
+    });
+});
+
+describe('rollout', () => {
+    it('retains the external bundle for rollback and shadow without mutating input', () => {
+        const bundle = { builtinRequiredMcps: ['lmc','nowledge-mem'], summary: { activeMcps: [] },
+            mcpServers: [{ serverName: 'nowledge-mem' }], groupSafeSharedMemorySpace: 'shared-all', catalogDigest: [] } as unknown as MarketplaceRuntimeBundle;
+        const native = selectMemoryBackend(bundle, 'native');
+        expect(native.mcpServers).toEqual([]);
+        expect(native).not.toHaveProperty('groupSafeSharedMemorySpace');
+        for (const mode of ['external-nmem', 'dual-shadow'] as const) {
+            expect(selectMemoryBackend(bundle, mode)).toEqual({ ...bundle, memoryBackend: mode });
+        }
+    });
+    it('rejects duplicate IDs, wildcard sources and cyclic lineage', () => {
+        const item = { id: 'item', title: 'title', content: 'body' };
+        const input = { spaceId: 'shared-all', sourceSpaceId: 'shared-all', memories: [item] };
+        const row = importInput.parse(input).memories![0];
+        expect(() => lineage([row, row])).toThrow();
+        expect(() => lineage([{ ...row, evolves_from: row.id }])).toThrow();
+        expect(importInput.safeParse({ ...input, sourceSpaceId: 'all' }).success).toBe(false);
+    });
+});

@@ -42,6 +42,9 @@ import { setSessionDingtalkNotifier, type SessionDingtalkNotifier } from '@/app/
 import { prismaWebPushRepo } from '@/app/push/webPushRepo';
 import { deliverWebPush } from '@/app/push/webPushSend';
 import { loadAccountAudienceContext } from './marketplace/audienceContext';
+import { registerMemoryRoutes } from './memory/routes';
+import { relayMemory } from './memory/operations';
+import { memoryRuntime, memoryRevision } from './memory/runtime';
 import { registerMarketplaceRoutes } from './marketplace/routes';
 import { loadParallelEvents } from './leaderboard/parallelEvents';
 import { registerLeaderboardRoutes } from './leaderboard/routes';
@@ -1494,7 +1497,9 @@ export function lmcAuthRoutes(app:FastifyInstance<any, any, any, any>) {
             deptOverridden,
         };
     };
+    registerMemoryRoutes(app, { origin, verifyToken: token => lmcAuth.verifyToken(token) });
     registerMarketplaceRoutes(app, {
+        memoryRuntime, memoryRevision, relayMemory,
         resolveGroupTopDeptId: sessionId => dingtalkBot.groupTopDeptId(sessionId),
         listGroupActiveSpecialists: () => specialistStore.listSpecialists()
             .filter(s => s.triggers.manualEnabled && isGroupPublicSpecialist(s))

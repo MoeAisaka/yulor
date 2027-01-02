@@ -753,3 +753,99 @@ model LmcOidcLoginState {
 
   @@index([expiresAt])
 }
+
+model LmcMemorySpace {
+  id             String   @id @db.VarChar(128)
+  kind           String   @db.VarChar(32)
+  name           String   @db.VarChar(160)
+  description    String?  @db.Text
+  ownerAccountId String?
+  deptId         String?  @db.VarChar(128)
+  specialistId   String?  @db.VarChar(128)
+  isolationMode  String   @default("strict") @db.VarChar(24)
+  readPolicy     String   @default("owner") @db.VarChar(32)
+  writePolicy    String   @default("owner") @db.VarChar(32)
+  distillEnabled Boolean  @default(true)
+  archivedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  units          LmcMemoryUnit[]
+  snapshot       LmcMemoryWorkingSnapshot?
+
+  @@index([kind, ownerAccountId])
+  @@index([deptId])
+  @@index([specialistId])
+}
+
+model LmcMemoryUnit {
+  id              String   @id @default(cuid()) @db.VarChar(64)
+  spaceId         String   @db.VarChar(128)
+  space           LmcMemorySpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  authorAccountId String?
+  title           String   @db.VarChar(240)
+  content         String   @db.MediumText
+  unitType        String   @default("fact") @db.VarChar(32)
+  labelsJson      String   @default(dbgenerated("('[]')")) @db.Text
+  labelsText      String   @default("") @db.VarChar(512)
+  importance      Float    @default(0.5)
+  claimStatus     String   @default("asserted") @db.VarChar(24)
+  lifecycleState  String   @default("active") @db.VarChar(24)
+  evolvesFromId   String?  @db.VarChar(64)
+  evolvesFrom     LmcMemoryUnit? @relation("Evolution", fields: [evolvesFromId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  successors      LmcMemoryUnit[] @relation("Evolution")
+  evolvesRelation String?  @db.VarChar(24)
+  sourceKind      String   @default("manual") @db.VarChar(32)
+  sourceRef       String?  @db.VarChar(255)
+  contentHash     String   @db.Char(64)
+  eventStart      String?  @db.VarChar(32)
+  eventEnd        String?  @db.VarChar(32)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  embedding       LmcMemoryEmbedding?
+
+  @@index([spaceId, lifecycleState, updatedAt])
+  @@index([spaceId, unitType, lifecycleState])
+  @@unique([spaceId, sourceKind, sourceRef])
+  @@index([spaceId, contentHash])
+  @@index([evolvesFromId])
+}
+
+model LmcMemoryEmbedding {
+  memoryId    String   @id @db.VarChar(64)
+  memory      LmcMemoryUnit @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+  spaceId     String   @db.VarChar(128)
+  modelId     String   @db.VarChar(128)
+  dims        Int
+  scale       Float
+  norm        Float
+  vectorInt8  Bytes    @db.Blob
+  contentHash String   @db.Char(64)
+  updatedAt   DateTime @updatedAt
+
+  @@index([spaceId, modelId])
+}
+
+model LmcMemoryWorkingSnapshot {
+  spaceId           String   @id @db.VarChar(128)
+  space             LmcMemorySpace @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  summary           String   @db.MediumText
+  highlightsJson    String   @default(dbgenerated("('[]')")) @db.MediumText
+  sourceMemoryCount Int      @default(0)
+  compiledBy        String   @default("system") @db.VarChar(64)
+  compiledAt        DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model LmcMemoryDistillRun {
+  id            String   @id @default(cuid()) @db.VarChar(64)
+  jobKind       String   @db.VarChar(32)
+  status        String   @db.VarChar(24)
+  targetSpaceId String?  @db.VarChar(128)
+  watermarkJson String?  @db.MediumText
+  statsJson     String   @default(dbgenerated("('{}')")) @db.MediumText
+  errorMessage  String?  @db.Text
+  startedAt     DateTime @default(now())
+  finishedAt    DateTime?
+
+  @@index([jobKind, targetSpaceId, startedAt])
+}

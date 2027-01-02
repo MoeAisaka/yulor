@@ -356,6 +356,7 @@ export interface RuntimeAiPersonalization {
 }
 
 export interface MarketplaceRuntimeBundle {
+    memoryBackend?: import('../yulor/memoryTools').MemoryBackend;
     revision: number;
     hotRevision?: string;
     mcpRevision?: string;
@@ -889,6 +890,7 @@ export function renderAiPersonalizationPromptBlock(
 export function renderMarketplaceCatalogPromptBlock(
     bundle: Partial<Pick<
         MarketplaceRuntimeBundle,
+        | 'memoryBackend'
         | 'catalogDigest'
         | 'activeSpecialistsDigest'
         | 'builtinRequiredMcps'
@@ -908,7 +910,8 @@ export function renderMarketplaceCatalogPromptBlock(
     if (!digest.length && !activeSpecialists.length) return '';
     const rosterBlock = activeSpecialists.length ? renderActiveSpecialistRoster(activeSpecialists) : '';
     // A group, quick-ask, confidential, or specialist session with shared company memory is told about it in the managed rules block instead.
-    const memoryEnabled = !Array.isArray(bundle?.builtinRequiredMcps)
+    const memoryEnabled = bundle?.memoryBackend === 'native' || bundle?.memoryBackend === 'dual-shadow'
+        || !Array.isArray(bundle?.builtinRequiredMcps)
         || bundle.builtinRequiredMcps.includes('nowledge-mem')
         || Boolean(bundle.groupSafeOnly === true && (bundle.groupSafeSharedMemorySpace || bundle.groupSafeTopDeptId))
         || Boolean(bundle.quickAskOnly === true && bundle.quickAskSharedMemorySpace)
@@ -941,8 +944,9 @@ export function renderMarketplaceCatalogPromptBlock(
         '- **Proactive Hub Session & Worker Units (中枢会话与执行单元)**: When no on-duty specialist matches, the match is disabled/offline, or independent worktree packages require parallel workers, use a Hub Session + Worker Units (`spawn_worker`, `assign_task`, `review_report`, or dragging sessions into a hub in the sidebar); users can monitor live/sleeping workers and scheduled routines in the top-header **Hub Orchestration Capsule** (顶栏执行节点编排胶囊) without covering chat text.',
         '- **Personal Multi-PC Passwordless SSH & Optional Companion (`manage_lan_ssh` + `lan_companion`)**: When the user needs local installs, Docker, or custom environments without polluting the shared host, offer `manage_lan_ssh` (`get_setup_command` -> `test_and_save`) to bind one or multiple personal PCs by alias, then offer optional one-click `manage_lan_ssh(action="install_companion", alias=...)` (zero AI credentials on client PC, zero reverse-proxy) for native file/edit/search/git/exec, whitelisted localhost HTTP calls (`local_http_request`), localhost preview, and background desktop/browser ops via `lan_companion`.',
         `- **Native Yulor Tools & Platform Shortcuts**: Deliver requested files via \`publish_file\` / \`share_file\` (never raw local paths; supports \`device_alias\` on personal PCs); inspect cross-host transcripts via \`read_session_transcript\`; render charts/dashboards via \`lmc-ui\` HTML blocks; automate web logins/2FA via \`yulor-browser\` + \`request_browser_handoff\`; propose unattended multi-hour runs via \`manage_missions\` / in-chat Autopilot (attach a concise cyber-employee persona via \`agent_name\` / \`agent_role\` / \`agent_icon\` when clear); schedule durable checks via \`manage_routines\` (defaults to \`executionMode: "isolated"\` auto-sleeping workers reporting concise summaries back to the Hub; attach \`agent_name\` / \`agent_role\` / \`agent_icon\` so automated electronic staff appear clearly in the left Automation hover glance & Automation Hub) + \`send_notification\`; submit/browse product feedback & community posts via \`manage_feedback\`; create/version/rollback Points Shop cosmetics (20% royalties) via \`manage_shop_workshop\`; connect to colleagues' open work AIs via \`team_liaison\` (auto read-only Q&A on open work, owner-confirmed coordination in Automation Hub -> **AI 互联**, surfaced live on the top-bar collaboration avatar stack); discover & dispatch tasks to team Digital Specialists or inspect public run deliverables via \`team_specialist\` (and when running as a specialist, complete authorized work with report_complete and reserve request_approval for unauthorized irreversible production damage, fund movements or out-of-scope external sharing); for admins & granted executives, search across all 8 team sources (incl. live Digital Specialists, built-in Resource Center \`resources\` & \`member_sessions\`) via \`executive_intel_search\`; search/read visible reports in Yulor's built-in Resource Center (\`/resources\`) via \`resource_hub_sync(action="search" | "read")\` first to reuse existing team deliverables, and use \`resource_hub_sync(action="auto_sync_html", stage="final")\` strictly for opted-in finalized HTML reports${memoryEnabled ? '; store/recall cross-session memory via `memory_search` / `memory_add`' : ''}; keep titles crisp with \`change_title\`; check quotas/machines via \`get_quota_status\` / \`list_machines\`. Guide users to current Web shortcuts when helpful: left **64px collapsible nav rail** (embedded tilted session thumbnails with hover deck, **资源中心** \`/resources\` for all members with daily stream / cover wall / topic timelines / sandboxed reader / one-tap Ask AI, **自动化中心** with quick-glance active electronic-employee hover popover merging **运行总览**/Missions/Routines/Reviews/**AI 互联**/**数字专员**, **消息盒子** above avatar, **Yulor 决策台** \`/briefings\` for admins & granted executives with embedded Executive Command Deck **核心看板 / 待您过目**, 8-source cross-team search, knowledge crystals, live Specialists and **退出阅览**), **发布到资源中心 / 更新到资源中心** on reply bubbles & HTML file cards (supporting background, conclusion, executive submission, automatic dedupe, revision-conflict guard & single-report auto-sync), and **发到钉钉** under every reply bubble (or text-selection bar) to forward formatted replies & external-network-readable DingTalk files/images directly to colleagues or bot groups.`,
-        ...(memoryEnabled
-            ? []
+        ...(bundle?.memoryBackend === 'native' && !bundle.quickAskOnly
+            ? ['- Use the built-in Yulor memory tools for recall. Call memory_list_spaces to check access. Group memory is read-only.']
+            : memoryEnabled ? []
             : ['- **Personal Memory Disabled**: The user has turned off Nowledge Mem (`nmem`) in Settings → Personalization; do not attempt to read or write persistent memory unless they re-enable it.']),
         '- **Security Boundaries**: Items marked `[requires admin grant]` (e.g. host desktop control `yulor-desktop`) cannot be self-enabled by non-admin members; explain an admin can grant access in Member Management or Admin Policy (or via `admin_manage_members`). For `[needs credentials]` items, offer to configure non-secret fields while keeping tokens in Capability Marketplace or Admin Managed Secrets (never chat logs).',
     ];

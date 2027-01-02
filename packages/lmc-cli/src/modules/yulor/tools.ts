@@ -1,3 +1,4 @@
+export { runMemoryTool } from './memoryTools';
 import { allowsGroupAction } from './groupActions';
 import axios from 'axios';
 import { hrCreationArgs, specialistCheckpoint, specialistEffectKey, type HrCreationArgs } from './toolSchemas';

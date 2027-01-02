@@ -168,3 +168,19 @@ describe('startHappyServer bidirectional peer isolation gates', () => {
         expect(requests.some((r) => r.startsWith('GET /v1/lmc/executive/intelligence'))).toBe(true);
     });
 });
+
+it('keeps a native group on exactly four shared reads even with an admin host', async () => {
+    const port = makeYulorPort([]);
+    const server = createMcpServer(async () => ({ success: true }), null, null, null, undefined,
+        null, null, null, null, null, port, null, { role: 'admin', memoryBackend: 'native', isGroupBot: true });
+    try {
+        const tools = (server as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+        expect(Object.keys(tools).filter(s => s.startsWith('memory_')).sort()).toEqual([
+            'memory_context_bundle', 'memory_get', 'memory_list_spaces', 'memory_search',
+        ]);
+        await callTool(server, 'memory_list_spaces');
+        expect(port.marketplaceRequest).toHaveBeenCalledWith('POST', '/v1/lmc/marketplace/mcp-relay/lmc', {
+            jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_list_spaces', arguments: {} },
+        });
+    } finally { await server.close(); }
+});

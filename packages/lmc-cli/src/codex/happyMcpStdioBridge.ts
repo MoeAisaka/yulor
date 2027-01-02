@@ -1,3 +1,4 @@
+import { bridgeMemoryTools, MEMORY_DEFS, MEMORY_READS } from '@/modules/yulor/memoryTools';
 /**
  * Happy MCP STDIO Bridge
  *
@@ -112,6 +113,7 @@ async function main() {
   let shuttingDown = false;
 
   const READONLY_BRIDGE_TOOLS = new Set([
+    ...MEMORY_READS,
     'list_sessions',
     'read_session_transcript',
     'recall_interactive_block',
@@ -366,6 +368,12 @@ async function main() {
       },
       forward('recall_interactive_block'),
     );
+  }
+
+  if (!actor.excludeAccountTools) {
+    for (const name of bridgeMemoryTools(process.env.LMC_MCP_MEMORY_TOOLS, !!groupTools)) {
+      if (offered(name)) server.registerTool(name, MEMORY_DEFS[name], forward(name));
+    }
   }
 
   // Hub-and-workers tools, one definition shared with the HTTP server.

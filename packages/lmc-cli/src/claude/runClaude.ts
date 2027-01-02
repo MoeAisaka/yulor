@@ -1,3 +1,4 @@
+import { isMemoryWrite } from '@/modules/yulor/memoryTools';
 import { extractTaskTargetFromPrompt } from '@/modules/orchestration/activeTaskTarget';
 import { assertSessionReconnectAvailable } from '@/daemon/controlClient';
 import { SessionOwnershipConflict } from '@/daemon/sessionOwnership';
@@ -1083,6 +1084,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sharedTerminalEnv: sharedPolicyRuntime?.env,
         actorRole: effectiveIsolatedSharedAccount ? 'member' : 'admin',
         sharedProject: sharedRuntime?.project,
+        memoryBackend: marketplaceBundle?.memoryBackend,
         isGroupBot: marketplaceBundle?.groupSafeOnly === true,
         isQuickAsk: isQuickAskSession,
         getPermissionMode: () => currentPermissionMode,
@@ -1796,7 +1798,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Mutating/exec workspace tools are never pre-approved: bypass/yolo still auto-approves
         // them through the SDK and permission handler, other modes ask the user first.
         allowedTools: happyServer.toolNames
-            .filter(toolName => !isWorkspaceMutatingTool(toolName))
+            .filter(toolName => !isWorkspaceMutatingTool(toolName) && !isMemoryWrite(toolName))
             .map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             currentRunMode = newMode;

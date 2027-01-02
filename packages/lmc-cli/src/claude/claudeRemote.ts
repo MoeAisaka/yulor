@@ -1,3 +1,4 @@
+import { isMemoryWrite } from '@/modules/yulor/memoryTools';
 import { canReplaceConversation, ConversationUnavailable, unchangedTranscript } from '@/modules/common/missingConversation';
 import { EnhancedMode } from "./loop";
 import { claudeChromeChoice } from '@/runtime/computerUse';
@@ -283,7 +284,7 @@ async function runQuery(opts: RemoteOptions, initial: NonNullable<Awaited<Return
                     ? Object.hasOwn(opts.mcpServers ?? {}, match[1]) && (match[1] === 'nowledge-mem'
                         ? GROUP_SAFE_NMEM_READONLY_TOOLS.has(match[2])
                         : match[1] === 'happy'
-                            ? opts.allowedTools.includes(toolName)
+                            ? !isMemoryWrite(match[2]) && opts.allowedTools.includes(toolName)
                             : isSpecialistSafeMcpToolName(match[2], 'read-only'))
                     : ['Read', 'Glob', 'Grep', 'ToolSearch'].includes(toolName);
                 return allowed ? { behavior: 'allow', updatedInput: args }

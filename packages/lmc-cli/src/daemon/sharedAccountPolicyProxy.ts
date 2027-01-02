@@ -2554,7 +2554,7 @@ export async function startSharedAccountPolicyRuntime(
     const nmemAutoProvision = defaultPolicy?.nmemAutoProvision;
     // Double lock: the center's bundle and this host's policy must name exactly the same shared Space.
     const resolveGroupSpace = (bundle: MarketplaceRuntimeBundle | null | undefined) => {
-        if (bundle?.groupSafeOnly !== true || !nmemAutoProvision) return undefined;
+        if (bundle?.memoryBackend === 'native' || bundle?.groupSafeOnly !== true || !nmemAutoProvision) return undefined;
         const dept = bundle.groupSafeTopDeptId;
         if (dept === undefined) return bundle.groupSafeSharedMemorySpace === nmemAutoProvision.sharedAllSpaceId
             ? nmemAutoProvision.sharedAllSpaceId : undefined;
